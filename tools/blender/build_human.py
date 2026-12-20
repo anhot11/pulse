@@ -264,7 +264,9 @@ def remove_body_masks(body):
     """Quita las máscaras de MPFB: el juego oculta la piel cubierta en el shader,
     porque la ropa se cambia en tiempo real y el cuerpo debe estar completo."""
     for mod in list(body.modifiers):
-        if mod.type == "MASK":
+        # La máscara "body" (oculta la geometría auxiliar) se conserva: si se quita, MPFB
+        # borra los auxiliares reaplicando los macros y se pierden las expresiones.
+        if mod.type == "MASK" and mod.vertex_group != "body":
             log(f"máscara quitada del cuerpo: {mod.name}")
             body.modifiers.remove(mod)
 
@@ -487,9 +489,11 @@ def main():
     export_root = ExportService.create_character_copy(basemesh, name_suffix="_export")
     export_body = ObjectService.find_object_of_type_amongst_nearest_relatives(export_root, "Basemesh")
     remove_body_masks(export_body)
-    ExportService.bake_modifiers_remove_helpers(export_body, bake_masks=False, bake_subdiv=False,
+    ExportService.bake_modifiers_remove_helpers(export_body, bake_masks=True, bake_subdiv=False,
                                                 remove_helpers=True, also_proxy=False)
-    remove_body_masks(export_body)
+    keys = [kb.name for kb in export_body.data.shape_keys.key_blocks[1:]]
+    if sorted(keys) != sorted(EXPRESSIONS):
+        raise RuntimeError(f"blendshapes inesperados en el cuerpo: {keys}")
 
     keep = hierarchy(export_root)
     for obj in list(bpy.data.objects):
