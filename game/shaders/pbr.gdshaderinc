@@ -30,8 +30,11 @@ void pbr_frame(vec3 wp, vec3 n, out vec2 uv, out vec3 t, out vec3 b) {
 
 // Normal perturbada en espacio de vista. El verde del mapa apunta hacia -v (OpenGL).
 vec3 pbr_normal(vec2 uv, vec3 t, vec3 b, vec3 n, mat4 view) {
-	vec3 m = texture(normal_tex, uv).xyz * 2.0 - 1.0;
-	m.xy *= normal_depth;
-	vec3 w = normalize(t * m.x - b * m.y + n * max(m.z, 0.05));
+	// Solo RG: en móvil el mapa se comprime a dos canales (ETC2 RG11 / ASTC) y el azul
+	// llega vacío, así que z se reconstruye, igual que hace Godot con NORMAL_MAP.
+	vec2 xy = texture(normal_tex, uv).xy * 2.0 - 1.0;
+	float z = sqrt(max(1.0 - dot(xy, xy), 0.0));
+	xy *= normal_depth;
+	vec3 w = normalize(t * xy.x - b * xy.y + n * max(z, 0.05));
 	return normalize((view * vec4(w, 0.0)).xyz);
 }

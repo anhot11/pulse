@@ -193,6 +193,8 @@ func _bind(root: Node) -> void:
 		elif base_name.begins_with("Teeth"):
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		else:
+			if base_name.to_lower().begins_with("shoe"):
+				mi.mesh = _strip_shoe_tube(mi.mesh)
 			_mh[base_name] = mi
 			_fix_cloth_material(mi)
 		for face_name in FACE_MESHES:
@@ -222,6 +224,50 @@ func _bind(root: Node) -> void:
 	if teeth:
 		var tb := teeth.mesh.get_aabb()
 		_mouth_rest = Vector3(0, tb.get_center().y + 0.008, tb.end.z + 0.008)
+
+
+## Los zapatos de MakeHuman traen un tubo de tela gris hasta media espinilla (unos 21 cm)
+## que tapa el tobillo: se ve como una caña rota entre el bajo del pantalón y el zapato y
+## esconde los calcetines del juego. Se quitan sus triángulos (los que quedan enteros por
+## encima del borde del zapato) y el pie se oculta solo con el perfil del zapato.
+const SHOE_TUBE_Y := 0.107
+static var _shoe_strip_cache := {}
+
+
+static func _strip_shoe_tube(mesh: Mesh) -> Mesh:
+	if mesh == null or not (mesh is ArrayMesh):
+		return mesh
+	if _shoe_strip_cache.has(mesh):
+		return _shoe_strip_cache[mesh]
+	var src := mesh as ArrayMesh
+	var out := ArrayMesh.new()
+	out.blend_shape_mode = src.blend_shape_mode
+	for b in src.get_blend_shape_count():
+		out.add_blend_shape(src.get_blend_shape_name(b))
+	var removed := 0
+	for si in src.get_surface_count():
+		var arr := src.surface_get_arrays(si)
+		var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var ix: Variant = arr[Mesh.ARRAY_INDEX]
+		var ids := ix as PackedInt32Array if ix != null else PackedInt32Array(range(vs.size()))
+		var keep := PackedInt32Array()
+		for t in ids.size() / 3:
+			var a := ids[t * 3]
+			var b := ids[t * 3 + 1]
+			var c := ids[t * 3 + 2]
+			if minf(vs[a].y, minf(vs[b].y, vs[c].y)) > SHOE_TUBE_Y:
+				removed += 1
+				continue
+			keep.append_array([a, b, c])
+		arr[Mesh.ARRAY_INDEX] = keep
+		var fmt := src.surface_get_format(si) & Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS
+		out.add_surface_from_arrays(src.surface_get_primitive_type(si), arr,
+			src.surface_get_blend_shape_arrays(si), {}, fmt)
+		out.surface_set_material(si, src.surface_get_material(si))
+		out.surface_set_name(si, src.surface_get_name(si))
+	print("PULSE_SHOE_TUBE %s triangulos_quitados=%d" % [src.resource_name, removed])
+	_shoe_strip_cache[mesh] = out
+	return out
 
 
 func _fix_cloth_material(mi: MeshInstance3D) -> void:

@@ -73,7 +73,11 @@ func _process(delta: float) -> void:
 			# Lo que excede de un desplazamiento plausible (3 m/s) en ese fotograma: un tirón
 			# del render (captura, GPU por software) no cuenta como teletransporte.
 			var excess := c.distance_to(_last_chest) - JUMP_SPEED * delta
-			_jump[_clip_phase] = maxf(float(_jump.get(_clip_phase, 0.0)), excess)
+			if excess > float(_jump.get(_clip_phase, 0.0)):
+				_jump[_clip_phase] = excess
+				# Dónde ocurrió (paso de la bienvenida, fotograma), para depurarlo en la CI.
+				_metrics["jump_at_" + _clip_phase] = {"step": main.intro_step, "anim": main.human.debug_state() if main.human.has_method("debug_state") else "",
+					"delta": snappedf(delta, 0.0001), "from": str(_last_chest), "to": str(c), "t": snappedf(_t, 0.01)}
 		_last_chest = c
 	else:
 		_last_chest = Vector3.INF
@@ -542,6 +546,19 @@ func _check_feet(tag: String) -> void:
 	if o == null:
 		return
 	var n := o.shoe_poke_count()
+	# Sin el tubo de tela de MakeHuman: ningún triángulo del zapato sube por la espinilla.
+	for mh_name: String in o._visible_mh():
+		var mi: MeshInstance3D = o.mh_meshes[mh_name]
+		if not mh_name.to_lower().begins_with("shoe") or mi.mesh == null:
+			continue
+		var top := 0.0
+		for si in mi.mesh.get_surface_count():
+			var arr := mi.mesh.surface_get_arrays(si)
+			var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			for i: int in arr[Mesh.ARRAY_INDEX]:
+				top = maxf(top, vs[i].y)
+		if top > 0.13:
+			_fail("el zapato %s conserva el tubo de tela (llega a %.2f m) en %s" % [mh_name, top, tag])
 	var feet: Dictionary = _metrics.get("feet", {})
 	feet[tag] = n
 	_metrics["feet"] = feet

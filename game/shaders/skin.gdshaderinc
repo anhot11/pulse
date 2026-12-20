@@ -108,7 +108,11 @@ void fragment() {
 		// Regueros: el mapa de ruido se desplaza hacia abajo por el cuerpo (u - TIME * speed).
 		vec2 wuv = vec2(v_p.x * 2.6 + v_p.z * 1.3, v_p.y * 1.1 + TIME * wet_speed);
 		vec3 wn = texture(wet_normal_tex, wuv).rgb;
-		nm = normalize(nm * 2.0 - 1.0 + (wn * 2.0 - 1.0) * wetness * 0.9) * 0.5 + 0.5;
+		// Solo RG (en móvil los mapas de normales llegan en dos canales): z se reconstruye.
+		vec2 a2 = nm.xy * 2.0 - 1.0;
+		vec2 b2 = (wn.xy * 2.0 - 1.0) * wetness * 0.9;
+		vec3 na = vec3(a2, sqrt(max(1.0 - dot(a2, a2), 0.0)));
+		nm = normalize(na + vec3(b2, 0.0)) * 0.5 + 0.5;
 		nd = max(nd, 0.8 * wetness);
 	}
 	if (nd > 0.0) {

@@ -21,6 +21,7 @@ const INCLUDE_MARGIN := -0.04
 const SHOE_CELL := 0.01
 const SHOE_MARGIN := 0.004
 const SHOE_DEEP := 0.022
+const SHOE_MASK_DEPTH := -0.002
 
 var map: BodyMap
 var body: MeshInstance3D
@@ -37,6 +38,7 @@ var _report := {}
 var _hidden_body := PackedByteArray()
 var _shoe_cache := {}  # malla MH del zapato -> profundidad bajo el zapato por vértice del cuerpo
 var _shoe_depth := PackedFloat32Array()
+var _shoe_bit := 0
 var _eyes_center := Vector3.ZERO
 var _eyes_half := 0.032
 
@@ -72,6 +74,7 @@ func apply(ids: Array[String], colors: Dictionary) -> void:
 	var pieces: Array[Dictionary] = []
 	var mh_bits := 0
 	_shoe_depth = PackedFloat32Array()
+	_shoe_bit = 0
 	var slots_seen := {}
 	var dup_slots: Array[String] = []
 	for id in ids:
@@ -89,9 +92,14 @@ func apply(ids: Array[String], colors: Dictionary) -> void:
 				var mesh_name: String = it["mh"]
 				if mh_meshes.has(mesh_name):
 					(mh_meshes[mesh_name] as MeshInstance3D).visible = true
-				mh_bits |= map.mask_bit(mesh_name)
 				if slot == "footwear":
+					# La máscara MH del zapato llega a media espinilla (tapaba el tubo de tela,
+					# que ya no se dibuja): solo cuenta donde el perfil del zapato cubre el pie,
+					# así el tobillo y la media se ven por encima del borde.
 					_shoe_depth = _shoe_profile(mesh_name)
+					_shoe_bit = map.mask_bit(mesh_name)
+				else:
+					mh_bits |= map.mask_bit(mesh_name)
 			"acc":
 				_add_accessory(String(it["acc"]), col)
 			_:
@@ -186,8 +194,11 @@ func shoe_poke_count() -> int:
 		if _hidden_body[t] != 0:
 			continue
 		for k in 3:
-			if _shoe_depth[idx[t * 3 + k]] > SHOE_MARGIN + 0.002:
+			var vi := idx[t * 3 + k]
+			if _shoe_depth[vi] > SHOE_MARGIN + 0.002:
 				n += 1
+				if n <= 5:
+					print("PULSE_POKE y=%.3f x=%.3f z=%.3f hundido=%.4f" % [map.verts[vi].y, map.verts[vi].x, map.verts[vi].z, _shoe_depth[vi]])
 	return n
 
 
@@ -263,7 +274,13 @@ func _hidden_mask(offset: float, pieces: Array[Dictionary], mh_bits: int, tris: 
 			# Dentro del zapato: el triángulo entero bajo su superficie, o uno de sus
 			# vértices bien hundido (así el borde del tobillo no deja huecos a la vista).
 			var off := maxf(offset, 0.0)
-			if minf(da, minf(db, dc)) - off > SHOE_MARGIN or maxf(da, maxf(db, dc)) - off > SHOE_DEEP:
+			var dmax := maxf(da, maxf(db, dc)) - off
+			if minf(da, minf(db, dc)) - off > SHOE_MARGIN or dmax > SHOE_DEEP:
+				hidden[t] = 1
+				continue
+			# Máscara MH del zapato, solo si el triángulo toca la superficie del zapato.
+			if _shoe_bit != 0 and dmax > SHOE_MASK_DEPTH \
+					and ((map.mask_bits[a] | map.mask_bits[b] | map.mask_bits[c]) & _shoe_bit) != 0:
 				hidden[t] = 1
 				continue
 		for data in covers:
