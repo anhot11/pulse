@@ -27,5 +27,12 @@ static func save_data(data: Dictionary) -> bool:
 	return DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), ProjectSettings.globalize_path(PATH)) == OK
 
 
+## Borra la partida guardada (Nueva partida).
+static func clear() -> void:
+	for p: String in [PATH, PATH + ".tmp"]:
+		if FileAccess.file_exists(p):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(p))
+
+
 static func now_utc() -> float:
 	return Time.get_unix_time_from_system()

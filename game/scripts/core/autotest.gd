@@ -20,6 +20,9 @@ var _metrics := {}
 var _outfits: Array[Dictionary] = []
 var _clip_phase := ""
 var _clip := {}  # fase -> penetración máxima brazo/torso (m)
+var _jump := {}  # fase -> mayor salto del pecho entre dos fotogramas (m): sin teletransportes
+var _last_chest := Vector3.INF
+const JUMP_MAX := 0.15
 const ARM_CLIP_MAX := 0.012
 const TOUCH_ZONES := ["head", "face", "shoulders", "chest", "belly", "arm", "leg"]
 
@@ -60,6 +63,13 @@ func _process(delta: float) -> void:
 		_fps.append(Engine.get_frames_per_second())
 	if _clip_phase != "" and main and main.human:
 		_clip[_clip_phase] = maxf(float(_clip.get(_clip_phase, 0.0)), float(main.human.arm_clip))
+	if _clip_phase in ["intro", "sleep"] and main and main.human:
+		var c: Vector3 = main.human.chest_global_position()
+		if _last_chest != Vector3.INF:
+			_jump[_clip_phase] = maxf(float(_jump.get(_clip_phase, 0.0)), c.distance_to(_last_chest))
+		_last_chest = c
+	else:
+		_last_chest = Vector3.INF
 	if _t > float(cfg.get("timeout", TIMEOUT)):
 		_finish(false, "tiempo agotado")
 
@@ -106,6 +116,8 @@ func _run() -> void:
 	var sim: Biosim = main.sim
 	sim.needs = {"hunger": 0.38, "energy": 0.72, "hygiene": 0.3, "fun": 0.55}
 	sim.coins = 60
+	await _intro()
+	main._place_in("living")
 	await _wait(3.0)
 	_check_outfit("inicio")
 	_check_feet("inicio")
@@ -244,7 +256,7 @@ func _run() -> void:
 			_fail("peinado %s con %d triángulos" % [h, hair_tris[h]])
 	main._on_wardrobe("hair", styles[0])
 	main._on_wardrobe("hair_color", "b5432d")
-	main.hud.select_wardrobe_tab("persona")
+	main.hud.select_wardrobe_tab("hair")
 	await _wait(1.0)
 	await _shot("12_armario_cara")
 	main.hud.select_wardrobe_tab("bottom")
@@ -257,9 +269,17 @@ func _run() -> void:
 	main._on_wardrobe("close", null)
 	await _wait(1.0)
 
-	# Dormir: camina a la cama, se acuesta y se tapa.
+	# Dormir: camina a la cama, se gira, se sienta en el borde, se recuesta y se tapa.
 	sim.needs["energy"] = 0.3
+	main.bed_clip = 0.0
 	main.do_action("sleep")
+	await _until(func() -> bool: return main.human.lying, 15.0)
+	_clip_phase = "sleep"
+	await _until(func() -> bool: return main._lie >= 0.999, 6.0)
+	await _wait(0.2)
+	await _shot("14a_sentada_cama")
+	await _until(func() -> bool: return main._lie > 1.5, 6.0)
+	await _shot("14b_recostandose")
 	await _until(func() -> bool: return main.mode == "sleep" and not main.busy, 15.0)
 	await _wait(0.8)
 	_check_outfit("pijama")
@@ -270,7 +290,14 @@ func _run() -> void:
 		_fail("no se acuesta ni se tapa")
 	await _shot("14_dormir")
 	main.do_action("done")
+	await _until(func() -> bool: return main._lie < 1.2 and main._lie > 0.5, 10.0)
+	await _shot("14c_levantandose")
 	await _until(func() -> bool: return main.mode == "main", 10.0)
+	_clip_phase = ""
+	_check_jump("sleep")
+	_metrics["bed_clip"] = main.bed_clip
+	if main.bed_clip > 0.03:
+		_fail("al acostarse atraviesa el colchón o el suelo (%.3f m)" % main.bed_clip)
 	await _wait(1.2)
 	await _shot("15_despierto")
 	await _until(func() -> bool: return main.is_idle(), 10.0)
@@ -295,6 +322,7 @@ func _run() -> void:
 	if main.human.foam_total() < 1.0:
 		_fail("no se pinta espuma")
 	await _shot("17_espuma")
+	await _bath_zones()
 	main.do_action("done")
 	await _wait(0.9)
 	await _shot("18_aclarado")
@@ -316,10 +344,15 @@ func _run() -> void:
 	var cpu: Array[float] = []
 	var anim: Array[float] = []
 	var fps_ul: Array[float] = []
+	var proc: Array[float] = []
 	for i in 90:
 		await get_tree().process_frame
-		cpu.append((Performance.get_monitor(Performance.TIME_PROCESS)
-			+ Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)) * 1000.0)
+		# CPU del juego medida con temporizadores propios (lógica + animación). El monitor
+		# TIME_PROCESS incluye la espera al render y con Xvfb (GPU por software) equivale
+		# al fotograma entero, así que solo se registra como dato.
+		cpu.append(float(main.frame_us + main.human.update_us) / 1000.0
+			+ Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0)
+		proc.append(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0)
 		anim.append(float(main.human.update_us) / 1000.0)
 		if i % 30 == 29:
 			fps_ul.append(Engine.get_frames_per_second())
@@ -330,7 +363,8 @@ func _run() -> void:
 	_metrics["ultra_low_cpu_ms"] = {"p50": cpu_p50, "p90": cpu_p90, "max": cpu[-1]}
 	_metrics["ultra_low_anim_ms"] = {"p50": anim[anim.size() / 2], "p90": anim[int(anim.size() * 0.9)]}
 	_metrics["ultra_low_fps"] = fps_ul
-	_metrics["ultra_low_split_ms"] = {"process": Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0,
+	proc.sort()
+	_metrics["ultra_low_split_ms"] = {"process_p50": proc[proc.size() / 2],
 		"physics": Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0,
 		"objects": Performance.get_monitor(Performance.OBJECT_NODE_COUNT),
 		"draw_calls": Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
@@ -379,6 +413,13 @@ func _check_outfit(tag: String) -> void:
 		"mh": r.get("mh_visible", []), "ok": r.get("ok", false)})
 	if not bool(r.get("ok", false)):
 		_fail("solape de ropa en %s: %s" % [tag, r])
+
+
+func _check_jump(phase: String) -> void:
+	var j := float(_jump.get(phase, 0.0))
+	_metrics["max_jump_" + phase] = j
+	if j > JUMP_MAX:
+		_fail("%s: salto brusco de %.2f m (teletransporte)" % [phase, j])
 
 
 func _check_clip(phase: String) -> void:
@@ -439,3 +480,100 @@ func _finish(ok: bool, reason: String) -> void:
 		f.close()
 	print("PULSE_AUTOTEST_DONE ok=%s fps=%.1f %s" % [ok, avg, reason])
 	get_tree().quit(0 if ok else 1)
+
+
+## Ducha: frotar cada zona produce su reacción (pelo/cara: ojos cerrados y cabeza ladeada;
+## costado/axila: levanta ese brazo; tripa: risa) y el cuerpo nunca queda congelado.
+func _bath_zones() -> void:
+	var h: Human = main.human
+	var res := {}
+	var cases := [["face", "r"], ["head", "r"], ["side", "r"], ["side", "l"], ["belly", "r"]]
+	for c: Array in cases:
+		var zone: String = c[0]
+		var side: String = c[1]
+		var got := ""
+		var shut := 0.0
+		var lift := -9.0
+		var head_path := 0.0
+		var last := h.head_global_position()
+		for i in 45:
+			var sp: Vector2 = main.cam.unproject_position(h.zone_probe(zone, side))
+			main.scrub(sp + Vector2(sin(i * 0.9) * 4.0, cos(i * 0.7) * 4.0), 6.0)
+			await _wait(0.03)
+			if i > 15:
+				got = h.react_zone
+				shut = maxf(shut, minf(h.expr("blink_L"), h.expr("blink_R")))
+				lift = maxf(lift, h.hand_global_position(side).y - h.shoulder_global_y(side))
+				var hp := h.head_global_position()
+				head_path += hp.distance_to(last)
+				last = hp
+		var key := "%s_%s" % [zone, side]
+		res[key] = {"zone": got, "eyes": snappedf(shut, 0.01), "hand_vs_shoulder": snappedf(lift, 0.001),
+			"head_motion": snappedf(head_path, 0.0001)}
+		if zone == "side" and key == "side_r":
+			await _shot("17b_ducha_axila")
+		await _wait(0.5)
+	_metrics["bath_zones"] = res
+	if res["face_r"]["zone"] != "face" or float(res["face_r"]["eyes"]) < 0.8:
+		_fail("ducha: al frotar la cara no cierra los ojos")
+	if res["head_r"]["zone"] != "head" or float(res["head_r"]["eyes"]) < 0.7:
+		_fail("ducha: al frotar el pelo no cierra los ojos")
+	for k: String in ["side_r", "side_l"]:
+		if res[k]["zone"] != "side" or float(res[k]["hand_vs_shoulder"]) < -0.05:
+			_fail("ducha: al frotar el costado (%s) no levanta el brazo" % k)
+	if res["belly_r"]["zone"] != "belly":
+		_fail("ducha: la tripa no reacciona")
+	for k: String in res:
+		if float(res[k]["head_motion"]) < 0.004:
+			_fail("ducha: pose estática al frotar %s" % k)
+
+
+## Primera partida: selección de personaje con nombre y bienvenida (buzón, llave,
+## cerradura, puerta, entrar y cerrar) antes de dar el control.
+func _intro() -> void:
+	main.show_intro()
+	await _wait(1.5)
+	await _shot("00_intro_seleccion")
+	if not main.hud.intro_panel.visible:
+		_fail("no se ve la selección de personaje")
+	# Probar otra tarjeta y volver: el modelo del porche cambia de personaje.
+	var mine: String = main.character_id
+	var other := "maya" if mine != "maya" else "lia"
+	main.hud.intro_pick.emit(other)
+	await _wait(1.2)
+	if main.character_id != other:
+		_fail("la selección no cambia de personaje")
+	await _shot("00a_intro_otra")
+	main.hud.intro_pick.emit(mine)
+	await _wait(1.0)
+	main.intro_begin("Alex")
+	_clip_phase = "intro"
+	var want := {"mailbox": "00b_intro_buzon", "unlock": "00c_intro_llave", "enter": "00d_intro_entra"}
+	var seen := {}
+	var door_open := 0.0
+	var t0 := _t
+	while main.intro_step != "done" and _t - t0 < 45.0:
+		var st: String = main.intro_step
+		door_open = maxf(door_open, main.house.front_door_amount())
+		if want.has(st) and not seen.has(st):
+			seen[st] = true
+			await _wait(0.45 if st != "enter" else 0.9)
+			await _shot(want[st])
+		else:
+			await get_tree().process_frame
+	_clip_phase = ""
+	_check_jump("intro")
+	_metrics["intro"] = {"steps": seen.keys(), "door_open_max": door_open,
+		"door_end": main.house.front_door_amount(), "room": main.room, "name": main._name()}
+	if main.intro_step != "done":
+		_fail("la bienvenida no termina (paso %s)" % main.intro_step)
+	if seen.size() < want.size():
+		_fail("la bienvenida se salta pasos: %s" % str(seen.keys()))
+	if door_open < 0.95 or main.house.front_door_amount() > 0.02:
+		_fail("la puerta no se abre y se cierra en la bienvenida")
+	if main._name() != "Alex":
+		_fail("no se guarda el nombre elegido")
+	if main.mode != "main":
+		_fail("tras la bienvenida no se da el control")
+	await _wait(1.0)
+	await _shot("00e_intro_hola")

@@ -8,6 +8,8 @@ signal food_chosen(id: String)
 signal room_step(dir: int)
 signal setting(key: String, value: Variant)
 signal wardrobe_event(kind: String, value: Variant)
+signal intro_pick(id: String)
+signal intro_start(player_name: String)
 
 const INK := Color("4a3a35")
 const CARD := Color(1.0, 0.985, 0.965, 0.92)
@@ -40,10 +42,16 @@ var wardrobe_sheet: PanelContainer
 var _settings_box: VBoxContainer
 var _wr_box: VBoxContainer
 var _wr := {}  # estado mostrado en el armario
-var _wr_tab := "persona"
+var _wr_tab := "hair"
 var _wr_slot := "top"
 var _settings := {}
 var _mode := "main"
+var top_row: Control
+var intro_panel: PanelContainer
+var _intro_box: VBoxContainer
+var _intro_sel := ""
+var _intro_name: LineEdit
+var _confirm_new := false
 
 
 func _ready() -> void:
@@ -70,7 +78,8 @@ func _ready() -> void:
 	col.add_theme_constant_override("separation", 12)
 	margin.add_child(col)
 
-	col.add_child(_build_top_row())
+	top_row = _build_top_row()
+	col.add_child(top_row)
 	needs_card = _build_needs()
 	col.add_child(needs_card)
 	score_label = Label.new()
@@ -97,6 +106,8 @@ func _ready() -> void:
 	col.add_child(mode_bar)
 	wardrobe_sheet = _build_wardrobe()
 	col.add_child(wardrobe_sheet)
+	intro_panel = _build_intro()
+	col.add_child(intro_panel)
 	fps_label = Label.new()
 	# Centrado arriba: no tapa el nombre ni las monedas.
 	fps_label.position = Vector2(240, 4 + insets.x)
@@ -406,7 +417,9 @@ func set_mode(mode: String) -> void:
 	food_tray.visible = mode == "food"
 	mode_bar.visible = mode in ["bath", "play", "sleep", "eat"]
 	wardrobe_sheet.visible = mode == "wardrobe"
-	needs_card.visible = mode != "wardrobe"
+	needs_card.visible = mode != "wardrobe" and mode != "intro"
+	top_row.visible = mode != "intro"
+	intro_panel.visible = mode == "intro" and _intro_sel != ""
 	score_label.visible = mode == "play"
 	match mode:
 		"bath":
@@ -469,7 +482,7 @@ func top_ui_bottom() -> float:
 
 func bottom_ui_top() -> float:
 	var y := 1e9
-	for c: Control in [room_bar, action_bar, food_tray, mode_bar, wardrobe_sheet]:
+	for c: Control in [room_bar, action_bar, food_tray, mode_bar, wardrobe_sheet, intro_panel]:
 		if c.visible:
 			y = minf(y, c.get_global_rect().position.y)
 	return y
@@ -552,6 +565,7 @@ func _build_settings() -> Control:
 
 func open_settings(on: bool) -> void:
 	settings_panel.visible = on
+	_confirm_new = false
 	if on:
 		_fill_settings()
 
@@ -648,6 +662,22 @@ func _fill_settings() -> void:
 		setting.emit("pajamas", not pj)
 		_fill_settings.call_deferred()))
 	_settings_box.add_child(tr)
+	if _confirm_new:
+		_settings_box.add_child(_small("Se borrará la partida guardada y podrás elegir otro personaje."))
+		var cr := _row(2)
+		cr.add_child(_chip("Cancelar", false, func() -> void:
+			_confirm_new = false
+			_fill_settings.call_deferred()))
+		cr.add_child(_chip("Sí, empezar de nuevo", true, func() -> void:
+			_confirm_new = false
+			setting.emit("new_game", true), Color("d9534f")))
+		_settings_box.add_child(cr)
+	else:
+		var nr := _row(1)
+		nr.add_child(_chip("Nueva partida (cambiar de personaje)", false, func() -> void:
+			_confirm_new = true
+			_fill_settings.call_deferred()))
+		_settings_box.add_child(nr)
 	var close := Button.new()
 	close.text = "Cerrar"
 	close.focus_mode = Control.FOCUS_NONE
@@ -658,7 +688,7 @@ func _fill_settings() -> void:
 
 # --- Armario -----------------------------------------------------------------------
 
-const WR_TABS := [["persona", "Persona"], ["hair", "Pelo"], ["underwear", "Interior"], ["top", "Arriba"],
+const WR_TABS := [["hair", "Pelo y cara"], ["underwear", "Interior"], ["top", "Arriba"],
 	["bottom", "Abajo"], ["full_body", "Completo"], ["socks", "Medias"], ["footwear", "Calzado"], ["accessories", "Accesorios"],
 	["colors", "Colores"]]
 
@@ -736,35 +766,15 @@ func _fill_wardrobe() -> void:
 	var style: Dictionary = _wr.get("style", {})
 	var g: String = _wr.get("gender", "f")
 	match _wr_tab:
-		"persona":
-			body.add_child(_small("Personaje"))
-			var pr := _row(2)
-			for cid: String in Catalog.CHARACTERS:
-				pr.add_child(_chip(Catalog.CHARACTERS[cid], _wr.get("character", "") == cid, func() -> void:
-					wardrobe_event.emit("character", cid)))
-			body.add_child(pr)
-			body.add_child(_small("Nombre"))
-			var le := LineEdit.new()
-			le.text = str(_wr.get("name", ""))
-			le.max_length = 14
-			le.add_theme_font_size_override("font_size", 28)
-			var lsb := StyleBoxFlat.new()
-			lsb.bg_color = Color("f1e6dd")
-			lsb.set_corner_radius_all(14)
-			lsb.content_margin_left = 16
-			lsb.content_margin_right = 16
-			lsb.content_margin_top = 6
-			lsb.content_margin_bottom = 6
-			le.add_theme_stylebox_override("normal", lsb)
-			var lfs := lsb.duplicate() as StyleBoxFlat
-			lfs.border_color = Color("ff7a59")
-			lfs.set_border_width_all(3)
-			le.add_theme_stylebox_override("focus", lfs)
-			le.add_theme_color_override("font_color", Color("4a3a35"))
-			le.add_theme_color_override("caret_color", Color("ff7a59"))
-			le.text_submitted.connect(func(t: String) -> void: wardrobe_event.emit("name", t))
-			le.focus_exited.connect(func() -> void: wardrobe_event.emit("name", le.text))
-			body.add_child(le)
+		"hair":
+			body.add_child(_small("Peinado"))
+			var hr := _row(2)
+			for h: String in Wardrobe.HAIR[g]:
+				hr.add_child(_chip(Wardrobe.HAIR_NAMES.get(h, h), str(style.get("hair", "")) == h, func() -> void:
+					wardrobe_event.emit("hair", h)))
+			body.add_child(hr)
+			body.add_child(_small("Color de pelo"))
+			body.add_child(_swatches(Wardrobe.HAIR_COLORS, str(style.get("hair_color", "natural")), "hair_color"))
 			body.add_child(_small("Tono de piel"))
 			var sk := _row(3)
 			for i in Wardrobe.SKIN_TONES.size():
@@ -780,15 +790,6 @@ func _fill_wardrobe() -> void:
 					br.add_child(_chip(Wardrobe.BEARDS[i], int(style.get("beard", 0)) == i, func() -> void:
 						wardrobe_event.emit("beard", i)))
 				body.add_child(br)
-		"hair":
-			body.add_child(_small("Peinado"))
-			var hr := _row(2)
-			for h: String in Wardrobe.HAIR[g]:
-				hr.add_child(_chip(Wardrobe.HAIR_NAMES.get(h, h), str(style.get("hair", "")) == h, func() -> void:
-					wardrobe_event.emit("hair", h)))
-			body.add_child(hr)
-			body.add_child(_small("Color de pelo"))
-			body.add_child(_swatches(Wardrobe.HAIR_COLORS, str(style.get("hair_color", "natural")), "hair_color"))
 		"colors":
 			var worn: Array = _wr.get("worn", [])
 			if worn.is_empty():
@@ -839,3 +840,102 @@ func _swatches(list: Array, current: String, kind: String) -> GridContainer:
 		b.pressed.connect(func() -> void: wardrobe_event.emit(kind, c))
 		g.add_child(b)
 	return g
+
+
+# --- Primera partida: elegir personaje y nombre -------------------------------------
+
+func _build_intro() -> PanelContainer:
+	var card := PanelContainer.new()
+	_intro_box = VBoxContainer.new()
+	_intro_box.add_theme_constant_override("separation", 12)
+	card.add_child(_intro_box)
+	card.visible = false
+	return card
+
+
+## Muestra la selección (selected = personaje en escena, player_name = nombre propuesto).
+func show_intro(selected: String, player_name: String) -> void:
+	_intro_sel = selected
+	for c in _intro_box.get_children():
+		c.queue_free()
+	_intro_box.add_child(_title("¿Quién vive en esta casa?", 34))
+	var cards := HBoxContainer.new()
+	cards.add_theme_constant_override("separation", 8)
+	for cid: String in Catalog.CHARACTERS:
+		cards.add_child(_intro_card(cid, cid == selected))
+	_intro_box.add_child(cards)
+	_intro_box.add_child(_small("Nombre"))
+	_intro_name = _line_edit(player_name)
+	_intro_box.add_child(_intro_name)
+	var go := _chip("Empezar", true, func() -> void:
+		intro_start.emit(_intro_name.text.strip_edges()), Color("4caf7a"))
+	go.add_theme_font_size_override("font_size", 32)
+	_intro_box.add_child(go)
+	set_mode("intro")
+
+
+func intro_name() -> String:
+	return _intro_name.text.strip_edges() if _intro_name else ""
+
+
+func hide_intro() -> void:
+	_intro_sel = ""
+	intro_panel.visible = false
+
+
+func _intro_card(cid: String, on: bool) -> Button:
+	var info: Dictionary = Catalog.CHARACTER_INFO[cid]
+	var b := _chip("", on, func() -> void:
+		var typed := intro_name()
+		# Si no ha escrito un nombre propio, se propone el del personaje elegido.
+		var keep := typed if typed != "" and not Catalog.CHARACTERS.values().has(typed) else str(Catalog.CHARACTERS[cid])
+		intro_pick.emit(cid)
+		show_intro(cid, keep), Color("ff7a59"))
+	b.custom_minimum_size = Vector2(0, 190)
+	var v := VBoxContainer.new()
+	v.set_anchors_preset(Control.PRESET_FULL_RECT)
+	v.offset_left = 10
+	v.offset_right = -10
+	v.offset_top = 10
+	v.offset_bottom = -10
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var n := Label.new()
+	n.text = str(Catalog.CHARACTERS[cid])
+	n.add_theme_font_size_override("font_size", 32)
+	n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	n.add_theme_color_override("font_color", Color.WHITE if on else INK)
+	n.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var d := Label.new()
+	d.text = str(info["desc"])
+	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	d.add_theme_font_size_override("font_size", 19)
+	d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	d.add_theme_color_override("font_color", Color("fff4ea") if on else Color("8a7670"))
+	d.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	d.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(n)
+	v.add_child(d)
+	b.add_child(v)
+	return b
+
+
+func _line_edit(text: String) -> LineEdit:
+	var le := LineEdit.new()
+	le.text = text
+	le.max_length = 14
+	le.add_theme_font_size_override("font_size", 30)
+	var lsb := StyleBoxFlat.new()
+	lsb.bg_color = Color("f1e6dd")
+	lsb.set_corner_radius_all(14)
+	lsb.content_margin_left = 16
+	lsb.content_margin_right = 16
+	lsb.content_margin_top = 8
+	lsb.content_margin_bottom = 8
+	le.add_theme_stylebox_override("normal", lsb)
+	var lfs := lsb.duplicate() as StyleBoxFlat
+	lfs.border_color = Color("ff7a59")
+	lfs.set_border_width_all(3)
+	le.add_theme_stylebox_override("focus", lfs)
+	le.add_theme_color_override("font_color", INK)
+	le.add_theme_color_override("caret_color", Color("ff7a59"))
+	return le

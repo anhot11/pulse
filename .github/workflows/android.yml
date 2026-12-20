@@ -57,6 +57,7 @@ jobs:
           path: |
             build/desktop
             build/desktop_nico
+            build/desktop_maya
           if-no-files-found: warn
 
   emulator:

@@ -1,0 +1,59 @@
+{
+  "name": "maya",
+  "macro": {
+    "gender": 0.0,
+    "age": 0.45,
+    "muscle": 0.45,
+    "weight": 0.56,
+    "height": 0.38,
+    "proportions": 0.55,
+    "race": {
+      "african": 0.7,
+      "asian": 0.1,
+      "caucasian": 0.2
+    }
+  },
+  "skin": "young_african_female.mhmat",
+  "expression_race": "african",
+  "assets": [
+    [
+      "eyes",
+      "low-poly.mhclo",
+      "Eyes"
+    ],
+    [
+      "eyebrows",
+      "eyebrow001.mhclo",
+      "Eyebrows"
+    ],
+    [
+      "eyelashes",
+      "eyelashes01.mhclo",
+      "Eyelashes"
+    ],
+    [
+      "teeth",
+      "teeth_base.mhclo",
+      "Teeth"
+    ]
+  ],
+  "hairs": [
+    "afro01",
+    "ponytail01",
+    "long01",
+    "braid01",
+    "bob01",
+    "bob02",
+    "short03",
+    "short04"
+  ],
+  "wardrobe": [
+    "female_casualsuit01",
+    "female_casualsuit02",
+    "female_sportsuit01",
+    "female_elegantsuit01",
+    "shoes01",
+    "shoes02",
+    "shoes03"
+  ]
+}

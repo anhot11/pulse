@@ -18,7 +18,7 @@ const TOUCH_SAY := {
 ## Dónde está cada actividad.
 const ACTIVITY_ROOM := {"eat": "kitchen", "play": "living", "bath": "bath", "sleep": "bedroom"}
 ## Encuadre del armario por pestaña.
-const WR_SHOT := {"persona": "wr_face", "hair": "wr_face", "underwear": "wr_torso", "top": "wr_torso",
+const WR_SHOT := {"hair": "wr_face", "underwear": "wr_torso", "top": "wr_torso",
 	"accessories": "wr_torso", "colors": "wr_torso", "bottom": "wr_body", "full_body": "wr_body",
 	"socks": "wr_body", "footwear": "wr_body"}
 
@@ -45,9 +45,12 @@ var wr_set := "daily"
 var _stand_head_y := 1.6
 var _save_t := 0.0
 var _flush := 0.0
+## Fases en la cama: 0 de pie junto a ella, 1 sentada en el borde, 2 tumbada.
 var _lie := 0.0
 var _lie_goal := 0.0
 var _lie_from := Transform3D.IDENTITY
+## Máxima penetración (m) de cualquier parte del cuerpo en colchón o suelo al acostarse.
+var bed_clip := 0.0
 var _finger := Vector2.ZERO
 var _finger_down := false
 var _finger_start := Vector2.ZERO
@@ -62,6 +65,12 @@ var _food_bites := 3
 var _path: Array[Vector3] = []
 var _path_yaw := 0.0
 var _path_done: Callable
+var _skip_save := false
+## Bienvenida (primera partida): "" fuera de ella; si no, el paso en curso
+## (pick, walk, mailbox, door, unlock, open, enter, close, greet, done).
+var intro_step := ""
+
+signal _walked
 
 
 func _ready() -> void:
@@ -105,6 +114,8 @@ func _ready() -> void:
 	hud.room_step.connect(step_room)
 	hud.setting.connect(_on_setting)
 	hud.wardrobe_event.connect(_on_wardrobe)
+	hud.intro_pick.connect(intro_pick)
+	hud.intro_start.connect(intro_begin)
 	hud.set_settings(settings)
 	ball.hit.connect(_on_ball_hit)
 	ball.ended.connect(_on_ball_ended)
@@ -112,7 +123,9 @@ func _ready() -> void:
 	_spawn_human(character_id)
 	hud.update_state(sim)
 
-	if sim.asleep:
+	if data.is_empty() and autotest_cfg.is_empty():
+		show_intro.call_deferred()
+	elif sim.asleep:
 		_enter_sleep(true)
 	else:
 		_place_in(room)
@@ -142,7 +155,7 @@ func _spawn_human(id: String) -> void:
 	add_child(human)
 	human.setup(id)
 	if styles.has(id):
-		var st: Dictionary = Wardrobe.default_style(human.gender)
+		var st: Dictionary = Wardrobe.default_style(human.gender, Catalog.default_hair(id))
 		st.merge(Wardrobe.migrate_style(styles[id]), true)
 		human.apply_style(st, "daily")
 	styles[id] = human.style.duplicate(true)
@@ -171,6 +184,8 @@ func _define_shots() -> void:
 	cam.define_shot("wr_torso", Vector3(0.0, h * 0.8, 2.9), Vector3(0.0, h * 0.56, 0.0), 40.0)
 	cam.define_shot("wr_body", Vector3(0.0, h * 0.62, 5.6), Vector3(0.0, h * 0.1, 0.0), 40.0)
 	cam.define_shot("face", Vector3(0.28, eye + 0.12, 1.25), Vector3(0.0, eye + 0.02, 0.0), 38.0)
+	# Bienvenida: la selección ocupa la mitad inferior, el porche se ve arriba.
+	cam.define_shot("intro", Vector3(0.0, h * 0.8, 4.9), Vector3(0.0, h * 0.2, 0.0), 40.0)
 
 
 func _place_in(id: String) -> void:
@@ -187,7 +202,17 @@ func _update_room_bar() -> void:
 	hud.set_room(House.ROOM_NAMES[room], i > 0, i < House.ROOMS.size() - 1)
 
 
+## Coste de la lógica de main en el último fotograma (µs), para el autotest.
+var frame_us := 0
+
+
 func _process(delta: float) -> void:
+	var t0 := Time.get_ticks_usec()
+	_process_main(delta)
+	frame_us = Time.get_ticks_usec() - t0
+
+
+func _process_main(delta: float) -> void:
 	var was_asleep := sim.asleep
 	sim.advance(delta / 3600.0)
 	if was_asleep and not sim.asleep and mode == "sleep" and not busy:
@@ -201,7 +226,9 @@ func _process(delta: float) -> void:
 	human.set_skin_state(_flush, dirt, pale)
 
 	# La cámara acompaña al personaje al cruzar de un cuarto a otro.
-	if human.is_walking() and mode in ["main", "busy"]:
+	if mode == "intro":
+		cam.follow_x = lerpf(cam.follow_x, clampf(human.global_position.x - 0.35, 4.6, 7.65), clampf(delta * 2.5, 0.0, 1.0))
+	elif human.is_walking() and mode in ["main", "busy"]:
 		cam.follow_x = lerpf(cam.follow_x, human.global_position.x, clampf(delta * 3.0, 0.0, 1.0))
 	elif not human.is_walking():
 		cam.follow_x = lerpf(cam.follow_x, House.room_x(room), clampf(delta * 3.0, 0.0, 1.0))
@@ -214,7 +241,7 @@ func _process(delta: float) -> void:
 	house.contact_shadow.visible = _lie < 0.05
 	house.contact_shadow.position = Vector3(human.global_position.x, 0.016, human.global_position.z + 0.02)
 	if mode == "sleep":
-		fx.show_zzz(human.head_global_position() + Vector3(0.15, 0.35, 0.0), _lie > 0.95)
+		fx.show_zzz(human.head_global_position() + Vector3(0.15, 0.35, 0.0), _lie > 1.95 and sim.asleep)
 	if mode == "play" and ball.active and not ball.waiting:
 		# Sigue la pelota con las manos cuando baja cerca.
 		var bp := ball.global_position + ball.pos
@@ -248,21 +275,70 @@ func _update_look() -> void:
 		human.set_look(cam.global_position)
 
 
-## De pie <-> tumbado: interpola desde donde estaba hasta el colchón.
+## De pie <-> sentada en el borde <-> tumbada, sin teletransportes: la pelvis sigue una
+## trayectoria continua; al recostarse se inclina hacia la almohada (lado de la cabeza),
+## rueda hasta quedar boca arriba y sube las piernas. El cuerpo se eleva lo justo para que
+## ningún punto atraviese el colchón.
 func _update_lying(delta: float) -> void:
 	if not human.lying:
 		return
-	_lie = move_toward(_lie, _lie_goal, delta * 0.9)
-	var k := smoothstep(0.0, 1.0, _lie)
-	var lying_basis := Basis(Vector3.UP, PI * 0.5) * Basis(Vector3.RIGHT, -PI * 0.5)
-	var q := _lie_from.basis.get_rotation_quaternion().slerp(lying_basis.get_rotation_quaternion(), k)
-	# Primero se sienta (sube al colchón) y después se recuesta.
-	var pos := _lie_from.origin.lerp(house.lying_origin(), smoothstep(0.0, 0.6, _lie))
-	pos.y = lerpf(_lie_from.origin.y, house.lying_origin().y, smoothstep(0.0, 0.45, _lie))
-	human.transform = Transform3D(Basis(q), pos)
+	var spd := 0.7 if (_lie < 1.0) == (_lie_goal > _lie) else 0.55
+	_lie = move_toward(_lie, _lie_goal, delta * spd)
+	_pose_on_bed(_lie)
 	if _lie_goal <= 0.0 and _lie <= 0.0:
 		human.lying = false
+		human.sit = 0.0
 		human.transform = _lie_from
+	else:
+		bed_clip = maxf(bed_clip, _bed_penetration(true))
+
+
+func _pose_on_bed(t: float) -> void:
+	human.sit_seat = House.MATTRESS_TOP + 0.1
+	if t <= 1.0:
+		human.sit = smoothstep(0.0, 1.0, t)
+		human.transform = _lie_from
+		return
+	var u := clampf(t - 1.0, 0.0, 1.0)
+	human.sit = 1.0 - smoothstep(0.5, 1.0, u)
+	# De lado hacia la almohada (-X) y luego boca arriba: Rx(-90) * Rz(90) = tumbada.
+	var r1 := smoothstep(0.0, 0.7, u)
+	var r2 := smoothstep(0.15, 0.85, u)
+	var b := Basis(Vector3.RIGHT, -PI * 0.5 * r2) * Basis(Vector3.BACK, PI * 0.5 * r1) * _lie_from.basis
+	var p_sit := _lie_from * human.pelvis_local(1.0)
+	var p_lie := house.lying_origin() + LYING_BASIS * human.pelvis_local(0.0)
+	var p := p_sit.lerp(p_lie, smoothstep(0.05, 0.9, u))
+	var xf := Transform3D(b, p - b * human.pelvis_local(human.sit))
+	# Se eleva lo necesario para que cabeza, hombros, caderas y piernas queden por encima
+	# del colchón (o del suelo, fuera de la cama).
+	var lift := 0.0
+	for e: Array in human.body_points():
+		var g: Vector3 = xf * (e[1] as Vector3)
+		lift = maxf(lift, _surface_at(g) + float(e[2]) - g.y)
+	xf.origin.y += lift * smoothstep(0.0, 0.12, u)
+	human.transform = xf
+
+
+const LYING_BASIS := Basis(Vector3(0, 0, -1), Vector3(-1, 0, 0), Vector3(0, 1, 0))
+
+
+## Altura de la superficie bajo un punto: colchón dentro de la cama, suelo fuera.
+func _surface_at(g: Vector3) -> float:
+	var bc := house.bed_center()
+	if absf(g.x - bc.x) < House.BED_LEN * 0.5 and absf(g.z - bc.z) < House.BED_W * 0.5:
+		return House.MATTRESS_TOP
+	return 0.0
+
+
+func _bed_penetration(with_hands: bool) -> float:
+	var worst := 0.0
+	for e: Array in human.body_points(with_hands):
+		var g: Vector3 = human.global_transform * (e[1] as Vector3)
+		# El centro del hueso no puede quedar por debajo de la superficie más medio grosor
+		# (las manos pueden apoyarse del todo).
+		var r := 0.0 if String(e[0]).begins_with("hand") else float(e[2]) * 0.5
+		worst = maxf(worst, _surface_at(g) + r - g.y)
+	return worst
 
 
 func _update_bath(delta: float) -> void:
@@ -288,7 +364,7 @@ func _update_bath(delta: float) -> void:
 
 func save() -> void:
 	_save_t = 0.0
-	if not autotest_cfg.is_empty():
+	if not autotest_cfg.is_empty() or _skip_save or intro_step != "":
 		return
 	styles[character_id] = human.style.duplicate(true)
 	SaveStore.save_data({"sim": sim.to_dict(), "saved_at": SaveStore.now_utc(), "character": character_id,
@@ -319,7 +395,150 @@ func _on_setting(key: String, value: Variant) -> void:
 		"pajamas":
 			settings["pajamas"] = bool(value)
 			hud.set_settings(settings)
+		"new_game":
+			new_game()
+			return
 	save()
+
+
+## Nueva partida: borra el guardado y vuelve a la pantalla de bienvenida (elegir
+## personaje). Es la única forma de cambiar de personaje.
+func new_game() -> void:
+	if autotest_cfg.is_empty():
+		SaveStore.clear()
+	_skip_save = true
+	get_tree().reload_current_scene()
+
+
+# --- Bienvenida: elegir personaje, coger la llave, abrir la puerta y entrar ---------
+
+const PORCH_START := Vector3(8.0, 0.0, 0.6)
+
+
+func show_intro() -> void:
+	mode = "intro"
+	intro_step = "pick"
+	room = "kitchen"
+	house.set_front_door(0.0)
+	house.set_mailbox(0.0)
+	_reset_key()
+	human.position = PORCH_START
+	human.set_yaw(0.0)
+	cam.follow_x = PORCH_START.x - 0.35
+	cam.set_shot("intro", true)
+	hud.show_intro(character_id, _name())
+
+
+## Cambia el personaje en la selección (con su modelo 3D en el porche).
+func intro_pick(id: String) -> void:
+	if intro_step != "pick" or id == character_id or not Catalog.CHARACTERS.has(id):
+		return
+	_spawn_human(id)
+	human.position = PORCH_START
+	human.set_yaw(0.0)
+	human.cheer()
+	cam.set_shot("intro")
+
+
+func intro_begin(player_name: String) -> void:
+	if intro_step != "pick":
+		return
+	if player_name != "":
+		names[character_id] = player_name
+	hud.set_character_name(_name())
+	hud.hide_intro()
+	_intro_sequence()
+
+
+func _walk(pts: Array[Vector3], end_yaw: float) -> void:
+	walk_path(pts, end_yaw, func() -> void: _walked.emit())
+	await _walked
+
+
+func _reset_key() -> void:
+	var k := house.key
+	if k.get_parent() != house:
+		k.reparent(house, false)
+	k.visible = true
+	k.position = House.MAILBOX + Vector3(0.0, -0.06, 0.06)
+	k.rotation = Vector3(0, 0.3, PI * 0.5)
+
+
+## Animación de bienvenida: va al buzón, saca la llave, la mete en la cerradura y la
+## gira, empuja la puerta, entra en la cocina, cierra y saluda. Sin teletransportes.
+func _intro_sequence() -> void:
+	busy = true
+	intro_step = "walk"
+	# De cara al buzón, con él un poco a la derecha (la llave va a la mano derecha).
+	await _walk(_pts(Vector3(House.MAILBOX.x - 0.12, 0.0, House.MAILBOX.z + 0.42)), PI)
+	intro_step = "mailbox"
+	var tw := create_tween()
+	tw.tween_method(house.set_mailbox, 0.0, 1.0, 0.45)
+	await tw.finished
+	var key_at := house.key.global_position
+	human.set_look(key_at)
+	human.reach(key_at, 1.0)
+	await get_tree().create_timer(0.75).timeout
+	# Coge la llave: pasa a la mano derecha.
+	var k := house.key
+	k.reparent(human.food_attachment(), false)
+	k.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), Vector3(0.0, 0.0, 0.01))
+	await get_tree().create_timer(0.3).timeout
+	tw = create_tween()
+	tw.tween_method(house.set_mailbox, 1.0, 0.0, 0.4)
+	intro_step = "door"
+	# Delante de la puerta, con la cerradura a la derecha (mira hacia -X).
+	await _walk(_pts(Vector3(House.ENTRY_X + 0.42, 0.0, 0.72)), -PI * 0.5)
+	var lock := house.lock_global()
+	human.set_look(lock)
+	human.reach(lock + Vector3(0.09, 0.0, 0.0), 1.9)
+	await get_tree().create_timer(0.6).timeout
+	intro_step = "unlock"
+	# Mete la llave en el bombín y la gira (con la mano todavía en ella).
+	k.reparent(house, false)
+	var base := Basis(Vector3.BACK, PI * 0.5)
+	k.transform = Transform3D(base, lock + Vector3(0.075, 0.0, 0.0))
+	tw = create_tween()
+	tw.tween_method(func(a: float) -> void: k.basis = Basis(Vector3.RIGHT, a) * base, 0.0, PI * 0.5, 0.45)
+	await tw.finished
+	await get_tree().create_timer(0.2).timeout
+	k.reparent(human.food_attachment(), false)
+	k.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), Vector3(0.0, 0.0, 0.01))
+	intro_step = "open"
+	# Empuja la puerta hacia dentro con la mano, que acompaña a la hoja un tramo.
+	tw = create_tween()
+	tw.tween_method(func(a: float) -> void:
+		house.set_front_door(a)
+		human.reach(house.front_door.global_transform * Vector3(0.0, 1.0, 0.85), 0.2), 0.0, 1.0, 1.1)
+	await get_tree().create_timer(0.45).timeout
+	human.clear_look()
+	await tw.finished
+	intro_step = "enter"
+	# Entra y se queda fuera del barrido de la hoja (1,1 m alrededor de la bisagra).
+	await _walk([Vector3(House.ENTRY_X + 0.55, 0.0, 0.0), Vector3(House.ENTRY_X - 1.3, 0.0, 0.0)], PI * 0.5)
+	intro_step = "close"
+	# Se da la vuelta, empuja el canto de la puerta y esta se cierra sola.
+	k.visible = false  # se guarda la llave
+	human.set_look(house.front_door.global_transform * Vector3(0.0, 1.0, 0.9))
+	tw = create_tween()
+	tw.tween_method(func(a: float) -> void:
+		house.set_front_door(a)
+		if a > 0.62:
+			human.reach(house.front_door.global_transform * Vector3(0.0, 1.0, 0.98), 0.2), 1.0, 0.0, 1.2)
+	await tw.finished
+	human.clear_look()
+	intro_step = "greet"
+	await _walk(_pts(House.spot("kitchen")), 0.0)
+	room = "kitchen"
+	_update_room_bar()
+	busy = false
+	intro_step = ""
+	_set_mode("main")
+	_fit_camera()
+	human.cheer()
+	hud.say("¡Hola! Soy %s. ¡Ya estoy en casa!" % _name(), 3.0)
+	save()
+	intro_step = "done" if not autotest_cfg.is_empty() else ""
 
 
 # --- Caminar entre cuartos ---------------------------------------------------------
@@ -651,8 +870,23 @@ func scrub(screen_pos: Vector2, distance_px: float) -> void:
 		return
 	var added := human.paint_foam(hit, 0.06)
 	_rub_t = 0.4
+	# Reacción según la zona frotada (rayo contra los colisionadores del cuerpo).
+	var zh := human.hit_zone(origin, dir)
+	if not zh.is_empty():
+		human.react(bath_zone(zh), String(zh["side"]), zh["point"], 0.9, true)
 	sim.add("hygiene", added * 0.004 + distance_px * 0.0001)
 	_flush = maxf(_flush, 0.12)
+
+
+## Zona de reacción en la ducha: el hombro por debajo de la clavícula es la axila
+## (levanta el brazo); cabeza = pelo, cara, tripa y costados con cosquillas.
+func bath_zone(hit: Dictionary) -> String:
+	var zone := String(hit["zone"])
+	if zone == "shoulders" and String(hit["side"]) != "":
+		var p: Vector3 = hit["point"]
+		if p.y < human.shoulder_global_y(String(hit["side"])):
+			return "side"
+	return zone
 
 
 # --- Dormir ------------------------------------------------------------------------------
@@ -672,18 +906,28 @@ func _lie_down() -> void:
 		human.wear_set("sleep")
 		await get_tree().create_timer(0.5).timeout
 	sim.asleep = true
-	human.set_pose(Human.Pose.SLEEP)
+	# Fase 1: se sienta en el borde. Fase 2: se recuesta con la cabeza en la almohada.
+	human.set_pose(Human.Pose.IDLE)
 	_lie_from = human.transform
 	human.lying = true
 	_lie = 0.0
 	_lie_goal = 1.0
-	await get_tree().create_timer(1.3).timeout
-	# Se tapa con la manta.
+	await _until_lie(1.0)
+	await get_tree().create_timer(0.35).timeout
+	_lie_goal = 2.0
+	await _until_lie(2.0)
+	human.set_pose(Human.Pose.SLEEP)
+	# Fase 3: la manta sube poco a poco mientras se apagan las luces.
 	var tw := create_tween()
-	tw.tween_method(house.set_cover, house.cover(), 1.0, 1.0)
-	tw.parallel().tween_method(house.set_night, house.get_night(), 1.0, 1.6)
+	tw.tween_method(house.set_cover, house.cover(), 1.0, 2.4).set_trans(Tween.TRANS_SINE)
+	tw.parallel().tween_method(house.set_night, house.get_night(), 1.0, 3.0).set_trans(Tween.TRANS_SINE)
 	await tw.finished
 	busy = false
+
+
+func _until_lie(v: float) -> void:
+	while human.lying and absf(_lie - v) > 0.001:
+		await get_tree().process_frame
 
 
 func _enter_sleep(instant: bool) -> void:
@@ -702,8 +946,8 @@ func _enter_sleep(instant: bool) -> void:
 	human.set_yaw(0.0)
 	_lie_from = human.transform
 	human.lying = true
-	_lie = 1.0
-	_lie_goal = 1.0
+	_lie = 2.0
+	_lie_goal = 2.0
 	_update_lying(0.0)
 	house.set_cover(1.0)
 	house.set_night(1.0)
@@ -711,15 +955,19 @@ func _enter_sleep(instant: bool) -> void:
 	cam.set_shot("sleep", true)
 
 
+## Despertar: secuencia inversa (destaparse con luz, sentarse, levantarse) sin saltos.
 func _wake(msg: String) -> void:
 	busy = true
 	sim.asleep = false
 	fx.show_zzz(Vector3.ZERO, false)
 	var tw := create_tween()
-	tw.tween_method(house.set_cover, house.cover(), 0.0, 0.8)
-	tw.parallel().tween_method(house.set_night, house.get_night(), 0.0, 1.2)
+	tw.tween_method(house.set_cover, house.cover(), 0.0, 1.6).set_trans(Tween.TRANS_SINE)
+	tw.parallel().tween_method(house.set_night, house.get_night(), 0.0, 2.0).set_trans(Tween.TRANS_SINE)
 	await tw.finished
 	human.set_pose(Human.Pose.IDLE)
+	_lie_goal = 1.0
+	await _until_lie(1.0)
+	await get_tree().create_timer(0.3).timeout
 	_lie_goal = 0.0
 	while human.lying:
 		await get_tree().process_frame
@@ -812,20 +1060,6 @@ func _on_wardrobe(kind: String, value: Variant) -> void:
 		"skin", "beard":
 			style[kind] = int(value)
 			human.apply_style(style, wr_set)
-		"name":
-			var n := str(value).strip_edges()
-			if n != "":
-				names[character_id] = n
-				hud.set_character_name(n)
-		"character":
-			var cid := str(value)
-			if cid != character_id and Catalog.CHARACTERS.has(cid):
-				styles[character_id] = human.style.duplicate(true)
-				_spawn_human(cid)
-				human.set_pose(Human.Pose.IDLE)
-				wr_set = "daily"
-				_fit_camera()
-				hud.select_wardrobe_tab(hud.wardrobe_tab())
 		_:
 			if kind.begins_with("color_a:") or kind.begins_with("color_b:"):
 				var id2 := kind.substr(8)
@@ -928,6 +1162,8 @@ func _screen_to_body(pos: Vector2) -> Vector3:
 func _fit_camera() -> void:
 	# Esperar a que los contenedores del HUD calculen su tamaño.
 	await get_tree().process_frame
+	if mode == "intro":
+		return  # sin barras visibles; se encuadra al terminar la bienvenida
 	var h := get_viewport().get_visible_rect().size.y
 	var bottom := hud.action_bar.get_global_rect().position.y if hud.action_bar.visible else h * 0.72
 	if hud.room_bar.visible:

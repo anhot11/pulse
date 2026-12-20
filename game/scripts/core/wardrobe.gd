@@ -195,11 +195,11 @@ static func migrate_style(st: Dictionary) -> Dictionary:
 	return out
 
 
-static func default_style(g: String) -> Dictionary:
+static func default_style(g: String, hair := "") -> Dictionary:
 	var sets := {}
 	for s: String in SETS:
 		sets[s] = default_set(s, g)
-	return {"hair": HAIR[g][0], "hair_color": "natural", "skin": 1, "eyes": "natural", "beard": 0 if g == "f" else 1,
+	return {"hair": hair if hair != "" else HAIR[g][0], "hair_color": "natural", "skin": 1, "eyes": "natural", "beard": 0 if g == "f" else 1,
 		"sets": sets}
 
 

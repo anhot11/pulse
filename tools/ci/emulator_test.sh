@@ -6,7 +6,7 @@ PKG=com.anhot11.pulse
 # APK con OpenGL forzado (preset "Android CI"); ver export_android.sh.
 APK="${APK:-build/pulse-ci.apk}"
 OUT="${OUT:-build/emulator}"
-PROFILES=("phone:1080x2400:420:lia" "small:720x1280:320:nico" "tablet:1200x1920:240:lia")
+PROFILES=("phone:1080x2400:420:lia" "small:720x1280:320:nico" "tablet:1200x1920:240:maya")
 mkdir -p "$OUT"
 fail=0
 

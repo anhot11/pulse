@@ -53,4 +53,5 @@ run_autotest() {
 status=0
 run_autotest desktop --character=lia || status=1
 run_autotest desktop_nico --character=nico || status=1
+run_autotest desktop_maya --character=maya || status=1
 exit $status

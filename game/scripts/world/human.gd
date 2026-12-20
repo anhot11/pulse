@@ -41,6 +41,10 @@ var outfit: Outfit
 var style := {}
 var current_set := "daily"
 var lying := false
+## 0 = de pie, 1 = sentado en el borde de la cama: la pelvis baja hasta sit_seat (altura
+## en espacio del nodo) y retrocede un muslo; los pies siguen apoyados donde estaban.
+var sit := 0.0
+var sit_seat := 0.6
 
 var mood := 0.5
 var look_target := Vector3.ZERO
@@ -135,7 +139,7 @@ var _food_attach: BoneAttachment3D
 
 func setup(id: String) -> void:
 	character_id = id
-	gender = "m" if id == "nico" else "f"
+	gender = Catalog.gender_of(id)
 	var path := "res://assets/characters/%s.glb" % id
 	if ResourceLoader.exists(path):
 		var scene := load(path) as PackedScene
@@ -145,7 +149,7 @@ func setup(id: String) -> void:
 	else:
 		push_warning("No existe %s: se usa el maniquí" % path)
 		_build_mannequin()
-	style = Wardrobe.default_style(gender)
+	style = Wardrobe.default_style(gender, Catalog.default_hair(id))
 	if outfit:
 		apply_style(style, current_set)
 
@@ -606,11 +610,19 @@ func push(point_global: Vector3, impulse_global: Vector3) -> void:
 ## Reacción al tacto en una zona del cuerpo (ver hit_zone). En el baño (bath = true) las
 ## reacciones son de disfrute: ojos cerrados, cabeza ladeada, brazo que se levanta.
 func react(zone: String, side: String, point_global: Vector3, duration := 1.3, bath := false) -> void:
-	react_zone = zone
-	react_bath = bath
-	_react_side = side
-	_react_t = duration
-	_react_dur = duration
+	var active := _react_t > 0.0 and react_zone != ""
+	if active and zone == react_zone and side == _react_side and bath == react_bath:
+		# Mismo sitio otra vez (frotar seguido): se prolonga sin reiniciar la entrada.
+		var el := _react_dur - _react_t
+		_react_t = maxf(_react_t, duration)
+		_react_dur = el + _react_t
+	else:
+		react_zone = zone
+		react_bath = bath
+		_react_side = side
+		_react_t = duration
+		# Si cambia de zona a mitad de otra reacción, entra ya a media intensidad.
+		_react_dur = duration + (0.09 if active else 0.0)
 	if skeleton:
 		_react_point = skeleton.global_transform.affine_inverse() * point_global
 	if zone in ["belly", "side", "arm", "leg"]:
@@ -630,7 +642,7 @@ func _react_wrist(side: String, sh: Vector3, L: float, s: float, head: Vector3) 
 	var mine := side == _react_side
 	match react_zone:
 		"face":
-			if mine:
+			if mine and not react_bath:
 				# La mano sube a la mejilla tocada (sin entrar en la cara).
 				return head + _left * s * 0.1 + _fwd * 0.07 - _up * 0.02
 		"head":
@@ -783,6 +795,51 @@ func food_attachment() -> Node3D:
 	return _food_attach.get_node("Hold") as Node3D
 
 
+func _skel_xf() -> Transform3D:
+	return global_transform.affine_inverse() * skeleton.global_transform
+
+
+## Desplazamiento de la pelvis (espacio del nodo) para sentarse con peso k.
+func _sit_off_node(k: float) -> Vector3:
+	if not skeleton or not _has("pelvis") or not _has("calf_l"):
+		return Vector3.ZERO
+	var xf := _skel_xf()
+	var rest := xf * _rest_o[_bones["pelvis"]]
+	var thigh := (xf.basis * (_ro("calf_l") - _ro("thigh_l"))).length()
+	return Vector3(0.0, -(rest.y - sit_seat), -thigh * 0.9) * k
+
+
+## Pelvis en espacio del nodo con un peso de sentado dado (para pivotar al recostarse).
+func pelvis_local(k: float) -> Vector3:
+	if not skeleton or not _has("pelvis"):
+		return Vector3(0, 0.9, 0)
+	return _skel_xf() * _rest_o[_bones["pelvis"]] + _sit_off_node(k)
+
+
+## Puntos del cuerpo (espacio del nodo) con su radio, para que nada atraviese el colchón
+## ni el suelo al acostarse: [nombre, posición, radio].
+func body_points(with_hands := false) -> Array:
+	var out := []
+	if not skeleton:
+		return out
+	var xf := _skel_xf()
+	var pts := {"head": 0.11, "upperarm_l": 0.06, "upperarm_r": 0.06, "spine_03": 0.1, "pelvis": 0.1,
+		"calf_l": 0.055, "calf_r": 0.055, "foot_l": 0.045, "foot_r": 0.045}
+	if with_hands:
+		pts["hand_l"] = 0.035
+		pts["hand_r"] = 0.035
+	for n: String in pts:
+		if _has(n):
+			out.append([n, xf * _P[_bones[n]], pts[n]])
+	return out
+
+
+func shoulder_global_y(side: String) -> float:
+	if skeleton and _has("upperarm_" + side):
+		return (skeleton.global_transform * _P[_bones["upperarm_" + side]]).y
+	return global_position.y + height() * 0.82
+
+
 func head_global_position() -> Vector3:
 	if skeleton and _has("head"):
 		return skeleton.global_transform * (_P[_bones["head"]] + _up * 0.08)
@@ -823,9 +880,17 @@ func zone_probe(zone: String, side := "r") -> Vector3:
 			p = _P[_bones["lowerarm_" + side]].lerp(_P[_bones["hand_" + side]], 0.4)
 		"leg":
 			p = _P[_bones["thigh_" + side]].lerp(_P[_bones["calf_" + side]], 0.6) + _fwd * 0.05 * k
+		"side":
+			var sg := 1.0 if side == "l" else -1.0
+			p = _P[_bones["spine_02"]].lerp(_P[_bones["spine_03"]], 0.5) + _left * sg * 0.135 * k + _fwd * 0.03 * k
 		_:
 			p = _P[_bones["spine_02"]]
 	return skeleton.global_transform * p
+
+
+## Valor actual de una expresión facial (blink_L, smile...), para el autotest.
+func expr(key: String) -> float:
+	return float(_expr.get(key, 0.0))
 
 
 func hand_global_position(side := "r") -> Vector3:
@@ -1083,9 +1148,11 @@ func _update_skeleton(delta: float) -> void:
 	var w := _walk_amount
 	var ph := _walk_phase
 	_pelvis_off = Vector3.ZERO
+	if sit > 0.0:
+		_pelvis_off = _skel_xf().basis.inverse() * _sit_off_node(sit)
 	if not sleeping:
 		# Cambio de peso lento de una pierna a otra (periodo ~9 s) y rodillas sueltas.
-		var shift := sin(_t * TAU / 9.0) * (1.0 - w)
+		var shift := sin(_t * TAU / 9.0) * (1.0 - w) * (0.0 if lying else 1.0 - sit)
 		_pelvis_off = _left * shift * 0.022 - _up * (0.012 + absf(shift) * 0.006)
 		_pelvis_off += _up * (absf(sin(ph)) * 0.022 - 0.012) * w
 		_add(own, "pelvis", Quaternion(_fwd, -shift * 0.045) * Quaternion(_up, sin(ph) * 0.08 * w))
@@ -1097,6 +1164,7 @@ func _update_skeleton(delta: float) -> void:
 			lean = 0.26
 		elif pose == Pose.PLAY:
 			lean = 0.05
+		lean += 0.1 * sit  # sentada, el torso se inclina un poco hacia las rodillas
 		var re := _react_env()
 		var rs := 1.0 if _react_side == "l" else -1.0
 		var roll := 0.0
@@ -1152,6 +1220,8 @@ func _update_skeleton(delta: float) -> void:
 	var hre := _react_env()
 	if hre > 0.0 and not sleeping:
 		var hs := 1.0 if _react_side == "l" else -1.0
+		# Vaivén lento: una reacción larga (frotar en la ducha) nunca queda congelada.
+		hre *= 0.85 + 0.15 * sin(_t * 2.3)
 		match react_zone:
 			"head":
 				# Disfruta la caricia: inclina la cabeza hacia la mano.
@@ -1162,6 +1232,10 @@ func _update_skeleton(delta: float) -> void:
 				_add(own, "head", Quaternion(_fwd, -hs * 0.12 * hre) * Quaternion(_left, -0.1 * hre))
 			"shoulders":
 				_add(own, "head", Quaternion(_fwd, -hs * 0.24 * hre))
+			"side":
+				if react_bath:
+					# Brazo levantado: la cabeza se aparta un poco hacia el otro lado.
+					_add(own, "head", Quaternion(_fwd, hs * 0.1 * hre) * Quaternion(_up, -hs * 0.15 * hre))
 
 	_physics(delta)
 	# Muelles de tronco y cabeza antes de la IK de brazos (los hombros se mueven con ellos).
@@ -1171,7 +1245,7 @@ func _update_skeleton(delta: float) -> void:
 		_add(own, b, _qv(_spr_th.get(b, Vector3.ZERO)))
 	_update_eat(delta)
 	_update_arms(own, delta)
-	if not sleeping:
+	if not sleeping or sit > 0.001:
 		_update_legs(own)
 	_fk(own, _pelvis_off)
 	_write_pose(_pelvis_off)
@@ -1285,7 +1359,13 @@ func _wrist_goal(side: String) -> Vector3:
 	# Relajados: casi rectos junto al cuerpo, con el balanceo al andar.
 	var swing := cos(_walk_phase + (0.0 if side == "l" else PI)) * 0.28 * _walk_amount
 	var idle := sin(_t * TAU / 7.0 + (0.0 if side == "l" else PI)) * 0.02
-	return sh + _frame(side, Vector3(0.24, -0.9, 0.08 + swing + idle) * L)
+	var relaxed := sh + _frame(side, Vector3(0.24, -0.9, 0.08 + swing + idle) * L)
+	if sit > 0.0:
+		# Sentada: las manos se apoyan en el colchón, junto a las caderas.
+		var pel := _P[_bones.get("pelvis", 0)]
+		var on_bed := pel + _frame(side, Vector3(0.24, 0.02, 0.1))
+		return relaxed.lerp(on_bed, sit)
+	return relaxed
 
 
 func _update_arms(own: Dictionary, delta: float) -> void:

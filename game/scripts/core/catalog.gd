@@ -12,7 +12,21 @@ const FOODS := [
 	{"id": "pizza", "name": "Pizza", "price": 7, "hunger": 0.40, "fun": 0.06},
 ]
 
-const CHARACTERS := {"lia": "Lía", "nico": "Nico"}
+const CHARACTERS := {"lia": "Lía", "maya": "Maya", "nico": "Nico"}
+## Ficha de cada personaje: sexo del modelo, peinado inicial y texto de la tarjeta de selección.
+const CHARACTER_INFO := {
+	"lia": {"gender": "f", "hair": "long01", "desc": "Melena larga y ojos claros. Tranquila y curiosa."},
+	"maya": {"gender": "f", "hair": "afro01", "desc": "Afro y sonrisa grande. Risueña y con mucha energía."},
+	"nico": {"gender": "m", "hair": "short02", "desc": "Pelo corto y barba de unos días. Bromista."},
+}
+
+
+static func gender_of(id: String) -> String:
+	return str(CHARACTER_INFO.get(id, {}).get("gender", "f"))
+
+
+static func default_hair(id: String) -> String:
+	return str(CHARACTER_INFO.get(id, {}).get("hair", ""))
 
 const NEED_INFO := {
 	"hunger": {"label": "Hambre", "icon": "apple", "color": Color("ff8a5b")},

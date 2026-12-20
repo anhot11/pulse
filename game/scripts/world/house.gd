@@ -26,6 +26,9 @@ const MATTRESS_TOP := 0.5
 ## Mostrador de la cocina (delante del personaje).
 const COUNTER_Z := 0.5
 const COUNTER_H := 0.9
+const ENTRY_X := 6.75
+const PORCH_W := 3.2
+const MAILBOX := Vector3(8.15, 1.08, -0.7)
 
 var key_light: DirectionalLight3D
 var fill_light: OmniLight3D
@@ -39,6 +42,10 @@ var plate: Node3D
 var shower_head: Node3D
 var closet_doors: Array[Node3D] = []
 var watch: Node3D  # el personaje: las puertas se abren cuando se acerca
+var front_door: Node3D
+var mailbox_lid: Node3D
+var key: Node3D
+var _front_open := 0.0
 
 var _night := 0.0
 var _doors: Array[Dictionary] = []
@@ -332,9 +339,124 @@ func _build_partitions() -> void:
 		for s: float in [-1.0, 1.0]:
 			_sphere(0.03, _mat(Color("c9b27a"), 0.3, 0.8), Vector3(s * 0.05, 1.0, DOOR_HALF * 2.0 - 0.12), Vector3.ONE, hinge)
 		_doors.append({"node": hinge, "x": x, "open": 0.0, "dir": 1.0})
-	# Paredes de los extremos.
-	for x: float in [-11.25, 6.75]:
-		_box(Vector3(t, WALL_H, front - BACK_Z), wall_mat, Vector3(x, WALL_H * 0.5, (BACK_Z + front) * 0.5))
+	# Pared ciega del extremo del baño; en el de la cocina va la puerta de entrada.
+	_box(Vector3(t, WALL_H, front - BACK_Z), wall_mat, Vector3(-11.25, WALL_H * 0.5, (BACK_Z + front) * 0.5))
+	_build_entrance(wall_mat, trim, t, front)
+
+
+# --- Entrada y porche ------------------------------------------------------------------
+
+## Fachada de la cocina con la puerta de la calle (bisagra al fondo, abre hacia dentro),
+## y fuera un porche: tarima, felpudo, buzón con la llave, farol y seto.
+func _build_entrance(wall_mat: Material, trim: Material, t: float, front: float) -> void:
+	var x := ENTRY_X
+	var facade := _mat(Color("d9c7b0"), 0.85)
+	var back_len := (-DOOR_HALF) - BACK_Z
+	var front_len := front - DOOR_HALF
+	_box(Vector3(t, WALL_H, back_len), wall_mat, Vector3(x, WALL_H * 0.5, BACK_Z + back_len * 0.5))
+	_box(Vector3(t, WALL_H, front_len), wall_mat, Vector3(x, WALL_H * 0.5, DOOR_HALF + front_len * 0.5))
+	_box(Vector3(t, WALL_H - DOOR_H, DOOR_HALF * 2.0), wall_mat, Vector3(x, (WALL_H + DOOR_H) * 0.5, 0.0))
+	# Revestimiento exterior (otro color, para que se lea como fachada).
+	var ox := x + t * 0.5 + 0.01
+	_box(Vector3(0.02, WALL_H, back_len), facade, Vector3(ox, WALL_H * 0.5, BACK_Z + back_len * 0.5))
+	_box(Vector3(0.02, WALL_H, front_len), facade, Vector3(ox, WALL_H * 0.5, DOOR_HALF + front_len * 0.5))
+	_box(Vector3(0.02, WALL_H - DOOR_H, DOOR_HALF * 2.0), facade, Vector3(ox, (WALL_H + DOOR_H) * 0.5, 0.0))
+	_box(Vector3(t + 0.08, 0.1, DOOR_HALF * 2.0 + 0.2), trim, Vector3(x, DOOR_H + 0.05, 0.0))
+	for s: float in [-1.0, 1.0]:
+		_box(Vector3(t + 0.08, DOOR_H, 0.1), trim, Vector3(x, DOOR_H * 0.5, s * (DOOR_HALF + 0.05)))
+	var hinge := Node3D.new()
+	hinge.position = Vector3(x, 0.0, -DOOR_HALF)
+	add_child(hinge)
+	var door_mat := _mat(Color("3f6e8c"), 0.5)
+	_box(Vector3(0.05, DOOR_H - 0.03, DOOR_HALF * 2.0 - 0.02), door_mat, Vector3(0, (DOOR_H - 0.03) * 0.5, DOOR_HALF), hinge)
+	# Cuarterones en relieve por fuera.
+	for i in 2:
+		_box(Vector3(0.012, 0.7, 0.36), _mat(Color("356079"), 0.55), Vector3(0.03, 0.6 + i * 0.85, DOOR_HALF - 0.02), hinge)
+	var brass := _mat(Color("c9a64a"), 0.3, 0.85)
+	for s: float in [-1.0, 1.0]:
+		_sphere(0.032, brass, Vector3(s * 0.055, 1.0, DOOR_HALF * 2.0 - 0.12), Vector3.ONE, hinge)
+	# Bombín de la cerradura (por fuera, bajo el pomo).
+	_cyl(0.022, 0.022, 0.02, brass, Vector3(0.035, 0.9, DOOR_HALF * 2.0 - 0.12), hinge).rotation.z = PI * 0.5
+	front_door = hinge
+	# Porche.
+	var deck := PlaneMesh.new()
+	deck.size = Vector2(PORCH_W, 7.0)
+	_add(deck, _shader_mat(FLOOR_SHADER, {"wood_a": Color("a77b57"), "wood_b": Color("8a6244"), "plank_width": 0.16}),
+		Vector3(x + PORCH_W * 0.5, 0.0, BACK_Z + 3.5))
+	var sky := PlaneMesh.new()
+	sky.size = Vector2(PORCH_W, WALL_H)
+	sky.orientation = PlaneMesh.FACE_Z
+	_add(sky, _shader_mat(WALL_SHADER, {"top_color": Color("9cc8ff"), "bottom_color": Color("eaf4ff"), "trim_height": 0.0}),
+		Vector3(x + PORCH_W * 0.5, WALL_H * 0.5, BACK_Z - 0.4))
+	var hedge := _mat(Color("5f9f5a"), 0.9)
+	for i in 6:
+		_sphere(0.36, hedge, Vector3(x + 0.35 + i * 0.5, 0.42, BACK_Z - 0.1), Vector3(1.0, 1.2, 0.7))
+	_box(Vector3(0.6, 0.012, 0.85), _mat(Color("8c5a3c"), 1.0), Vector3(x + 0.42, 0.006, 0.0))
+	# Buzón sobre un poste; la tapa se abre para sacar la llave.
+	var post := _mat(Color("6b4a3a"), 0.7)
+	_box(Vector3(0.07, 1.0, 0.07), post, Vector3(MAILBOX.x, 0.5, MAILBOX.z - 0.02))
+	var box_mat := _mat(Color("d4483b"), 0.45)
+	_box(Vector3(0.24, 0.2, 0.34), box_mat, Vector3(MAILBOX.x, MAILBOX.y - 0.02, MAILBOX.z))
+	mailbox_lid = Node3D.new()
+	mailbox_lid.position = Vector3(MAILBOX.x, MAILBOX.y + 0.08, MAILBOX.z + 0.17)
+	add_child(mailbox_lid)
+	_box(Vector3(0.25, 0.2, 0.02), box_mat, Vector3(0, -0.1, 0.0), mailbox_lid)
+	# Farol junto a la puerta (se enciende de noche).
+	var glow := _mat(Color("fff1c9"), 0.6)
+	glow.emission_enabled = true
+	glow.emission = Color("ffc070")
+	glow.emission_energy_multiplier = 0.0
+	_lamp_mats.append(glow)
+	_box(Vector3(0.06, 0.06, 0.06), _mat(Color("2c2c30"), 0.5), Vector3(ox + 0.03, 2.25, DOOR_HALF + 0.35))
+	_box(Vector3(0.12, 0.2, 0.12), glow, Vector3(ox + 0.1, 2.15, DOOR_HALF + 0.35))
+	# Maceta.
+	_cyl(0.18, 0.13, 0.34, _mat(Color("c7643f"), 0.7), Vector3(x + 1.9, 0.17, -1.0))
+	for i in 5:
+		var a := TAU * i / 5.0
+		_sphere(0.14, hedge, Vector3(x + 1.9 + cos(a) * 0.1, 0.52 + (i % 2) * 0.08, -1.0 + sin(a) * 0.1), Vector3(1, 1.3, 1))
+	# Llave dentro del buzón.
+	key = make_key()
+	key.position = MAILBOX + Vector3(0.0, -0.06, 0.06)
+	key.rotation = Vector3(0, 0.3, PI * 0.5)
+	add_child(key)
+
+
+## Llave de latón (anilla, caña y dientes).
+func make_key() -> Node3D:
+	var k := Node3D.new()
+	var brass := _mat(Color("d8b24c"), 0.28, 0.9)
+	var ring := TorusMesh.new()
+	ring.inner_radius = 0.009
+	ring.outer_radius = 0.017
+	ring.rings = 12
+	ring.ring_segments = 6
+	var rm := _add(ring, brass, Vector3(0, 0, 0), k)
+	rm.rotation.x = PI * 0.5
+	_box(Vector3(0.005, 0.052, 0.005), brass, Vector3(0, -0.042, 0), k)
+	_box(Vector3(0.005, 0.009, 0.012), brass, Vector3(0, -0.06, 0.006), k)
+	_box(Vector3(0.005, 0.007, 0.009), brass, Vector3(0, -0.048, 0.005), k)
+	return k
+
+
+## Abre (1) o cierra (0) la puerta de la calle, hacia dentro de la cocina.
+func set_front_door(k: float) -> void:
+	_front_open = clampf(k, 0.0, 1.0)
+	if front_door:
+		front_door.rotation.y = -smoothstep(0.0, 1.0, _front_open) * deg_to_rad(95.0)
+
+
+func front_door_amount() -> float:
+	return _front_open
+
+
+## Bombín de la cerradura por fuera (global, con la puerta cerrada).
+func lock_global() -> Vector3:
+	return Vector3(ENTRY_X + 0.1, 0.9, DOOR_HALF - 0.12)
+
+
+func set_mailbox(k: float) -> void:
+	if mailbox_lid:
+		mailbox_lid.rotation.x = -k * 1.9
 
 
 # --- Baño ------------------------------------------------------------------------------
