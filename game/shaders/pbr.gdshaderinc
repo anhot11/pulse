@@ -1,9 +1,9 @@
 // Texturas PBR procedurales (generadas en la CI) con proyección planar en el espacio del
 // mundo según el eje dominante de la normal: sirve para suelos, paredes y azulejos sin
 // UV. El albedo es un factor neutro (sin source_color): el color lo da cada material.
-uniform sampler2D albedo_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
-uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
-uniform sampler2D rough_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D albedo_tex : hint_default_white, filter_linear_mipmap, repeat_enable;
+uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D rough_tex : hint_default_white, filter_linear_mipmap, repeat_enable;
 uniform bool use_maps = false;
 uniform bool use_normal = true;
 uniform float tex_scale = 1.0;

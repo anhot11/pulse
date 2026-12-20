@@ -18,7 +18,8 @@ void fragment() {
 		float l = texture(albedo_tex, uv).r;
 		vec3 c = mix(wood_b * 0.92, wood_a * 1.06, clamp(l * 1.15, 0.0, 1.0));
 		ALBEDO = c * mix(0.6, 1.0, smoothstep(0.02, 0.16, l));
-		ROUGHNESS = texture(rough_tex, uv).r;
+		// En Ultra bajo (sin normales) tampoco se lee la rugosidad: una muestra menos.
+		ROUGHNESS = use_normal ? texture(rough_tex, uv).r : 0.58;
 		SPECULAR = 0.4;
 		if (use_normal) {
 			vec3 n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);

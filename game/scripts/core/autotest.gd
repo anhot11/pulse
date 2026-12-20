@@ -57,6 +57,9 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	# --lag_ms=N: simula un render lento (como el de la CI con GPU por software).
+	if cfg.has("lag_ms"):
+		OS.delay_msec(int(cfg["lag_ms"]))
 	_t += delta
 	_sample_t += delta
 	if _sample_t >= 0.5:
@@ -295,7 +298,7 @@ func _run() -> void:
 		_fail("no se acuesta ni se tapa")
 	await _shot("14_dormir")
 	main.do_action("done")
-	await _until(func() -> bool: return main._lie < 1.2 and main._lie > 0.5, 10.0)
+	await _until(func() -> bool: return main._lie < 1.0 and main._lie > 0.4, 10.0)
 	await _shot("14c_levantandose")
 	_check_on_screen("14c_levantandose")
 	await _until(func() -> bool: return main.mode == "main", 10.0)

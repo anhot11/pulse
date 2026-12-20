@@ -23,7 +23,7 @@ void fragment() {
 		vec3 tv;
 		pbr_frame(wp, n, uv, tu, tv);
 		c *= texture(albedo_tex, uv).r * 1.04;
-		rough = mix(texture(rough_tex, uv).r, 0.55, trim);
+		rough = mix(use_normal ? texture(rough_tex, uv).r : 0.9, 0.55, trim);
 		if (use_normal && trim < 0.5) {
 			NORMAL = pbr_normal(uv, tu, tv, n, VIEW_MATRIX);
 		}

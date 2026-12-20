@@ -305,7 +305,8 @@ func _update_lying(delta: float) -> void:
 func _bed_camera(lie: float) -> void:
 	if mode != "sleep":
 		return
-	var k := smoothstep(1.0, 1.85, lie)
+	# Al levantarse la cámara se adelanta (va con retraso): llega antes de sentarse.
+	var k := smoothstep(1.35, 1.95, lie) if _lie_goal < lie else smoothstep(1.0, 1.85, lie)
 	var s: Dictionary = CameraRig.SHOTS["sleep"]
 	var sit_pos := Vector3(0.45, 1.5, 1.8)
 	var sit_look := Vector3(0.0, 0.95, -0.5)

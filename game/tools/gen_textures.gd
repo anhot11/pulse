@@ -130,7 +130,7 @@ func _wood() -> Dictionary:
 ## Pared de yeso pintado: grano fino y ondulación muy suave.
 func _wall() -> Dictionary:
 	var low := _fbm(6, 6, 3)
-	var fine := _fbm(64, 64, 3, 0.6)
+	var fine := _fbm(32, 32, 2, 0.5)
 	var alb := PackedFloat32Array()
 	var h := PackedFloat32Array()
 	var r := PackedFloat32Array()
@@ -138,10 +138,11 @@ func _wall() -> Dictionary:
 	h.resize(N * N)
 	r.resize(N * N)
 	for i in N * N:
-		alb[i] = 0.93 + 0.05 * low[i] + 0.04 * (fine[i] - 0.5)
-		h[i] = 0.7 * fine[i] + 0.3 * low[i]
-		r[i] = 0.84 + 0.1 * fine[i]
-	return {"albedo": alb, "height": h, "rough": r, "strength": 1.2}
+		# Yeso liso pintado: relieve muy suave (a 1 m no debe parecer gotelé).
+		alb[i] = 0.95 + 0.03 * low[i] + 0.02 * (fine[i] - 0.5)
+		h[i] = 0.5 * fine[i] + 0.5 * low[i]
+		r[i] = 0.86 + 0.06 * fine[i]
+	return {"albedo": alb, "height": h, "rough": r, "strength": 0.25}
 
 
 ## Azulejos: 2×2 piezas con junta, bisel y leve alabeo por pieza. La junta tiene

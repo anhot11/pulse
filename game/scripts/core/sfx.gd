@@ -151,14 +151,19 @@ static func set_loop(sound: String, on: bool, volume_db := 0.0) -> void:
 			p.stream = _inst.streams[sound]
 			_inst.add_child(p)
 			_inst._loops[sound] = p
-		var old: Variant = p.get_meta("fade", null)
-		if old is Tween and (old as Tween).is_valid():
-			(old as Tween).kill()
+		if p.has_meta("fade"):
+			var old: Tween = p.get_meta("fade")
+			if old and old.is_valid():
+				old.kill()
+			p.remove_meta("fade")
 		p.volume_db = volume_db
 		if not p.playing:
 			p.play()
 			_inst.counts[sound] = int(_inst.counts.get(sound, 0)) + 1
 	elif p and p.playing:
+		# Se llama cada fotograma: un solo fundido a la vez.
+		if p.has_meta("fade") and (p.get_meta("fade") as Tween).is_valid():
+			return
 		var tw := p.create_tween()
 		tw.tween_property(p, "volume_db", -40.0, 0.3)
 		tw.tween_callback(p.stop)
