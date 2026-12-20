@@ -107,8 +107,9 @@ func bed_approach() -> Vector3:
 	return bed_center() + Vector3(0.35, 0.0, 0.62)
 
 
+## Superficie superior del plato (donde se apoya la comida).
 func plate_global() -> Vector3:
-	return plate.global_position if plate else Vector3(room_x("kitchen"), COUNTER_H, 0.35)
+	return plate.global_position + Vector3(0, 0.021, 0) if plate else Vector3(room_x("kitchen"), COUNTER_H + 0.026, 0.35)
 
 
 func shower_global() -> Vector3:
