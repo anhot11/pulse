@@ -56,6 +56,7 @@ def parse_args():
     p.add_argument("--preview", default="")
     p.add_argument("--max-texture", type=int, default=1024)
     p.add_argument("--max-skin-texture", type=int, default=2048)
+    p.add_argument("--max-hair-tris", type=int, default=2900)
     return p.parse_args(argv)
 
 
@@ -166,7 +167,9 @@ def classify_export(objects, body, assets):
     """
     body["pulse_type"] = "Basemesh"
     body.name = "Body"
-    stems = [(os.path.splitext(frag)[0].lower(), atype) for _, frag, atype in assets]
+    # Las más largas primero: "female_casualsuit01" no debe confundirse con otra.
+    stems = sorted(((os.path.splitext(frag)[0].lower(), atype) for _, frag, atype in assets),
+                   key=lambda st: -len(st[0]))
     for obj in objects:
         if obj.type != "MESH" or obj is body:
             continue
@@ -176,7 +179,8 @@ def classify_export(objects, body, assets):
             raise RuntimeError(f"malla sin asset reconocible en el preset: {obj.name}")
         stem, atype = match
         obj["pulse_type"] = atype
-        obj.name = stem if atype == "Clothes" else atype
+        # Varios peinados en el mismo GLB: el juego muestra solo el elegido.
+        obj.name = stem if atype == "Clothes" else (f"Hair_{stem}" if atype == "Hair" else atype)
         log(f"malla {obj.name} ({atype})")
 
 
@@ -236,7 +240,36 @@ def transfer_face_shapes(basemesh, followers):
         log(f"{obj.name}: {len(keys)} blendshapes transferidos")
 
 
-def downscale_images(objects, max_size, max_skin):
+def decimate_to(obj, max_tris):
+    """Reduce una malla sin shape keys a un presupuesto de triángulos (peinados < 3k)."""
+    me = obj.data
+    me.calc_loop_triangles()
+    tris = len(me.loop_triangles)
+    if tris <= max_tris or me.shape_keys:
+        return tris
+    set_active(obj)
+    mod = obj.modifiers.new("pulse_decimate", "DECIMATE")
+    mod.decimate_type = "COLLAPSE"
+    mod.ratio = max_tris / tris
+    mod.use_collapse_triangulate = True
+    while obj.modifiers.find(mod.name) > 0:
+        bpy.ops.object.modifier_move_up(modifier=mod.name)
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+    me.calc_loop_triangles()
+    log(f"{obj.name}: {tris} -> {len(me.loop_triangles)} triángulos")
+    return len(me.loop_triangles)
+
+
+def remove_body_masks(body):
+    """Quita las máscaras de MPFB: el juego oculta la piel cubierta en el shader,
+    porque la ropa se cambia en tiempo real y el cuerpo debe estar completo."""
+    for mod in list(body.modifiers):
+        if mod.type == "MASK":
+            log(f"máscara quitada del cuerpo: {mod.name}")
+            body.modifiers.remove(mod)
+
+
+def downscale_images(objects, max_size, max_skin, max_hair=512):
     seen = set()
     for obj in objects:
         if obj.type != "MESH":
@@ -251,7 +284,7 @@ def downscale_images(objects, max_size, max_skin):
                 if node.type != "TEX_IMAGE" or img is None or img.name in seen:
                     continue
                 seen.add(img.name)
-                limit = max_skin if is_body else max_size
+                limit = max_skin if is_body else (max_hair if asset_type_of(obj) == "Hair" else max_size)
                 w, h = img.size
                 if max(w, h) > limit:
                     s = limit / max(w, h)
@@ -361,13 +394,46 @@ def render_previews(objects, prefix):
         "full": (Vector((0.0, -4.2, lo.z + height * 0.55)), Vector((0.0, 0.0, lo.z + height * 0.5)), 35),
         "face": (Vector((0.25, -0.9, lo.z + height * 0.93)), Vector((0.0, 0.0, lo.z + height * 0.92)), 50),
     }
-    for name, (pos, look, lens) in shots.items():
+    def shoot(name, shot, res):
+        pos, look, lens = shots[shot]
+        scene.render.resolution_x, scene.render.resolution_y = res
         cam.location = pos
         cam.data.lens = lens
         cam.rotation_euler = (look - pos).to_track_quat("-Z", "Y").to_euler()
         scene.render.filepath = f"{prefix}_{name}.png"
         bpy.ops.render.render(write_still=True)
         log(f"vista previa: {scene.render.filepath}")
+
+    hairs = [o for o in meshes if o.name.startswith("Hair_")]
+    clothes = [o for o in meshes if asset_type_of(o) == "Clothes"]
+    suits = [o for o in clothes if "suit" in o.name]
+    shoes = [o for o in clothes if o not in suits]
+
+    def only(group, keep):
+        for o in group:
+            o.hide_render = o not in keep
+
+    # Por defecto: primer peinado, primer conjunto y primer calzado.
+    only(hairs, hairs[:1])
+    only(suits, suits[:1])
+    only(shoes, shoes[:1])
+    shoot("full", "full", (600, 900))
+    shoot("face", "face", (600, 900))
+    scene.cycles.samples = 20
+    for h in hairs:
+        only(hairs, [h])
+        shoot(f"pelo_{h.name[5:]}", "face", (320, 400))
+    only(hairs, hairs[:1])
+    for i, suit in enumerate(suits):
+        only(suits, [suit])
+        only(shoes, [shoes[i % len(shoes)]] if shoes else [])
+        shoot(f"ropa_{suit.name}_{shoes[i % len(shoes)].name if shoes else 'descalzo'}", "full", (300, 450))
+    # Cuerpo sin ropa (con la ropa interior que pinta el juego no se ve aquí): comprueba
+    # que la malla está completa, sin agujeros de máscaras.
+    only(suits, [])
+    only(shoes, [])
+    only(hairs, [])
+    shoot("cuerpo", "full", (300, 450))
 
 
 # --------------------------------------------------------------------------- principal
@@ -405,7 +471,10 @@ def main():
     HumanService.set_character_skin(skin, basemesh, skin_type="GAMEENGINE")
     HumanService.add_builtin_rig(basemesh, "game_engine")
 
-    for subdir, fragment, atype in preset["assets"]:
+    assets = list(preset["assets"])
+    assets += [["hair", h + ".mhclo", "Hair"] for h in preset.get("hairs", [])]
+    assets += [["clothes", c + ".mhclo", "Clothes"] for c in preset.get("wardrobe", [])]
+    for subdir, fragment, atype in assets:
         path = find_asset(AssetService, fragment, subdir, ".mhclo")
         HumanService.add_mhclo_asset(path, basemesh, asset_type=atype, subdiv_levels=0,
                                      material_type="GAMEENGINE")
@@ -417,15 +486,24 @@ def main():
 
     export_root = ExportService.create_character_copy(basemesh, name_suffix="_export")
     export_body = ObjectService.find_object_of_type_amongst_nearest_relatives(export_root, "Basemesh")
-    ExportService.bake_modifiers_remove_helpers(export_body, bake_masks=True, bake_subdiv=False,
+    remove_body_masks(export_body)
+    ExportService.bake_modifiers_remove_helpers(export_body, bake_masks=False, bake_subdiv=False,
                                                 remove_helpers=True, also_proxy=False)
+    remove_body_masks(export_body)
 
     keep = hierarchy(export_root)
     for obj in list(bpy.data.objects):
         if obj not in keep:
             bpy.data.objects.remove(obj, do_unlink=True)
     export_root.name = preset["name"]
-    classify_export(keep, export_body, preset["assets"])
+    classify_export(keep, export_body, assets)
+    for obj in keep:
+        if obj.type != "MESH":
+            continue
+        if obj.name.startswith("Hair_"):
+            decimate_to(obj, args.max_hair_tris)
+        elif obj.name == "Teeth":
+            decimate_to(obj, 1600)
 
     followers = [o for o in keep if o.type == "MESH" and asset_type_of(o) in FACE_FOLLOWERS]
     if len(followers) != len(FACE_FOLLOWERS):

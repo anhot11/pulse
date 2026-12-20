@@ -7,17 +7,53 @@
     "weight": 0.5,
     "height": 0.5,
     "proportions": 0.6,
-    "race": {"african": 0.25, "asian": 0.15, "caucasian": 0.6}
+    "race": {
+      "african": 0.25,
+      "asian": 0.15,
+      "caucasian": 0.6
+    }
   },
   "skin": "young_caucasian_male.mhmat",
   "expression_race": "caucasian",
   "assets": [
-    ["eyes", "low-poly.mhclo", "Eyes"],
-    ["eyebrows", "eyebrow001.mhclo", "Eyebrows"],
-    ["eyelashes", "eyelashes01.mhclo", "Eyelashes"],
-    ["teeth", "teeth_base.mhclo", "Teeth"],
-    ["hair", "short02.mhclo", "Hair"],
-    ["clothes", "male_casualsuit01.mhclo", "Clothes"],
-    ["clothes", "shoes02.mhclo", "Clothes"]
+    [
+      "eyes",
+      "low-poly.mhclo",
+      "Eyes"
+    ],
+    [
+      "eyebrows",
+      "eyebrow001.mhclo",
+      "Eyebrows"
+    ],
+    [
+      "eyelashes",
+      "eyelashes01.mhclo",
+      "Eyelashes"
+    ],
+    [
+      "teeth",
+      "teeth_base.mhclo",
+      "Teeth"
+    ]
+  ],
+  "hairs": [
+    "short02",
+    "short01",
+    "short03",
+    "short04",
+    "afro01",
+    "long01",
+    "bob01",
+    "bob02"
+  ],
+  "wardrobe": [
+    "male_casualsuit01",
+    "male_casualsuit02",
+    "male_casualsuit03",
+    "male_worksuit01",
+    "shoes02",
+    "shoes01",
+    "shoes03"
   ]
 }
