@@ -149,10 +149,35 @@ def hierarchy(root):
 
 
 def asset_type_of(obj):
+    if "pulse_type" in obj:
+        return str(obj["pulse_type"])
     for key in obj.keys():
         if key.endswith("object_type"):
             return str(obj[key])
     return ""
+
+
+def classify_export(objects, body, assets):
+    """Marca y renombra las mallas de la copia de exportación.
+
+    La copia de MPFB no conserva la propiedad de tipo del asset, así que cada malla
+    se identifica por el nombre del archivo .mhclo del preset contenido en su nombre.
+    Las piezas únicas toman el nombre de su tipo (Hair, Eyebrows...); la ropa, el del asset.
+    """
+    body["pulse_type"] = "Basemesh"
+    body.name = "Body"
+    stems = [(os.path.splitext(frag)[0].lower(), atype) for _, frag, atype in assets]
+    for obj in objects:
+        if obj.type != "MESH" or obj is body:
+            continue
+        low = obj.name.lower()
+        match = next(((stem, atype) for stem, atype in stems if stem in low), None)
+        if match is None:
+            raise RuntimeError(f"malla sin asset reconocible en el preset: {obj.name}")
+        stem, atype = match
+        obj["pulse_type"] = atype
+        obj.name = stem if atype == "Clothes" else atype
+        log(f"malla {obj.name} ({atype})")
 
 
 def merge_shape_keys(obj, sources, name):
@@ -359,12 +384,11 @@ def main():
         if obj not in keep:
             bpy.data.objects.remove(obj, do_unlink=True)
     export_root.name = preset["name"]
-    export_body.name = "Body"
-    for obj in keep:
-        if obj.type == "MESH" and obj is not export_body:
-            obj.name = asset_type_of(obj) or obj.name
+    classify_export(keep, export_body, preset["assets"])
 
     followers = [o for o in keep if o.type == "MESH" and asset_type_of(o) in FACE_FOLLOWERS]
+    if len(followers) != len(FACE_FOLLOWERS):
+        raise RuntimeError(f"faltan cejas/pestañas para transferir blendshapes: {[o.name for o in followers]}")
     transfer_face_shapes(export_body, followers)
     downscale_images(keep, args.max_texture, args.max_skin_texture)
 
