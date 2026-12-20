@@ -14,7 +14,7 @@ const ROOM_NAMES := {"bath": "Baño", "bedroom": "Dormitorio", "living": "Sala",
 const CENTER := {"bath": -9.0, "bedroom": -4.5, "living": 0.0, "kitchen": 4.5}
 const HALF := 2.25
 const BACK_Z := -1.8
-const WALL_H := 3.2
+const WALL_H := 4.4  # alto: en pantallas cortas la cámara se aleja y no debe verse el fondo
 const DOOR_HALF := 0.55
 const DOOR_H := 2.15
 ## Cama del dormitorio (centro, cabeza hacia -X).
