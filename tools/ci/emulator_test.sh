@@ -25,13 +25,14 @@ for prof in "${PROFILES[@]}"; do
   adb shell wm size "$size"
   adb shell wm density "$dpi"
   sleep 2
-  printf '{"label":"%s","character":"%s"}' "$label" "$character" |
+  # El render por software (ANGLE + SwiftShader) va a 1-3 fps: margen amplio.
+  printf '{"label":"%s","character":"%s","timeout":560}' "$label" "$character" |
     adb shell "run-as $PKG sh -c 'mkdir -p files; rm -rf files/autotest/$label; cat > files/autotest.json; cat files/autotest.json'"
   echo
   adb logcat -c
   adb shell am start -W -n "$PKG/com.godot.game.GodotAppLauncher" >/dev/null
   status="timeout"
-  for i in $(seq 1 120); do
+  for i in $(seq 1 300); do
     sleep 2
     if adb logcat -d -s godot:V | grep -q "PULSE_AUTOTEST_DONE"; then status="done"; break; fi
     if [ "$i" -gt 10 ] && ! adb shell pidof "$PKG" >/dev/null; then status="crash"; break; fi

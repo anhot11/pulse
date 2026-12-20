@@ -84,7 +84,10 @@ func _fix_materials(mi: MeshInstance3D, base_name: String) -> void:
 			# y con bordes suaves. El alpha blend lo dejaba ralo y translúcido.
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
 			m.alpha_scissor_threshold = 0.3
-			m.alpha_antialiasing_mode = BaseMaterial3D.ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE_AND_TO_ONE
+			# Con alpha-to-coverage Godot no descarta los píxeles transparentes: sin MSAA real
+			# (GL de compatibilidad en móvil no siempre lo tiene) el mechón entero sale blanco.
+			if _msaa_reliable():
+				m.alpha_antialiasing_mode = BaseMaterial3D.ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE_AND_TO_ONE
 			m.cull_mode = BaseMaterial3D.CULL_DISABLED
 			m.roughness = 0.6
 			m.metallic_specular = 0.3
@@ -107,6 +110,10 @@ func _fix_materials(mi: MeshInstance3D, base_name: String) -> void:
 			m.alpha_scissor_threshold = 0.5
 			m.cull_mode = BaseMaterial3D.CULL_DISABLED
 		mi.set_surface_override_material(s, m)
+
+
+static func _msaa_reliable() -> bool:
+	return RenderingServer.get_current_rendering_method() != "gl_compatibility" or not OS.has_feature("mobile")
 
 
 func _apply_skin(mi: MeshInstance3D) -> void:

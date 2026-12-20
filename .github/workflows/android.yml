@@ -3,6 +3,7 @@ name: Android
 on:
   push:
     branches: [main]
+    tags: ["v*"]
     paths-ignore: ["docs/**", "README.md", "tools/blender/**"]
   workflow_dispatch:
 
@@ -60,7 +61,7 @@ jobs:
     name: Emulador Android
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
 
@@ -78,13 +79,13 @@ jobs:
       - name: Autotest en el emulador (3 pantallas)
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          # Runners de repos privados: 2 vCPU y 7 GB. Imagen AOSP ligera.
+          # Repo público: runners de 4 vCPU y 16 GB. Imagen AOSP ligera.
           api-level: 30
           arch: x86_64
           target: default
           profile: pixel_4
-          cores: 2
-          ram-size: 3072M
+          cores: 4
+          ram-size: 4096M
           disk-size: 3072M
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swangle_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
@@ -97,3 +98,37 @@ jobs:
           name: capturas-emulador
           path: build/emulator
           if-no-files-found: warn
+
+  release:
+    name: Publicar release
+    # Solo con etiquetas v*, y únicamente si el APK pasó el emulador.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, emulator]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pulse-apk
+          path: build
+      - uses: actions/download-artifact@v4
+        with:
+          name: capturas-emulador
+          path: capturas
+      - name: Crear release con el APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cp build/pulse.apk "pulse-$TAG.apk"
+          (cd capturas && zip -qr "../capturas-emulador-$TAG.zip" .)
+          cat > notas.md <<EOF
+          APK de depuración (arm64-v8a y x86_64). Probado en el emulador de GitHub Actions
+          en tres pantallas (móvil grande, móvil pequeño y tableta); las capturas van en el zip.
+
+          Instalación: descarga \`pulse-$TAG.apk\` en el móvil y ábrelo
+          (hay que permitir instalar apps de origen desconocido).
+          EOF
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Pulse $TAG" \
+            --notes-file notas.md --prerelease "pulse-$TAG.apk" "capturas-emulador-$TAG.zip"

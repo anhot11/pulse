@@ -51,7 +51,7 @@ func _process(delta: float) -> void:
 	if _sample_t >= 0.5:
 		_sample_t = 0.0
 		_fps.append(Engine.get_frames_per_second())
-	if _t > TIMEOUT:
+	if _t > float(cfg.get("timeout", TIMEOUT)):
 		_finish(false, "tiempo agotado")
 
 

@@ -34,9 +34,10 @@ Juego de mascota virtual para Android cuyo protagonista es un humano 3D: lo alim
   1. Valida todos los scripts y ejecuta los tests headless.
   2. Corre el autotest de escritorio con capturas.
   3. Exporta el APK de depuración (arm64-v8a y x86_64).
-  4. Lo prueba en el emulador (API 34) en tres pantallas: teléfono grande, teléfono pequeño y tableta.
+  4. Lo prueba en el emulador (API 30, OpenGL ES sobre ANGLE) en tres pantallas: teléfono grande, teléfono pequeño y tableta. Si alguna captura sale en blanco, la prueba falla.
 
   Las capturas se publican como artefactos (`capturas-escritorio`, `capturas-emulador`).
+- **Releases**: al subir una etiqueta `v*`, se publica el APK en [Releases](https://github.com/anhot11/pulse/releases), solo si pasó el emulador.
 - **Personajes**: regenera `lia.glb` y `nico.glb` y sus vistas previas cuando cambia `tools/blender/`.
 
 Pruebas locales, con Godot 4.7.2:

@@ -4,7 +4,8 @@ extends Camera3D
 
 const SHOTS := {
 	"full": {"pos": Vector3(0.0, 1.02, 3.75), "look": Vector3(0.0, 0.9, 0.0), "fov": 40.0},
-	"face": {"pos": Vector3(0.28, 1.56, 1.25), "look": Vector3(0.0, 1.42, 0.0), "fov": 36.0},
+	# Cara algo por debajo del centro: la tarjeta de necesidades ocupa el tercio superior.
+	"face": {"pos": Vector3(0.28, 1.68, 1.25), "look": Vector3(0.0, 1.58, 0.0), "fov": 38.0},
 	"bath": {"pos": Vector3(0.0, 1.22, 2.55), "look": Vector3(0.0, 1.08, 0.0), "fov": 40.0},
 	"play": {"pos": Vector3(0.0, 1.62, 5.0), "look": Vector3(0.0, 1.55, 0.4), "fov": 42.0},
 	"sleep": {"pos": Vector3(0.1, 1.9, 2.05), "look": Vector3(-0.5, 0.3, 0.15), "fov": 40.0},
