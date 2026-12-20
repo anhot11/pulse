@@ -45,6 +45,8 @@ func _ready() -> void:
 	human.setup(character_id)
 	fx = Fx.new()
 	add_child(fx)
+	# De pie, la altura de la cabeza dice dónde quedará al tumbarse (hacia -X).
+	fx.fit_bed(LYING.x - human.head_global_position().y)
 	ball = BallGame.new()
 	add_child(ball)
 	cam = CameraRig.new()

@@ -92,6 +92,7 @@ func _run() -> void:
 	for i in 6:
 		ball.kick(randf_range(-0.6, 0.6))
 		await _wait(0.55 if i < 5 else 0.3)
+	print("PULSE_DEBUG ball=%s screen=%s" % [main.ball.pos, main.cam.unproject_position(main.ball.pos)])
 	await _shot("05_pelota")
 	main.do_action("done")
 	await _wait(1.5)
@@ -113,6 +114,7 @@ func _run() -> void:
 	sim.needs["energy"] = 0.3
 	main.do_action("sleep")
 	await _wait(2.6)
+	print("PULSE_DEBUG head_lying=%s bed_x0=%.2f" % [main.human.head_global_position(), main.fx.blanket_x0])
 	await _shot("08_dormir")
 	main.do_action("done")
 	await _wait(2.4)

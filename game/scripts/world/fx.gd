@@ -9,6 +9,9 @@ var zzz: Label3D
 var bed: Node3D
 
 var _zzz_t := 0.0
+## Borde de la manta y almohada: se ajustan a la estatura con fit_bed().
+var blanket_x0 := -0.45
+var pillow_x := -0.78
 
 
 func _ready() -> void:
@@ -28,6 +31,16 @@ func _ready() -> void:
 	add_child(zzz)
 	bed = _make_bed()
 	bed.visible = false
+
+
+## Recoloca cama y manta según dónde queda la cabeza al tumbarse (eje X).
+func fit_bed(head_x: float) -> void:
+	blanket_x0 = head_x + 0.21
+	pillow_x = head_x - 0.08
+	var was_visible := bed.visible
+	bed.queue_free()
+	bed = _make_bed()
+	bed.visible = was_visible
 
 
 func _process(delta: float) -> void:
@@ -151,7 +164,6 @@ func burst_sparkles(at: Vector3) -> void:
 	sparkles.emitting = true
 
 
-const BLANKET_X0 := -0.55
 const BLANKET_X1 := 1.02
 
 
@@ -174,7 +186,7 @@ func _blanket_mesh() -> ArrayMesh:
 	var nz := 22
 	# Filas extra en los bordes laterales para que cuelgue por fuera del colchón.
 	for i in nx + 1:
-		var x := lerpf(BLANKET_X0, BLANKET_X1, float(i) / nx)
+		var x := lerpf(blanket_x0, BLANKET_X1, float(i) / nx)
 		for j in nz + 3:
 			var z: float
 			var y: float
@@ -248,7 +260,7 @@ func _make_bed() -> Node3D:
 	pm.height = 1.0
 	pillow.mesh = pm
 	pillow.scale = Vector3(0.42, 0.14, 0.62)
-	pillow.position = Vector3(-0.78, 0.17, 0.15)
+	pillow.position = Vector3(pillow_x, 0.17, 0.15)
 	pillow.material_override = mattress_mat
 	root.add_child(pillow)
 	var blanket_mat := StandardMaterial3D.new()
@@ -264,8 +276,8 @@ func _make_bed() -> Node3D:
 	var edge: Array[Vector3] = []
 	for j in 25:
 		var z := 0.15 + lerpf(-0.53, 0.53, j / 24.0)
-		var y := 0.04 if j == 0 or j == 24 else _blanket_height(BLANKET_X0, z)
-		edge.append(Vector3(BLANKET_X0, y + 0.012, z))
+		var y := 0.04 if j == 0 or j == 24 else _blanket_height(blanket_x0, z)
+		edge.append(Vector3(blanket_x0, y + 0.012, z))
 	fold.mesh = _tube(edge, 0.045)
 	fold.material_override = mattress_mat
 	root.add_child(fold)

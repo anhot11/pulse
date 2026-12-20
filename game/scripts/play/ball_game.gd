@@ -12,7 +12,7 @@ const Z := 0.85
 const X_LIMIT := 1.05
 const START_Y := 1.45
 ## Techo invisible: la pelota nunca sale del encuadre de la cámara de juego.
-const CEILING := 2.45
+const CEILING := 2.2
 
 const BALL_SHADER := """
 shader_type spatial;
