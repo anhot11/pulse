@@ -993,12 +993,17 @@ func _wrist_goal(side: String) -> Vector3:
 		return _eat_wrist()
 	match action:
 		"rub":
-			# La mano derecha enjabona en círculos; la otra descansa algo adelantada.
-			if side == "l":
+			# Enjabona en círculos la mano del lado del punto frotado (así el antebrazo
+			# no cruza el torso); la otra descansa algo adelantada.
+			var rub_side := "r"
+			if _rub_t > 0.0 and (_rub_point - chest).dot(_left) > 0.03:
+				rub_side = "l"
+			if side != rub_side:
 				return sh + _frame(side, Vector3(0.3, -0.8, 0.3) * L)
-			var c := chest + _fwd * 0.2 - _up * 0.05 - _left * 0.04
+			var c := chest + _fwd * 0.2 - _up * 0.05 + _left * s * 0.04
 			if _rub_t > 0.0:
-				c = _rub_point + _fwd * 0.05
+				var out := (_rub_point - chest).slide(_up)
+				c = _rub_point + _fwd * 0.05 + (out.normalized() * 0.03 if out.length() > 0.01 else Vector3.ZERO)
 			var a := _t * 7.0
 			return c + (_left * cos(a) + _up * sin(a)) * 0.04
 		"rinse":
