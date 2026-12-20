@@ -146,3 +146,16 @@ func take_bite() -> void:
 
 func is_visible_food() -> bool:
 	return visible and _body.scale.x > 0.05
+
+
+## Centro de la comida en el plano XZ (local): para dejarla centrada en el plato.
+func center_xz() -> Vector3:
+	var box := AABB()
+	var first := true
+	for c in _body.get_children():
+		if c is MeshInstance3D:
+			var b: AABB = (c as MeshInstance3D).transform * (c as MeshInstance3D).mesh.get_aabb()
+			box = b if first else box.merge(b)
+			first = false
+	var ctr := box.get_center()
+	return Vector3(ctr.x, 0.0, ctr.z)

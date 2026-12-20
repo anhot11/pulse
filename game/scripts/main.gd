@@ -457,9 +457,10 @@ func _serve_food() -> void:
 		food.queue_free()
 	food = FoodModel.create(_food_id)
 	add_child(food)
-	food.global_position = house.plate_global()
+	food.global_position = house.plate_global() - food.center_xz()
 	_food_bites = food.bites_total
-	await get_tree().create_timer(0.5).timeout
+	# Un momento para ver la comida servida antes de cogerla.
+	await get_tree().create_timer(1.3).timeout
 	human.start_eating(house.plate_global() + Vector3(0, 0.04, 0), _food_bites)
 
 

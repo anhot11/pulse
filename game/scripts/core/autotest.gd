@@ -138,7 +138,7 @@ func _run() -> void:
 	await _shot("04_bandeja")
 	main.eat("pizza")
 	await _until(func() -> bool: return main.mode == "eat", 12.0)
-	await _wait(0.3)
+	await _wait(1.0)
 	_metrics["food_on_plate"] = main.food != null and main.food.is_visible_food()
 	await _shot("05_cocina_plato")
 	await _until(func() -> bool: return main.food != null and main.food.get_parent() != main, 4.0)

@@ -993,14 +993,14 @@ func _wrist_goal(side: String) -> Vector3:
 		return _eat_wrist()
 	match action:
 		"rub":
-			var c := chest + _fwd * 0.2 - _up * 0.05
-			if _rub_t > 0.0 and side == "r":
-				c = _rub_point + _fwd * 0.05
-			var a := _t * 7.0 + (0.0 if side == "l" else PI)
-			var circle := (_left * cos(a) + _up * sin(a)) * 0.04
+			# La mano derecha enjabona en círculos; la otra descansa algo adelantada.
 			if side == "l":
-				c = chest + _fwd * 0.18 + _left * (-0.05) - _up * 0.16
-			return c + circle
+				return sh + _frame(side, Vector3(0.3, -0.8, 0.3) * L)
+			var c := chest + _fwd * 0.2 - _up * 0.05 - _left * 0.04
+			if _rub_t > 0.0:
+				c = _rub_point + _fwd * 0.05
+			var a := _t * 7.0
+			return c + (_left * cos(a) + _up * sin(a)) * 0.04
 		"rinse":
 			var top := head + _up * 0.2 + _fwd * 0.03
 			return top + _left * s * (0.06 + sin(_t * 6.0 + s) * 0.03)
@@ -1024,7 +1024,8 @@ func _wrist_goal(side: String) -> Vector3:
 		Pose.BATH:
 			return sh + _frame(side, Vector3(0.22, -0.82, 0.32) * L)
 		Pose.SLEEP:
-			return sh + _frame(side, Vector3(0.2, -0.93, 0.12) * L)
+			# Brazos a lo largo del cuerpo, bajo la manta (sin asomar hacia el techo).
+			return sh + _frame(side, Vector3(0.14, -0.97, -0.06) * L)
 	# Relajados: casi rectos junto al cuerpo, con el balanceo al andar.
 	var swing := cos(_walk_phase + (0.0 if side == "l" else PI)) * 0.28 * _walk_amount
 	var idle := sin(_t * TAU / 7.0 + (0.0 if side == "l" else PI)) * 0.02
@@ -1044,8 +1045,13 @@ func _update_arms(own: Dictionary, delta: float) -> void:
 		var cur: Vector3 = _wrist.get(side, goal)
 		var vel: Vector3 = _wrist_vel.get(side, Vector3.ZERO)
 		var omega := 14.0 if _reach_t > 0.0 else 8.5
-		vel += ((goal - cur) * omega * omega - vel * 2.0 * omega) * minf(delta, 0.05)
-		cur += vel * minf(delta, 0.05)
+		# Subpasos: estable y con la misma velocidad aunque el móvil vaya a pocos FPS.
+		var left := minf(delta, 0.5)
+		while left > 0.0:
+			var h := minf(left, 0.033)
+			vel += ((goal - cur) * omega * omega - vel * 2.0 * omega) * h
+			cur += vel * h
+			left -= h
 		_wrist[side] = cur
 		_wrist_vel[side] = vel
 		var s := 1.0 if side == "l" else -1.0
