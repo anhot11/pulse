@@ -84,7 +84,7 @@ func _fix_materials(mi: MeshInstance3D, base_name: String) -> void:
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS
 			m.cull_mode = BaseMaterial3D.CULL_DISABLED
 			m.roughness = 0.6
-			m.specular = 0.3
+			m.metallic_specular = 0.3
 		elif base_name.begins_with("Eyebrows") or base_name.begins_with("Eyelashes"):
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			m.cull_mode = BaseMaterial3D.CULL_DISABLED
@@ -92,7 +92,7 @@ func _fix_materials(mi: MeshInstance3D, base_name: String) -> void:
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		elif base_name.begins_with("Eyes"):
 			m.roughness = 0.12
-			m.specular = 0.7
+			m.metallic_specular = 0.7
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		elif base_name.begins_with("Teeth"):
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF

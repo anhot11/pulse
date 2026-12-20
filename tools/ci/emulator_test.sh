@@ -28,7 +28,9 @@ for prof in "${PROFILES[@]}"; do
     adb shell "run-as $PKG sh -c 'mkdir -p files; rm -rf files/autotest/$label; cat > files/autotest.json; cat files/autotest.json'"
   echo
   adb logcat -c
-  adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null
+  # SwiftShader Vulkan se cuelga en el emulador: allí se fuerza OpenGL ES (Compatibility).
+  adb shell am start -W -n "$PKG/com.godot.game.GodotAppLauncher" \
+    --esa command_line_params "--rendering-method,gl_compatibility,--rendering-driver,opengl3" >/dev/null
   status="timeout"
   for i in $(seq 1 120); do
     sleep 2
