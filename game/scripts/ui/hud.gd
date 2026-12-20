@@ -55,20 +55,20 @@ func _ready() -> void:
 
 	col.add_child(_build_top_row())
 	col.add_child(_build_needs())
+	score_label = Label.new()
+	score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	score_label.add_theme_font_size_override("font_size", 84)
+	score_label.add_theme_color_override("font_color", Color.WHITE)
+	score_label.add_theme_color_override("font_outline_color", Color("4a3a35"))
+	score_label.add_theme_constant_override("outline_size", 22)
+	score_label.visible = false
+	col.add_child(score_label)
 	toast = _build_toast()
 	col.add_child(toast)
 	var spacer := Control.new()
 	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	col.add_child(spacer)
-	score_label = Label.new()
-	score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	score_label.add_theme_font_size_override("font_size", 96)
-	score_label.add_theme_color_override("font_color", Color.WHITE)
-	score_label.add_theme_color_override("font_outline_color", Color("4a3a35"))
-	score_label.add_theme_constant_override("outline_size", 22)
-	score_label.visible = false
-	col.add_child(score_label)
 	food_tray = _build_food_tray()
 	col.add_child(food_tray)
 	action_bar = _build_action_bar()

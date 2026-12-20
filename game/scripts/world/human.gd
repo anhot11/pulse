@@ -80,8 +80,11 @@ func _fix_materials(mi: MeshInstance3D, base_name: String) -> void:
 		m.roughness = maxf(m.roughness, 0.45)
 		m.metallic = 0.0
 		if base_name.begins_with("Hair"):
-			# Pre-paso de profundidad: el pelo se ordena bien sin perder bordes suaves.
-			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS
+			# Recorte + alpha-to-coverage (MSAA): pelo con volumen, sin problemas de orden
+			# y con bordes suaves. El alpha blend lo dejaba ralo y translúcido.
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+			m.alpha_scissor_threshold = 0.3
+			m.alpha_antialiasing_mode = BaseMaterial3D.ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE_AND_TO_ONE
 			m.cull_mode = BaseMaterial3D.CULL_DISABLED
 			m.roughness = 0.6
 			m.metallic_specular = 0.3
@@ -93,9 +96,16 @@ func _fix_materials(mi: MeshInstance3D, base_name: String) -> void:
 		elif base_name.begins_with("Eyes"):
 			m.roughness = 0.12
 			m.metallic_specular = 0.7
+			# Esclerótica algo más limpia: la textura base tira a rojiza.
+			m.albedo_color = Color(1.0, 1.04, 1.07)
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		elif base_name.begins_with("Teeth"):
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		elif m.albedo_texture and m.albedo_texture.has_alpha():
+			# Ropa con zonas recortadas (deshilachados): recorte en vez de pintar el fondo.
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+			m.alpha_scissor_threshold = 0.5
+			m.cull_mode = BaseMaterial3D.CULL_DISABLED
 		mi.set_surface_override_material(s, m)
 
 

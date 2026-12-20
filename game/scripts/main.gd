@@ -178,6 +178,9 @@ func eat(id: String) -> void:
 		return
 	busy = true
 	sim.coins -= int(f["price"])
+	# La bandeja se cierra para ver el bocado de cerca.
+	mode = "eating"
+	hud.set_mode(mode)
 	cam.set_shot("face")
 	human.set_pose(Human.Pose.EAT)
 	var from := cam.global_position - cam.global_basis.z * 0.55 - cam.global_basis.y * 0.3
@@ -188,9 +191,9 @@ func eat(id: String) -> void:
 	_flush = maxf(_flush, 0.25)
 	hud.say(YUM.pick_random())
 	await get_tree().create_timer(1.5).timeout
+	_set_mode("main")
 	human.set_pose(Human.Pose.HAPPY if float(f["fun"]) > 0.05 else Human.Pose.IDLE)
 	human.cheer()
-	cam.set_shot("full")
 	await get_tree().create_timer(0.6).timeout
 	human.set_pose(Human.Pose.IDLE)
 	busy = false

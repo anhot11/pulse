@@ -6,10 +6,13 @@ extends Node3D
 signal hit(count: int)
 signal ended(score: int)
 
-const GRAVITY := 7.2
+const GRAVITY := 6.2
 const RADIUS := 0.17
 const Z := 0.85
 const X_LIMIT := 1.05
+const START_Y := 1.45
+## Techo invisible: la pelota nunca sale del encuadre de la cámara de juego.
+const CEILING := 2.45
 
 const BALL_SHADER := """
 shader_type spatial;
@@ -70,7 +73,7 @@ func start() -> void:
 	active = true
 	waiting = true
 	score = 0
-	pos = Vector3(0.0, 1.75, Z)
+	pos = Vector3(0.0, START_Y, Z)
 	vel = Vector3.ZERO
 	visible = true
 	_sync()
@@ -86,7 +89,7 @@ func _process(delta: float) -> void:
 		return
 	_t += delta
 	if active and waiting:
-		pos.y = 1.75 + sin(_t * 3.0) * 0.05
+		pos.y = START_Y + sin(_t * 3.0) * 0.05
 	elif active:
 		vel.y -= GRAVITY * delta
 		pos += vel * delta
@@ -135,6 +138,6 @@ func try_tap(screen_pos: Vector2, cam: Camera3D) -> bool:
 ## Golpe: `side` > 0 empuja a la derecha (en pantalla).
 func kick(side: float) -> void:
 	waiting = false
-	vel = Vector3(clampf(side, -1.5, 1.5) * 0.9 + randf_range(-0.35, 0.35), 5.4, 0.0)
+	vel = Vector3(clampf(side, -1.5, 1.5) * 0.9 + randf_range(-0.35, 0.35), 4.0, 0.0)
 	score += 1
 	hit.emit(score)

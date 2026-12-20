@@ -85,7 +85,6 @@ func _run() -> void:
 	await _wait(0.75)
 	await _shot("04_comiendo")
 	await _wait(3.0)
-	main.do_action("eat")
 
 	main.do_action("play")
 	await _wait(1.0)

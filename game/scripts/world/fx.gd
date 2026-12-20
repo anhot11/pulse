@@ -18,12 +18,12 @@ func _ready() -> void:
 	zzz = Label3D.new()
 	zzz.text = "z Z z"
 	zzz.font = load("res://fonts/Nunito.ttf")
-	zzz.font_size = 96
-	zzz.outline_size = 18
-	zzz.modulate = Color("fff6c9")
-	zzz.outline_modulate = Color("3a3f7a")
+	zzz.font_size = 72
+	zzz.outline_size = 10
+	zzz.modulate = Color("ffffff")
+	zzz.outline_modulate = Color("8f8fd8")
 	zzz.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	zzz.pixel_size = 0.0022
+	zzz.pixel_size = 0.0011
 	zzz.visible = false
 	add_child(zzz)
 	bed = _make_bed()
@@ -151,10 +151,88 @@ func burst_sparkles(at: Vector3) -> void:
 	sparkles.emitting = true
 
 
+const BLANKET_X0 := -0.55
+const BLANKET_X1 := 1.02
+
+
+## Altura de la manta sobre el cuerpo tumbado (cabeza hacia -X, pies hacia +X).
+func _blanket_height(x: float, z: float) -> float:
+	var top := lerpf(0.47, 0.41, smoothstep(-0.15, 0.45, x))
+	top += 0.12 * exp(-pow((x - 0.82) / 0.09, 2.0))  # pies
+	var d := absf(z - 0.15)
+	var f := 1.0 - smoothstep(0.1, 0.47, d)
+	var y := lerpf(0.15, top, f)
+	# Cae por el borde de los pies.
+	var fx := smoothstep(0.92, BLANKET_X1, x)
+	return lerpf(y, 0.15, fx)
+
+
+func _blanket_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var nx := 40
+	var nz := 22
+	# Filas extra en los bordes laterales para que cuelgue por fuera del colchón.
+	for i in nx + 1:
+		var x := lerpf(BLANKET_X0, BLANKET_X1, float(i) / nx)
+		for j in nz + 3:
+			var z: float
+			var y: float
+			if j == 0 or j == nz + 2:
+				z = 0.15 + (0.53 if j > 0 else -0.53)
+				y = 0.04
+			else:
+				z = 0.15 + lerpf(-0.5, 0.5, float(j - 1) / nz)
+				y = _blanket_height(x, z)
+			if i == nx:
+				y = minf(y, 0.15)
+			st.set_uv(Vector2(float(i) / nx, float(j) / (nz + 2)))
+			st.add_vertex(Vector3(x, y, z))
+	var row := nz + 3
+	for i in nx:
+		for j in row - 1:
+			var a := i * row + j
+			st.add_index(a)
+			st.add_index(a + row)
+			st.add_index(a + 1)
+			st.add_index(a + 1)
+			st.add_index(a + row)
+			st.add_index(a + row + 1)
+	st.generate_normals()
+	return st.commit()
+
+
+## Tubo suave a lo largo de una polilínea (el embozo de la sábana).
+func _tube(points: Array[Vector3], radius: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var sides := 10
+	for i in points.size():
+		var t := (points[mini(i + 1, points.size() - 1)] - points[maxi(i - 1, 0)]).normalized()
+		var n := t.cross(Vector3.RIGHT).normalized()
+		var b := t.cross(n)
+		for k in sides + 1:
+			var a := TAU * k / sides
+			st.add_vertex(points[i] + (n * cos(a) + b * sin(a)) * radius)
+	var row := sides + 1
+	for i in points.size() - 1:
+		for k in sides:
+			var v := i * row + k
+			st.add_index(v)
+			st.add_index(v + row)
+			st.add_index(v + 1)
+			st.add_index(v + 1)
+			st.add_index(v + row)
+			st.add_index(v + row + 1)
+	st.generate_normals()
+	return st.commit()
+
+
 func _make_bed() -> Node3D:
 	var root := Node3D.new()
 	add_child(root)
 	var mattress_mat := StandardMaterial3D.new()
+	mattress_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mattress_mat.albedo_color = Color("f4f1ff")
 	mattress_mat.roughness = 0.9
 	var mattress := MeshInstance3D.new()
@@ -174,17 +252,23 @@ func _make_bed() -> Node3D:
 	pillow.material_override = mattress_mat
 	root.add_child(pillow)
 	var blanket_mat := StandardMaterial3D.new()
-	blanket_mat.albedo_color = Color("7b8cff")
+	blanket_mat.albedo_color = Color("8d9bff")
 	blanket_mat.roughness = 0.95
+	blanket_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	var blanket := MeshInstance3D.new()
-	var bm := SphereMesh.new()
-	bm.radius = 0.5
-	bm.height = 1.0
-	blanket.mesh = bm
-	blanket.scale = Vector3(1.7, 0.52, 0.92)
-	blanket.position = Vector3(0.28, 0.2, 0.15)
+	blanket.mesh = _blanket_mesh()
 	blanket.material_override = blanket_mat
 	root.add_child(blanket)
+	# Embozo: la sábana doblada a la altura del pecho.
+	var fold := MeshInstance3D.new()
+	var edge: Array[Vector3] = []
+	for j in 25:
+		var z := 0.15 + lerpf(-0.53, 0.53, j / 24.0)
+		var y := 0.04 if j == 0 or j == 24 else _blanket_height(BLANKET_X0, z)
+		edge.append(Vector3(BLANKET_X0, y + 0.012, z))
+	fold.mesh = _tube(edge, 0.045)
+	fold.material_override = mattress_mat
+	root.add_child(fold)
 	return root
 
 
