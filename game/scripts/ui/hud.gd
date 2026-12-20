@@ -17,6 +17,7 @@ var coins_label: Label
 var rings := {}
 var buttons := {}
 var action_bar: PanelContainer
+var needs_card: Control
 var mode_bar: PanelContainer
 var mode_hint: Label
 var mode_button: Button
@@ -54,7 +55,8 @@ func _ready() -> void:
 	margin.add_child(col)
 
 	col.add_child(_build_top_row())
-	col.add_child(_build_needs())
+	needs_card = _build_needs()
+	col.add_child(needs_card)
 	score_label = Label.new()
 	score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	score_label.add_theme_font_size_override("font_size", 84)
@@ -375,6 +377,10 @@ func say(text: String, seconds := 2.2) -> void:
 
 
 ## Rectángulo de pantalla ocupado por la UI inferior (para no capturar toques del juego).
+func top_ui_bottom() -> float:
+	return needs_card.get_global_rect().end.y
+
+
 func bottom_ui_top() -> float:
 	var y := 1e9
 	for c: Control in [action_bar, food_tray, mode_bar]:

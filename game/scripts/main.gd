@@ -11,6 +11,7 @@ var room: Room
 var human: Human
 var fx: Fx
 var cam: CameraRig
+var _stand_head_y := 1.6
 var hud: Hud
 var ball: BallGame
 var mode := "main"
@@ -46,7 +47,8 @@ func _ready() -> void:
 	fx = Fx.new()
 	add_child(fx)
 	# De pie, la altura de la cabeza dice dónde quedará al tumbarse (hacia -X).
-	fx.fit_bed(LYING.x - human.head_global_position().y)
+	_stand_head_y = human.head_global_position().y
+	fx.fit_bed(LYING.x - _stand_head_y)
 	ball = BallGame.new()
 	add_child(ball)
 	cam = CameraRig.new()
@@ -65,6 +67,8 @@ func _ready() -> void:
 		_enter_sleep(true)
 	else:
 		hud.say("¡Hola! Soy %s" % Catalog.CHARACTERS[character_id])
+	get_viewport().size_changed.connect(_fit_camera)
+	_fit_camera.call_deferred()
 	if not autotest_cfg.is_empty():
 		var at := Autotest.new()
 		at.main = self
@@ -338,6 +342,19 @@ func tap(pos: Vector2) -> void:
 				sim.add("fun", 0.02)
 				_flush = maxf(_flush, 0.3)
 				hud.say(TICKLE.pick_random(), 1.4)
+
+
+func _fit_camera() -> void:
+	# Esperar a que los contenedores del HUD calculen su tamaño.
+	await get_tree().process_frame
+	var h := get_viewport().get_visible_rect().size.y
+	# Si arranca dormido la barra de acciones está oculta y su rect no vale.
+	var bottom := hud.action_bar.get_global_rect().position.y if hud.action_bar.visible else h * 0.85
+	var top_frac := hud.top_ui_bottom() / h + 0.025
+	var bottom_frac := bottom / h - 0.01
+	var head_top := _stand_head_y + 0.16
+	cam.fit_full(top_frac, bottom_frac, head_top)
+	print("PULSE_DEBUG fit_full top=%.3f bottom=%.3f head_top=%.2f pos=%s" % [top_frac, bottom_frac, head_top, cam.shots["full"]["pos"]])
 
 
 func _is_on_character(pos: Vector2) -> bool:
