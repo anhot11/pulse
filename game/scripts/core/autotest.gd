@@ -20,6 +20,7 @@ var _metrics := {}
 var _outfits: Array[Dictionary] = []
 var _clip_phase := ""
 var _clip := {}  # fase -> penetración máxima brazo/torso (m)
+var _last_delta := 0.0
 var _jump := {}  # fase -> mayor salto del pecho entre dos fotogramas (m): sin teletransportes
 var _last_chest := Vector3.INF
 const JUMP_MAX := 0.1
@@ -71,8 +72,10 @@ func _process(delta: float) -> void:
 		var c: Vector3 = main.human.chest_global_position()
 		if _last_chest != Vector3.INF:
 			# Lo que excede de un desplazamiento plausible (3 m/s) en ese fotograma: un tirón
-			# del render (captura, GPU por software) no cuenta como teletransporte.
-			var excess := c.distance_to(_last_chest) - JUMP_SPEED * delta
+			# del render (captura, GPU por software) no cuenta como teletransporte. Según el
+			# orden de proceso, el movimiento medido puede ser el del fotograma anterior: se
+			# usa el mayor de los dos deltas (un fotograma largo seguido de uno corto no es un salto).
+			var excess := c.distance_to(_last_chest) - JUMP_SPEED * maxf(delta, _last_delta)
 			if excess > float(_jump.get(_clip_phase, 0.0)):
 				_jump[_clip_phase] = excess
 				# Dónde ocurrió (paso de la bienvenida, fotograma), para depurarlo en la CI.
@@ -81,6 +84,7 @@ func _process(delta: float) -> void:
 		_last_chest = c
 	else:
 		_last_chest = Vector3.INF
+	_last_delta = delta
 	if _t > float(cfg.get("timeout", TIMEOUT)):
 		_finish(false, "tiempo agotado")
 
