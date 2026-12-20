@@ -78,13 +78,15 @@ jobs:
       - name: Autotest en el emulador (3 pantallas)
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          # Runners de repos privados: 2 vCPU y 7 GB. Imagen AOSP ligera.
+          api-level: 30
           arch: x86_64
-          target: google_apis
-          profile: pixel_6
-          cores: 4
-          ram-size: 4096M
-          disk-size: 4096M
+          target: default
+          profile: pixel_4
+          cores: 2
+          ram-size: 3072M
+          disk-size: 3072M
+          emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: bash tools/ci/emulator_test.sh

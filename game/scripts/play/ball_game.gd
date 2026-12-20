@@ -96,6 +96,9 @@ func _process(delta: float) -> void:
 		if absf(pos.x) > X_LIMIT:
 			pos.x = signf(pos.x) * X_LIMIT
 			vel.x = -vel.x * 0.7
+		if pos.y > CEILING and vel.y > 0.0:
+			pos.y = CEILING
+			vel.y = -vel.y * 0.3
 		if pos.y < RADIUS:
 			pos.y = RADIUS
 			vel = Vector3(vel.x * 0.5, absf(vel.y) * 0.35, 0.0)
@@ -137,6 +140,8 @@ func try_tap(screen_pos: Vector2, cam: Camera3D) -> bool:
 
 ## Golpe: `side` > 0 empuja a la derecha (en pantalla).
 func kick(side: float) -> void:
+	if not active:
+		return
 	waiting = false
 	vel = Vector3(clampf(side, -1.5, 1.5) * 0.9 + randf_range(-0.35, 0.35), 4.0, 0.0)
 	score += 1
