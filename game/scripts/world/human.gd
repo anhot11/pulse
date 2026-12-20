@@ -228,8 +228,8 @@ func _bind(root: Node) -> void:
 
 ## Los zapatos de MakeHuman traen un tubo de tela gris hasta media espinilla (unos 21 cm)
 ## que tapa el tobillo: se ve como una caña rota entre el bajo del pantalón y el zapato y
-## esconde los calcetines del juego. Se quitan sus triángulos (los que quedan enteros por
-## encima del borde del zapato) y el pie se oculta solo con el perfil del zapato.
+## esconde los calcetines del juego. Se quitan sus triángulos (los que suben por encima
+## del borde del zapato) y el pie se oculta solo con el perfil del zapato.
 const SHOE_TUBE_Y := 0.107
 static var _shoe_strip_cache := {}
 
@@ -255,7 +255,8 @@ static func _strip_shoe_tube(mesh: Mesh) -> Mesh:
 			var a := ids[t * 3]
 			var b := ids[t * 3 + 1]
 			var c := ids[t * 3 + 2]
-			if minf(vs[a].y, minf(vs[b].y, vs[c].y)) > SHOE_TUBE_Y:
+			# Basta un vértice del tubo: la cara del zapato no pasa de ~0,105 m.
+			if maxf(vs[a].y, maxf(vs[b].y, vs[c].y)) > SHOE_TUBE_Y:
 				removed += 1
 				continue
 			keep.append_array([a, b, c])
@@ -279,14 +280,19 @@ func _fix_cloth_material(mi: MeshInstance3D) -> void:
 		m.roughness = maxf(m.roughness, 0.55)
 		m.metallic = 0.0
 		if mi.name.to_lower().contains("shoe"):
-			# Calzado: piel/goma semimate con algo de brillo especular (no tela).
-			m.roughness = 0.42
-			m.metallic_specular = 0.6
+			# Calzado: piel/goma semimate (no tela). Brillo contenido: en Mali el reflejo
+			# del cielo con rugosidad baja lo dejaba cromado.
+			m.roughness = 0.65
+			m.metallic_specular = 0.35
 			m.rim_enabled = false
 		if m.albedo_texture and m.albedo_texture.has_alpha():
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
 			m.alpha_scissor_threshold = 0.5
 			m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		else:
+			# Sin alfa: opaco (el glTF lo marca con pre-pase de profundidad, que en móvil
+			# mezcla caras interiores y exteriores).
+			m.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
 		mi.set_surface_override_material(s, m)
 
 
