@@ -46,6 +46,8 @@ var leg_len := 1.4
 ## Puntos de referencia (normalizados).
 var bust := Vector3(0.17, 0.68, 0.2)
 var underbust_u := 0.58
+## Glúteo: punto más retrasado bajo la cadera (x, u, z normalizados), para la física secundaria.
+var seat := Vector3(0.1, -0.12, -0.25)
 var waist_u := 0.3
 var shoulder := Vector3(0.3, 0.85, 0.0)
 var hip_x := 0.18
@@ -243,6 +245,19 @@ func _landmarks() -> void:
 			bx = absf(px[i])
 			bu = pu[i]
 	top_u = top
+	# Glúteo: el punto más retrasado del tronco o el muslo justo bajo la cadera.
+	var back := 1e9
+	var sx := hip_x * 0.6
+	var su := -0.12
+	for i in vcount:
+		if part[i] == 1 or pu[i] < -0.3 or pu[i] > 0.05 or absf(px[i]) < 0.03 or absf(px[i]) > 0.3:
+			continue
+		if pz[i] < back:
+			back = pz[i]
+			sx = absf(px[i])
+			su = pu[i]
+	if back < 1e8:
+		seat = Vector3(sx, su, back)
 	bust = Vector3(bx, bu, best)
 	underbust_u = bu - (0.12 if female else 0.08)
 	# Cintura: la altura con el tronco más estrecho entre la cadera y el pecho.

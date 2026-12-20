@@ -101,6 +101,7 @@ func _process(delta: float) -> void:
 			vel.y = -vel.y * 0.3
 		if pos.y < RADIUS:
 			pos.y = RADIUS
+			Sfx.play("ball", -3.0, 0.85)
 			vel = Vector3(vel.x * 0.5, absf(vel.y) * 0.35, 0.0)
 			active = false
 			ended.emit(score)
@@ -110,6 +111,8 @@ func _process(delta: float) -> void:
 		pos += vel * delta
 		if pos.y < RADIUS:
 			pos.y = RADIUS
+			if absf(vel.y) > 0.6:
+				Sfx.play("ball", linear_to_db(clampf(absf(vel.y) / 4.0, 0.1, 1.0)) - 4.0, 0.85)
 			vel.y = absf(vel.y) * 0.4
 			vel.x *= 0.8
 	_spin += Vector3(vel.y * 0.4, 0.0, -vel.x * 2.0) * delta

@@ -204,6 +204,11 @@ func report() -> Dictionary:
 	return _report
 
 
+## Materiales de todas las prendas puestas (para la física secundaria).
+func materials() -> Array[ShaderMaterial]:
+	return _materials
+
+
 func set_wet(w: float) -> void:
 	for m in _materials:
 		m.set_shader_parameter("wet", w)
@@ -501,6 +506,8 @@ func _build_tube(pc: Dictionary) -> void:
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr, [], {}, flags)
 	var mat := _material(pc)
 	mat.set_shader_parameter("tube", true)
+	# El vuelo nace en la cadera (la cinturilla no se mueve) y crece hasta el bajo.
+	mat.set_shader_parameter("drape_range", Vector2(minf(top_u, 0.02), hem_u))
 	_set_prims(mat, {"tris": [], "caps": []})
 	_add_skinned(mesh, mat, "Skirt_%s" % pc["id"])
 

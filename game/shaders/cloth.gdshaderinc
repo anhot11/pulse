@@ -7,6 +7,11 @@ render_mode cull_disabled, depth_draw_opaque;
 #endif
 
 #include "res://shaders/garment.gdshaderinc"
+#include "res://shaders/jiggle.gdshaderinc"
+
+// Vuelo de la falda: desplazamiento del bajo (m), creciente desde la cintura.
+uniform vec3 jig_drape = vec3(0.0);
+uniform vec2 drape_range = vec2(0.2, -0.5);
 
 uniform vec4 color_a : source_color = vec4(0.9, 0.9, 0.9, 1.0);
 uniform vec4 color_b : source_color = vec4(0.2, 0.2, 0.25, 1.0);
@@ -78,6 +83,11 @@ float weave(vec3 p, int f) {
 void vertex() {
 	v_g = CUSTOM0;
 	v_p = CUSTOM1;
+	VERTEX += body_jiggle(CUSTOM1.xyz, CUSTOM1.w);
+	if (tube) {
+		float t = clamp((drape_range.x - CUSTOM1.y) / max(drape_range.x - drape_range.y, 0.05), 0.0, 1.0);
+		VERTEX += jig_drape * t * t;
+	}
 }
 
 void fragment() {

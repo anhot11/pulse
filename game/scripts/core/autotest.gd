@@ -22,7 +22,8 @@ var _clip_phase := ""
 var _clip := {}  # fase -> penetración máxima brazo/torso (m)
 var _jump := {}  # fase -> mayor salto del pecho entre dos fotogramas (m): sin teletransportes
 var _last_chest := Vector3.INF
-const JUMP_MAX := 0.15
+const JUMP_MAX := 0.1
+const JUMP_SPEED := 3.0
 const ARM_CLIP_MAX := 0.012
 const TOUCH_ZONES := ["head", "face", "shoulders", "chest", "belly", "arm", "leg"]
 
@@ -66,7 +67,10 @@ func _process(delta: float) -> void:
 	if _clip_phase in ["intro", "sleep"] and main and main.human:
 		var c: Vector3 = main.human.chest_global_position()
 		if _last_chest != Vector3.INF:
-			_jump[_clip_phase] = maxf(float(_jump.get(_clip_phase, 0.0)), c.distance_to(_last_chest))
+			# Lo que excede de un desplazamiento plausible (3 m/s) en ese fotograma: un tirón
+			# del render (captura, GPU por software) no cuenta como teletransporte.
+			var excess := c.distance_to(_last_chest) - JUMP_SPEED * delta
+			_jump[_clip_phase] = maxf(float(_jump.get(_clip_phase, 0.0)), excess)
 		_last_chest = c
 	else:
 		_last_chest = Vector3.INF
@@ -278,6 +282,7 @@ func _run() -> void:
 	await _until(func() -> bool: return main._lie >= 0.999, 6.0)
 	await _wait(0.2)
 	await _shot("14a_sentada_cama")
+	_check_on_screen("14a_sentada_cama")
 	await _until(func() -> bool: return main._lie > 1.5, 6.0)
 	await _shot("14b_recostandose")
 	await _until(func() -> bool: return main.mode == "sleep" and not main.busy, 15.0)
@@ -292,6 +297,7 @@ func _run() -> void:
 	main.do_action("done")
 	await _until(func() -> bool: return main._lie < 1.2 and main._lie > 0.5, 10.0)
 	await _shot("14c_levantandose")
+	_check_on_screen("14c_levantandose")
 	await _until(func() -> bool: return main.mode == "main", 10.0)
 	_clip_phase = ""
 	_check_jump("sleep")
@@ -332,6 +338,9 @@ func _run() -> void:
 	await _until(func() -> bool: return main.mode == "main", 6.0)
 	await _wait(1.5)
 	await _shot("20_baño")
+
+	await _check_secondary("alto")
+	await _check_sound()
 
 	# Perfiles gráficos extremos.
 	main._on_setting("preset", Graphics.ULTRA_LOW)
@@ -377,6 +386,7 @@ func _run() -> void:
 	if anim_p50 > 4.0:
 		_fail("Ultra bajo: mediana de animación %.1f ms (> 4)" % anim_p50)
 	await _shot("21_ultra_bajo")
+	await _check_secondary("ultra_bajo")
 	main._on_setting("preset", Graphics.HIGH)
 	await _wait(1.0)
 	await _shot("22_alto")
@@ -386,6 +396,101 @@ func _run() -> void:
 	await _shot("23_ajustes")
 	main.hud.open_settings(false)
 	_finish(_errors.is_empty(), "; ".join(_errors))
+
+
+## El personaje (cabeza y pelvis) dentro de la pantalla en esa captura.
+func _check_on_screen(tag: String) -> void:
+	var h: Human = main.human
+	var vr := get_viewport().get_visible_rect()
+	var out: Array[String] = []
+	for pair: Array in [["cabeza", h.head_global_position()], ["pecho", h.chest_global_position()]]:
+		var g: Vector3 = pair[1]
+		if main.cam.is_position_behind(g) or not vr.has_point(main.cam.unproject_position(g)):
+			out.append(pair[0])
+	if not out.is_empty():
+		_fail("%s: fuera de cuadro (%s)" % [tag, ", ".join(out)])
+
+
+## Física secundaria: pecho y glúteos se han movido al andar (sin pasarse del tope) y
+## vuelven al reposo al quedarse quieto. En Ultra bajo, pelo y falda quedan fijos.
+## Las texturas PBR deben estar cargadas (6 materiales × albedo, normal, rugosidad).
+func _check_secondary(tag: String) -> void:
+	var h: Human = main.human
+	for k: String in h.jiggle_peak:
+		h.jiggle_peak[k] = 0.0
+	await _go("kitchen" if main.room != "kitchen" else "living")
+	var peak: Dictionary = h.jiggle_peak.duplicate()
+	await _wait(2.0)
+	var rest := {}
+	for k: String in h.jiggle:
+		rest[k] = snappedf((h.jiggle[k] as Vector3).length(), 0.00001)
+	var res := {"peak": {}, "rest": rest, "pbr": Pbr.loaded(), "pbr_full": Pbr.full()}
+	for k: String in peak:
+		res["peak"][k] = snappedf(float(peak[k]), 0.00001)
+	_metrics["secondary_" + tag] = res
+	for k: String in ["chest", "glute"]:
+		if float(peak[k]) < 0.0003:
+			_fail("física secundaria (%s): %s no se mueve al andar" % [tag, k])
+		if float(peak[k]) > float(Human.JIGGLE[k]["max"]) + 1e-4:
+			_fail("física secundaria (%s): %s se pasa del tope" % [tag, k])
+	for k: String in rest:
+		if float(rest[k]) > 0.002:
+			_fail("física secundaria (%s): %s no vuelve al reposo (%.4f m)" % [tag, k, rest[k]])
+	if tag == "ultra_bajo" and (float(peak["hair"]) > 0.0 or float(peak["drape"]) > 0.0):
+		_fail("Ultra bajo: el pelo o la falda siguen simulándose")
+	if Pbr.loaded() != Pbr.KINDS.size() * Pbr.MAPS.size():
+		_fail("texturas PBR cargadas: %d de %d" % [Pbr.loaded(), Pbr.KINDS.size() * Pbr.MAPS.size()])
+
+
+## Sonido: los 17 efectos cargados, cada acción ha sonado y los ajustes de volumen
+## (Efectos, Ambiente, Silenciar) llegan a los buses de audio.
+func _check_sound() -> void:
+	var sx := Sfx.instance()
+	if sx == null:
+		_fail("no hay sistema de sonido")
+		return
+	# Clic de interfaz: cualquier botón nuevo queda enganchado al sonido.
+	var probe := Button.new()
+	main.hud.add_child(probe)
+	probe.pressed.emit()
+	probe.queue_free()
+	var c: Dictionary = sx.counts
+	var steps := int(c.get("step_1", 0)) + int(c.get("step_2", 0)) + int(c.get("step_3", 0))
+	var giggles := int(c.get("giggle_hi", 0)) + int(c.get("giggle_lo", 0))
+	var res := {"loaded": Sfx.loaded(), "counts": c.duplicate(), "steps": steps, "ambient": Sfx.ambient_name()}
+	if Sfx.loaded() != Sfx.NAMES.size():
+		_fail("sonidos cargados: %d de %d" % [Sfx.loaded(), Sfx.NAMES.size()])
+	var need := ["key", "door_open", "door_close", "shower", "scrub", "dry", "chew", "ball", "click"]
+	var miss: Array[String] = []
+	for n: String in need:
+		if int(c.get(n, 0)) == 0:
+			miss.append(n)
+	if steps == 0:
+		miss.append("pasos")
+	if giggles == 0:
+		miss.append("risa")
+	if Sfx.ambient_name() == "":
+		miss.append("ambiente")
+	if not miss.is_empty():
+		_fail("no suenan: " + ", ".join(miss))
+	var saved := Sfx.to_dict()
+	main._on_setting("vol_fx", 0.25)
+	main._on_setting("vol_amb", 0.0)
+	var fx_q := Sfx.bus_level(Sfx.BUS_FX)
+	var amb_q := Sfx.bus_level(Sfx.BUS_AMB)
+	main._on_setting("mute", true)
+	var fx_m := Sfx.bus_level(Sfx.BUS_FX)
+	main._on_setting("mute", false)
+	main._on_setting("vol_fx", float(saved["vol_fx"]))
+	main._on_setting("vol_amb", float(saved["vol_amb"]))
+	res["levels"] = {"fx_25": snappedf(fx_q, 0.001), "amb_0": amb_q, "fx_muted": fx_m,
+		"fx_restored": snappedf(Sfx.bus_level(Sfx.BUS_FX), 0.001), "saved": main.settings.get("vol_fx")}
+	_metrics["sound"] = res
+	if absf(fx_q - 0.25) > 0.01 or amb_q != 0.0 or fx_m != 0.0:
+		_fail("ajustes de volumen no llegan a los buses: %s" % str(res["levels"]))
+	if absf(Sfx.bus_level(Sfx.BUS_FX) - float(saved["vol_fx"])) > 0.01:
+		_fail("el volumen de efectos no se restaura")
+	await _wait(0.1)
 
 
 func _go(room: String) -> void:

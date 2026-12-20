@@ -40,6 +40,7 @@ var fps_label: Label
 var settings_panel: Control
 var wardrobe_sheet: PanelContainer
 var _settings_box: VBoxContainer
+var _settings_scroll: ScrollContainer
 var _wr_box: VBoxContainer
 var _wr := {}  # estado mostrado en el armario
 var _wr_tab := "hair"
@@ -557,10 +558,23 @@ func _build_settings() -> Control:
 	card.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	card.grow_vertical = Control.GROW_DIRECTION_BOTH
 	shade.add_child(card)
+	_settings_scroll = ScrollContainer.new()
+	_settings_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	card.add_child(_settings_scroll)
 	_settings_box = VBoxContainer.new()
-	_settings_box.add_theme_constant_override("separation", 14)
-	card.add_child(_settings_box)
+	_settings_box.add_theme_constant_override("separation", 12)
+	_settings_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_scroll.add_child(_settings_box)
 	return shade
+
+
+## El panel de ajustes crece con su contenido hasta el 88 % del alto de la pantalla;
+## a partir de ahí se desplaza.
+func _fit_settings() -> void:
+	if _settings_scroll == null:
+		return
+	var h := _settings_box.get_combined_minimum_size().y
+	_settings_scroll.custom_minimum_size.y = minf(h, get_viewport().get_visible_rect().size.y * 0.88 - 40.0)
 
 
 func open_settings(on: bool) -> void:
@@ -630,6 +644,7 @@ func _row(cols := 4) -> GridContainer:
 
 func _fill_settings() -> void:
 	for c in _settings_box.get_children():
+		_settings_box.remove_child(c)
 		c.queue_free()
 	_settings_box.add_child(_title("Ajustes"))
 	_settings_box.add_child(_small("Calidad gráfica"))
@@ -662,6 +677,25 @@ func _fill_settings() -> void:
 		setting.emit("pajamas", not pj)
 		_fill_settings.call_deferred()))
 	_settings_box.add_child(tr)
+	# Sonido: volumen de efectos y de ambiente por pasos, y silencio total.
+	var muted := bool(_settings.get("mute", false))
+	for pair in [["vol_fx", "Efectos", 0.8], ["vol_amb", "Ambiente", 0.5]]:
+		var key: String = pair[0]
+		var cur := float(_settings.get(key, pair[2]))
+		_settings_box.add_child(_small("%s: %d%%" % [pair[1], roundi(cur * 100.0)]))
+		var vr := _row(5)
+		for lvl: float in [0.0, 0.25, 0.5, 0.75, 1.0]:
+			vr.add_child(_chip("%d" % roundi(lvl * 100.0), absf(cur - lvl) < 0.01 and not muted, func() -> void:
+				_settings[key] = lvl
+				setting.emit(key, lvl)
+				_fill_settings.call_deferred()))
+		_settings_box.add_child(vr)
+	var mr := _row(1)
+	mr.add_child(_chip("Silenciar todo: " + ("sí" if muted else "no"), muted, func() -> void:
+		_settings["mute"] = not muted
+		setting.emit("mute", not muted)
+		_fill_settings.call_deferred()))
+	_settings_box.add_child(mr)
 	if _confirm_new:
 		_settings_box.add_child(_small("Se borrará la partida guardada y podrás elegir otro personaje."))
 		var cr := _row(2)
@@ -684,6 +718,7 @@ func _fill_settings() -> void:
 	close.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	close.pressed.connect(func() -> void: open_settings(false))
 	_settings_box.add_child(close)
+	_fit_settings.call_deferred()
 
 
 # --- Armario -----------------------------------------------------------------------

@@ -25,7 +25,7 @@ jobs:
       - name: Dependencias del sistema
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 libxcursor1 libxinerama1 libxrandr2 libxi6 libfontconfig1 >/dev/null
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 libxcursor1 libxinerama1 libxrandr2 libxi6 libfontconfig1 vorbis-tools >/dev/null
 
       - uses: actions/cache@v4
         with:
@@ -34,6 +34,9 @@ jobs:
 
       - name: Instalar Godot y plantillas
         run: tools/ci/setup_godot.sh
+
+      - name: Generar texturas PBR y sonidos (procedurales)
+        run: mkdir -p build && tools/ci/gen_assets.sh
 
       - name: Importar, validar scripts, tests y autotest de escritorio
         run: tools/ci/godot_checks.sh

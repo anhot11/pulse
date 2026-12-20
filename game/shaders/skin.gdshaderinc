@@ -39,6 +39,8 @@ uniform float rim_amount : hint_range(0.0, 1.0) = 0.18;
 varying vec4 v_m;
 varying vec3 v_p;
 
+#include "res://shaders/jiggle.gdshaderinc"
+
 float hash12(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
 	p3 += dot(p3, p3.yzx + 33.33);
@@ -48,6 +50,7 @@ float hash12(vec2 p) {
 void vertex() {
 	v_m = CUSTOM0;
 	v_p = vec3(CUSTOM1.x, CUSTOM0.z, CUSTOM1.y);
+	VERTEX += body_jiggle(v_p, CUSTOM0.w);
 }
 
 void fragment() {

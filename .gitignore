@@ -31,3 +31,4 @@ CLAUDE.local.md
 __pycache__/
 game/assets/characters/*.png
 game/assets/characters/*.import
+game/assets/gen/

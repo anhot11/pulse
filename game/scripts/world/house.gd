@@ -30,6 +30,8 @@ const ENTRY_X := 6.75
 const PORCH_W := 3.2
 const MAILBOX := Vector3(8.15, 1.08, -0.7)
 
+## Materiales con texturas PBR (se actualizan al cambiar la calidad).
+var pbr_materials: Array[Material] = []
 var key_light: DirectionalLight3D
 var fill_light: OmniLight3D
 var rim_light: DirectionalLight3D
@@ -124,6 +126,7 @@ func shower_global() -> Vector3:
 
 
 func refresh_quality() -> void:
+	Pbr.refresh(pbr_materials)
 	var sh := int(Graphics.q()["shadow"])
 	key_light.shadow_enabled = sh > 0
 	# Sin sombras dinámicas ("blob"), la sombra de contacto hace todo el trabajo.
@@ -225,6 +228,24 @@ func _shader_mat(shader: Shader, params := {}) -> ShaderMaterial:
 	m.shader = shader
 	for k: String in params:
 		m.set_shader_parameter(k, params[k])
+	# Texturas PBR: tarima (4 tablas por repetición), yeso y azulejos (2×2 por repetición).
+	match shader:
+		FLOOR_SHADER:
+			Pbr.apply_shader(m, "wood", 1.0)
+		WALL_SHADER:
+			Pbr.apply_shader(m, "wall", 1.3)
+		TILE_SHADER:
+			Pbr.apply_shader(m, "tiles", float(params.get("tile_size", 0.2)) * 2.0)
+	if shader != SHADOW_SHADER:
+		pbr_materials.append(m)
+	return m
+
+
+## Material estándar con textura PBR triplanar (telas, ropa de cama, encimera).
+func _pbr_mat(c: Color, kind: String, rough: float, tex_scale: float, normal_scale := 1.0) -> StandardMaterial3D:
+	var m := _mat(c, rough)
+	Pbr.apply_std(m, kind, tex_scale, normal_scale)
+	pbr_materials.append(m)
 	return m
 
 
@@ -518,7 +539,7 @@ func _build_bedroom(cx: float) -> void:
 	_window(cx + 0.1, 1.85, 1.0, 0.9)
 	var wood := _mat(Color("c98f63"), 0.55)
 	var dark := _mat(Color("9c6a48"), 0.6)
-	var sheet := _mat(Color("f4f1ff"), 0.9)
+	var sheet := _pbr_mat(Color("f4f1ff"), "bed", 0.9, 0.6, 0.6)
 	bed = Node3D.new()
 	bed.position = bed_center()
 	add_child(bed)
@@ -625,7 +646,7 @@ func _rebuild_blanket() -> void:
 			st.add_index(a + row)
 			st.add_index(a + row + 1)
 	st.generate_normals()
-	var mat := _mat(Color("8d9bff"), 0.95)
+	var mat := _pbr_mat(Color("8d9bff"), "bed", 0.95, 0.7)
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
@@ -639,7 +660,7 @@ func _rebuild_blanket() -> void:
 		edge.append(Vector3(_blanket_x0 - BLANKET_X1, y + 0.012, z))
 	_blanket_fold = MeshInstance3D.new()
 	(_blanket_fold as MeshInstance3D).mesh = _tube(edge, 0.04)
-	(_blanket_fold as MeshInstance3D).material_override = _mat(Color("f4f1ff"), 0.9)
+	(_blanket_fold as MeshInstance3D).material_override = _pbr_mat(Color("f4f1ff"), "bed", 0.9, 0.6, 0.6)
 	blanket.add_child(_blanket_fold)
 	set_cover(_cover)
 
@@ -738,8 +759,8 @@ func _rebuild(v: PackedVector3Array, idx: PackedInt32Array, _r: float) -> ArrayM
 
 func _build_living(cx: float) -> void:
 	_window(cx - 1.05, 1.85, 1.1, 0.9)
-	var sofa := _mat(Color("ff9e7a"), 0.9)
-	var sofa_d := _mat(Color("e9805e"), 0.9)
+	var sofa := _pbr_mat(Color("ff9e7a"), "fabric", 0.9, 0.35)
+	var sofa_d := _pbr_mat(Color("e9805e"), "fabric", 0.9, 0.35)
 	# Sofá contra la pared.
 	var sofa_n := Node3D.new()
 	sofa_n.position = Vector3(cx + 1.0, 0, BACK_Z + 0.5)
@@ -762,13 +783,13 @@ func _build_living(cx: float) -> void:
 		sofa_n.add_child(arm)
 	var cushion := MeshInstance3D.new()
 	cushion.mesh = _pillow_mesh(Vector3(0.4, 0.14, 0.4))
-	cushion.material_override = _mat(Color("ffd36b"), 0.9)
+	cushion.material_override = _pbr_mat(Color("ffd36b"), "fabric", 0.9, 0.25)
 	cushion.position = Vector3(-0.5, 0.62, -0.1)
 	cushion.rotation = Vector3(-1.2, 0.3, 0)
 	sofa_n.add_child(cushion)
 	# Alfombra redonda (zona de juego con la pelota).
-	_cyl(1.05, 1.05, 0.012, _mat(Color("7fc8a9"), 1.0), Vector3(cx, 0.006, 0.15), null, 48)
-	_cyl(0.78, 0.78, 0.014, _mat(Color("a8dcc5"), 1.0), Vector3(cx, 0.007, 0.15), null, 48)
+	_cyl(1.05, 1.05, 0.012, _pbr_mat(Color("7fc8a9"), "fabric", 1.0, 0.3, 1.4), Vector3(cx, 0.006, 0.15), null, 48)
+	_cyl(0.78, 0.78, 0.014, _pbr_mat(Color("a8dcc5"), "fabric", 1.0, 0.3, 1.4), Vector3(cx, 0.007, 0.15), null, 48)
 	# Planta.
 	_cyl(0.2, 0.15, 0.36, _mat(Color("e07a5f")), Vector3(cx - 1.75, 0.18, -1.2))
 	var leaf_mat := _mat(Color("5bab6b"), 0.7)
@@ -789,7 +810,7 @@ func _build_living(cx: float) -> void:
 func _build_kitchen(cx: float) -> void:
 	_window(cx - 0.9, 1.9, 0.9, 0.7)
 	var front_mat := _mat(Color("8fd3a8"), 0.55)
-	var top_mat := _mat(Color("f5f1ea"), 0.3)
+	var top_mat := _pbr_mat(Color("f5f1ea"), "stone", 0.3, 0.8)
 	var steel := _mat(Color("cfd6da"), 0.25, 0.85)
 	# Encimera del fondo con fogones, fregadero, armarios altos y nevera.
 	_box(Vector3(3.4, 0.86, 0.6), front_mat, Vector3(cx + 0.2, 0.43, BACK_Z + 0.3))

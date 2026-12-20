@@ -30,6 +30,7 @@ var cam: CameraRig
 var hud: Hud
 var ball: BallGame
 var gfx: Graphics
+var sfx: Sfx
 var mode := "main"
 var busy := false
 var room := "living"
@@ -37,7 +38,7 @@ var character_id := "lia"
 var autotest_cfg := {}
 var styles := {}  # personaje -> estilo guardado
 var names := {}  # personaje -> nombre
-var settings := {"pajamas": true}
+var settings := {"pajamas": true, "vol_fx": 0.8, "vol_amb": 0.5, "mute": false}
 var food: FoodModel
 var bath_step := ""
 var wr_set := "daily"
@@ -57,6 +58,7 @@ var _finger_start := Vector2.ZERO
 var _finger_t := 0.0
 var _tickle_cd := 0.0
 var _rub_t := 0.0
+var _scrub_snd := 0.0
 var _water_line := 9.0
 var _wet_goal := 0.0
 var _wr_yaw := 0.0
@@ -94,6 +96,9 @@ func _ready() -> void:
 		gs = {"preset": autotest_cfg["preset"]}
 	gfx.load_settings(gs)
 	gfx.apply()
+	sfx = Sfx.new()
+	add_child(sfx)
+	Sfx.load_settings(settings)
 	print("PULSE user_dir=%s renderer=%s preset=%s" % [OS.get_user_data_dir(),
 		RenderingServer.get_current_rendering_method(), Graphics.preset])
 
@@ -237,6 +242,7 @@ func _process_main(delta: float) -> void:
 	_update_lying(delta)
 	_update_bath(delta)
 	_update_look()
+	Sfx.ambient("amb_night" if house.get_night() > 0.5 else "amb_day")
 
 	house.contact_shadow.visible = _lie < 0.05
 	house.contact_shadow.position = Vector3(human.global_position.x, 0.016, human.global_position.z + 0.02)
@@ -285,12 +291,27 @@ func _update_lying(delta: float) -> void:
 	var spd := 0.7 if (_lie < 1.0) == (_lie_goal > _lie) else 0.55
 	_lie = move_toward(_lie, _lie_goal, delta * spd)
 	_pose_on_bed(_lie)
+	_bed_camera(_lie)
 	if _lie_goal <= 0.0 and _lie <= 0.0:
 		human.lying = false
 		human.sit = 0.0
 		human.transform = _lie_from
 	else:
 		bed_clip = maxf(bed_clip, _bed_penetration(true))
+
+
+## Encuadre al acostarse o levantarse: sentada en el borde se ve entera (el plano de
+## dormir mira a la almohada y la dejaría fuera); al recostarse pasa al plano de dormir.
+func _bed_camera(lie: float) -> void:
+	if mode != "sleep":
+		return
+	var k := smoothstep(1.0, 1.85, lie)
+	var s: Dictionary = CameraRig.SHOTS["sleep"]
+	var sit_pos := Vector3(0.45, 1.5, 1.8)
+	var sit_look := Vector3(0.0, 0.95, -0.5)
+	cam.define_shot("bed", sit_pos.lerp(s["pos"], k), sit_look.lerp(s["look"], k), 40.0)
+	if cam.shot != "bed":
+		cam.set_shot("bed")
 
 
 func _pose_on_bed(t: float) -> void:
@@ -345,6 +366,9 @@ func _update_bath(delta: float) -> void:
 	var w := move_toward(human.wetness, _wet_goal, delta * (0.8 if _wet_goal > human.wetness else 0.3))
 	if absf(w - human.wetness) > 0.0001:
 		human.set_wetness(w)
+	Sfx.set_loop("shower", mode == "bath" and bath_step in ["wet", "rinse"], -3.0)
+	Sfx.set_loop("dry", mode == "bath" and bath_step == "dry", -5.0)
+	_scrub_snd = maxf(0.0, _scrub_snd - delta)
 	if mode != "bath":
 		return
 	var head_top := human.head_global_position().y + 0.12
@@ -394,6 +418,10 @@ func _on_setting(key: String, value: Variant) -> void:
 			gfx.set_show_fps(bool(value))
 		"pajamas":
 			settings["pajamas"] = bool(value)
+			hud.set_settings(settings)
+		"vol_fx", "vol_amb", "mute":
+			settings[key] = value
+			Sfx.load_settings(settings)
 			hud.set_settings(settings)
 		"new_game":
 			new_game()
@@ -479,6 +507,7 @@ func _intro_sequence() -> void:
 	human.set_look(key_at)
 	human.reach(key_at, 1.0)
 	await get_tree().create_timer(0.75).timeout
+	Sfx.play("key", -8.0, 1.1)
 	# Coge la llave: pasa a la mano derecha.
 	var k := house.key
 	k.reparent(human.food_attachment(), false)
@@ -498,6 +527,7 @@ func _intro_sequence() -> void:
 	k.reparent(house, false)
 	var base := Basis(Vector3.BACK, PI * 0.5)
 	k.transform = Transform3D(base, lock + Vector3(0.075, 0.0, 0.0))
+	Sfx.play("key")
 	tw = create_tween()
 	tw.tween_method(func(a: float) -> void: k.basis = Basis(Vector3.RIGHT, a) * base, 0.0, PI * 0.5, 0.45)
 	await tw.finished
@@ -505,6 +535,7 @@ func _intro_sequence() -> void:
 	k.reparent(human.food_attachment(), false)
 	k.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), Vector3(0.0, 0.0, 0.01))
 	intro_step = "open"
+	Sfx.play("door_open")
 	# Empuja la puerta hacia dentro con la mano, que acompaña a la hoja un tramo.
 	tw = create_tween()
 	tw.tween_method(func(a: float) -> void:
@@ -526,6 +557,7 @@ func _intro_sequence() -> void:
 		if a > 0.62:
 			human.reach(house.front_door.global_transform * Vector3(0.0, 1.0, 0.98), 0.2), 1.0, 0.0, 1.2)
 	await tw.finished
+	Sfx.play("door_close")
 	human.clear_look()
 	intro_step = "greet"
 	await _walk(_pts(House.spot("kitchen")), 0.0)
@@ -704,6 +736,7 @@ func _on_food_grabbed() -> void:
 func _on_bite(index: int) -> void:
 	if food and is_instance_valid(food):
 		food.take_bite()
+	Sfx.play("chew", -3.0, randf_range(0.92, 1.08))
 	var f := Catalog.food(_food_id)
 	sim.add("hunger", float(f.get("hunger", 0.2)) / _food_bites)
 	sim.add("fun", float(f.get("fun", 0.0)) / _food_bites)
@@ -741,6 +774,7 @@ func _start_play() -> void:
 
 func _on_ball_hit(count: int) -> void:
 	hud.set_score(count)
+	Sfx.play("ball")
 	sim.add("fun", 0.035)
 	sim.add("energy", -0.004)
 	human.cheer()
@@ -870,10 +904,20 @@ func scrub(screen_pos: Vector2, distance_px: float) -> void:
 		return
 	var added := human.paint_foam(hit, 0.06)
 	_rub_t = 0.4
+	if _scrub_snd <= 0.0:
+		_scrub_snd = 0.32
+		Sfx.play("scrub", -4.0, randf_range(0.9, 1.12))
 	# Reacción según la zona frotada (rayo contra los colisionadores del cuerpo).
 	var zh := human.hit_zone(origin, dir)
 	if not zh.is_empty():
-		human.react(bath_zone(zh), String(zh["side"]), zh["point"], 0.9, true)
+		var bz := bath_zone(zh)
+		# Al enjabonar el pelo o la cara la mano sube hacia allí y puede ponerse delante
+		# del dedo: se sigue frotando la misma zona en vez de saltar al brazo.
+		if bz == "arm" and human.react_bath and human.react_zone in ["head", "face"]:
+			bz = human.react_zone
+		human.react(bz, String(zh["side"]), zh["point"], 0.9, true)
+		if bz in ["side", "belly"]:
+			Sfx.giggle(human.gender)
 	sim.add("hygiene", added * 0.004 + distance_px * 0.0001)
 	_flush = maxf(_flush, 0.12)
 
@@ -900,7 +944,7 @@ func _lie_down() -> void:
 	busy = true
 	_set_mode("sleep")
 	cam.follow_x = House.room_x("bedroom")
-	cam.set_shot("sleep")
+	_bed_camera(0.0)
 	if bool(settings.get("pajamas", true)):
 		fx.burst_sparkles(human.chest_global_position())
 		human.wear_set("sleep")
@@ -1136,6 +1180,8 @@ func tickle(pos: Vector2) -> void:
 	_tickle_cd = 1.2
 	var zone: String = hit["zone"]
 	human.react(zone, hit["side"], hit["point"], 1.4)
+	if zone in ["belly", "side", "leg"]:
+		Sfx.giggle(human.gender)
 	var dir := cam.project_ray_normal(pos)
 	human.push(hit["point"], dir * 0.8 + Vector3(randf_range(-0.2, 0.2), 0.15, 0))
 	sim.add("fun", 0.03 if zone in ["belly", "side"] else 0.015)

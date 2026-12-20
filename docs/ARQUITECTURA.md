@@ -30,7 +30,10 @@ Referencia de arquitectura, **no de código**: es GPL-3.0, así que no se copia 
 4. **Animación procedural**: respiración, balanceo, parpadeo, mirada que sigue al dedo, expresiones por blendshapes según el estado de ánimo.
 5. **Cámara con encuadres por acción** (cuerpo completo en reposo, primer plano al comer) con transiciones suaves.
 6. **UI vectorial** (iconos SVG, fuente Nunito OFL) adaptable a cualquier relación de aspecto.
-7. **Verificación visual en CI**: el juego tiene un modo `autotest` que recorre todas las acciones y guarda capturas; el emulador lo ejecuta en tres tamaños de pantalla (teléfono grande, teléfono pequeño, tableta) y sube las capturas como artefacto.
+8. **Texturas PBR procedurales** (`game/tools/gen_textures.gd`, generadas en la CI): madera, yeso, azulejos, tela, ropa de cama y piedra, de 512 px, con albedo, normal y rugosidad sin costuras. Se importan con compresión VRAM (ETC2/ASTC en Android) y mipmaps. El suelo, las paredes y los azulejos las proyectan en espacio del mundo (`pbr.gdshaderinc`); las telas y la encimera usan triplanar. En Ultra bajo solo se usa el albedo.
+9. **Sonido sintetizado en la CI** (`tools/gen/synth_sfx.py` → `oggenc`): pasos, llave, puerta, ducha, frotar, secado, masticar, pelota, clics, risas y ambiente de día y de noche (17 `.ogg`). Hay dos buses (Efectos y Ambiente) con volumen y opción de silenciar en Ajustes.
+10. **Física secundaria sutil** (`jiggle.gdshaderinc` y `Human._update_secondary`): unos muelles amortiguados, movidos por la aceleración del cuerpo, desplazan unos milímetros el pecho y los glúteos y unos centímetros el vuelo de las faldas y el pelo. Piel y ropa comparten las mismas máscaras corporales, así que la ropa acompaña a la piel sin atravesarla. En Ultra bajo se simula a 30 Hz y solo el tronco.
+11. **Verificación visual en CI**: el juego tiene un modo `autotest` que recorre todas las acciones y guarda capturas; el emulador lo ejecuta en tres tamaños de pantalla (teléfono grande, teléfono pequeño, tableta) y sube las capturas como artefacto.
 
 ## Contenido
 

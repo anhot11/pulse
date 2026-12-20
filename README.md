@@ -17,7 +17,8 @@ Juego de mascota virtual para Android cuyo protagonista es un humano 3D: lo alim
   - **Bañar**: frotas con el dedo para enjabonar y luego aclaras.
   - **Dormir**: se acuesta, la habitación se hace de noche y se despierta solo.
   - **Cosquillas**: al tocar al personaje.
-- **Aspecto visual**: shader de piel propio, luz de tres puntos, sombra de contacto, animación procedural (respiración, mirada, expresiones según el ánimo) y cámara que cambia de encuadre según la acción. Detalles en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md).
+- **Sonido**: efectos y ambiente sintetizados en la CI, con volumen de Efectos y Ambiente y opción de silenciar en Ajustes.
+- **Aspecto visual**: shader de piel propio, luz de tres puntos, sombra de contacto, animación procedural (respiración, mirada, expresiones según el ánimo) y cámara que cambia de encuadre según la acción, texturas PBR procedurales y física secundaria sutil (pelo, faldas y tronco). Detalles en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md).
 
 ## Estructura
 
@@ -31,7 +32,7 @@ Juego de mascota virtual para Android cuyo protagonista es un humano 3D: lo alim
 ## CI
 
 - **Android**:
-  1. Valida todos los scripts y ejecuta los tests headless.
+  1. Genera las texturas PBR y los sonidos (`tools/ci/gen_assets.sh`), valida todos los scripts y ejecuta los tests headless.
   2. Corre el autotest de escritorio con capturas.
   3. Exporta el APK de depuración (arm64-v8a y x86_64).
   4. Lo prueba en el emulador (API 30, OpenGL ES sobre ANGLE) en tres pantallas: teléfono grande, teléfono pequeño y tableta. Si alguna captura sale en blanco, la prueba falla.
@@ -43,6 +44,7 @@ Juego de mascota virtual para Android cuyo protagonista es un humano 3D: lo alim
 Pruebas locales, con Godot 4.7.2:
 
 ```sh
+tools/ci/gen_assets.sh   # texturas y sonidos (requiere oggenc)
 cd game
 godot --headless --import
 godot --headless -s res://tests/test_biosim.gd

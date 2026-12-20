@@ -16,6 +16,14 @@ signal arrived
 
 const SKIN_SHADER := preload("res://shaders/skin.gdshader")
 const SKIN_LITE_SHADER := preload("res://shaders/skin_lite.gdshader")
+## Muelles de la física secundaria: rigidez k, amortiguamiento zeta, ganancia de la inercia
+## y desplazamiento máximo (m). Pecho y glúteos, sutiles; falda y pelo, más sueltos.
+const JIGGLE := {
+	"chest": {"k": 260.0, "zeta": 0.26, "gain": 0.0008, "max": 0.008},
+	"glute": {"k": 300.0, "zeta": 0.3, "gain": 0.0007, "max": 0.006},
+	"drape": {"k": 40.0, "zeta": 0.3, "gain": 0.006, "max": 0.05},
+	"hair": {"k": 30.0, "zeta": 0.28, "gain": 0.005, "max": 0.04},
+}
 const HAIR_SHADER := preload("res://shaders/hair.gdshader")
 const BROW_SHADER := preload("res://shaders/brow.gdshader")
 const EYE_SHADER := preload("res://shaders/eye.gdshader")
@@ -114,6 +122,16 @@ var _spr_th := {}
 var _spr_w := {}
 var _spr_acc := 0.0
 var _last_vel := Vector3.ZERO
+## Física secundaria (desplazamientos en el espacio de la malla, ver jiggle.gdshaderinc):
+## posición y velocidad de los muelles de pecho, glúteo, vuelo de falda y pelo.
+var jiggle := {"chest": Vector3.ZERO, "glute": Vector3.ZERO, "drape": Vector3.ZERO, "hair": Vector3.ZERO}
+var _jig_v := {"chest": Vector3.ZERO, "glute": Vector3.ZERO, "drape": Vector3.ZERO, "hair": Vector3.ZERO}
+var _jig_last := {}
+var _jig_vel := {}
+var _jig_acc := 0.0
+var _jig_sent := {}
+## Mayor desplazamiento alcanzado por cada muelle (lo comprueba el autotest).
+var jiggle_peak := {"chest": 0.0, "glute": 0.0, "drape": 0.0, "hair": 0.0}
 var _last_pos := Vector3.ZERO
 var _a_pose_deg := 90.0
 
@@ -270,6 +288,7 @@ func _setup_face_materials() -> void:
 
 func _make_skin_material(src: StandardMaterial3D) -> void:
 	var old := skin_material
+	_jig_sent.clear()
 	skin_material = ShaderMaterial.new()
 	skin_material.shader = SKIN_LITE_SHADER if _lite else SKIN_SHADER
 	if old:
@@ -403,6 +422,7 @@ func _dress() -> void:
 		return
 	var st := current_set_state()
 	outfit.apply(Wardrobe.resolve(st), st.get("colors", {}))
+	reset_secondary_materials()
 	outfit.set_wet(wetness)
 	# El gorro aplasta el pelo: se oculta la melena y queda el color en el cuero cabelludo.
 	set_hair(str(style.get("hair", "")), str(style.get("hair_color", "natural")))
@@ -967,7 +987,10 @@ func _update_walk(delta: float) -> void:
 		rotation = Vector3(0, _yaw, 0)
 	var speed := WALK_SPEED * (1.0 if _walk_stage == 2 else 0.45)
 	if _walk_amount > 0.01:
+		var foot := floori(_walk_phase / PI)
 		_walk_phase += delta * PI * speed / STRIDE * (0.6 + 0.4 * _walk_amount)
+		if floori(_walk_phase / PI) != foot and _walk_amount > 0.35:
+			Sfx.step()
 
 
 func set_yaw(y: float) -> void:
@@ -1238,6 +1261,7 @@ func _update_skeleton(delta: float) -> void:
 					_add(own, "head", Quaternion(_fwd, hs * 0.1 * hre) * Quaternion(_up, -hs * 0.15 * hre))
 
 	_physics(delta)
+	_update_secondary(delta)
 	# Muelles de tronco y cabeza antes de la IK de brazos (los hombros se mueven con ellos).
 	for b: String in SPRING_BONES:
 		if b in ARM_SPRINGS:
@@ -1293,6 +1317,114 @@ func _physics(delta: float) -> void:
 			th = th.limit_length(0.55)
 			_spr_th[b] = th
 			_spr_w[b] = om
+
+
+# --- Física secundaria: pecho, glúteos, falda y pelo -----------------------------------
+
+## Punto de referencia (global) de cada muelle: se sigue su aceleración.
+func _jig_anchor(n: String) -> Vector3:
+	match n:
+		"chest":
+			return chest_global_position()
+		"hair":
+			return head_global_position()
+	if _has("pelvis"):
+		return skeleton.global_transform * _P[_bones["pelvis"]]
+	return global_position
+
+
+## Muelle-amortiguador por zona, movido por la aceleración del punto que lo lleva
+## (al andar, frenar, sentarse o tumbarse). Integra en el espacio de la malla del cuerpo y
+## lo manda a los shaders. En Ultra Low: 30 Hz y solo pecho y glúteos (sin pelo ni falda).
+func _update_secondary(delta: float) -> void:
+	if body == null or map == null or not map.ok:
+		return
+	var full := bool(Graphics.q()["physics_full"])
+	var hz := float(Graphics.q()["physics_hz"])
+	var step := 1.0 / hz
+	# Ejes de la malla sin escala: los muelles trabajan en metros.
+	var to_mesh := body.global_transform.basis.orthonormalized().inverse()
+	var accs := {}
+	for n: String in JIGGLE:
+		var gp := _jig_anchor(n)
+		var v := Vector3.ZERO
+		if _jig_last.has(n):
+			v = (gp - _jig_last[n]) / maxf(delta, 1e-4)
+		var prev: Vector3 = _jig_vel.get(n, v)
+		var a := (v - prev) / maxf(delta, 1e-4)
+		var jumped := _jig_last.has(n) and v.length() > 8.0
+		_jig_last[n] = gp
+		_jig_vel[n] = Vector3.ZERO if jumped else v
+		# Sin teletransportes: un salto de posición (cambio de escena) no cuenta.
+		accs[n] = Vector3.ZERO if jumped else (to_mesh * a).limit_length(40.0)
+	_jig_acc = minf(_jig_acc + delta, step * 4.0)
+	while _jig_acc >= step:
+		_jig_acc -= step
+		for n: String in JIGGLE:
+			if not full and (n == "drape" or n == "hair"):
+				jiggle[n] = Vector3.ZERO
+				_jig_v[n] = Vector3.ZERO
+				continue
+			var cfg: Dictionary = JIGGLE[n]
+			var k: float = cfg["k"]
+			var c := 2.0 * sqrt(k) * float(cfg["zeta"])
+			var x: Vector3 = jiggle[n]
+			var vv: Vector3 = _jig_v[n]
+			# La masa se queda atrás: fuerza opuesta a la aceleración del cuerpo.
+			vv += (-x * k - vv * c - accs[n] * float(cfg["gain"]) * k) * step
+			x += vv * step
+			var mx: float = cfg["max"]
+			if x.length() > mx:
+				x = x.limit_length(mx)
+				vv *= 0.5
+			jiggle[n] = x
+			_jig_v[n] = vv
+			jiggle_peak[n] = maxf(jiggle_peak[n], x.length())
+	_send_secondary()
+
+
+func _send_secondary() -> void:
+	var mats: Array[ShaderMaterial] = []
+	if skin_material:
+		mats.append(skin_material)
+	if outfit:
+		mats.append_array(outfit.materials())
+	if not _jig_sent.has("map"):
+		_jig_sent["map"] = true
+		var b := map.bust
+		var st := map.seat
+		for m in mats:
+			m.set_shader_parameter("jig_bust", Vector4(b.x, b.y, b.z, 0.14 if map.female else 0.11))
+			m.set_shader_parameter("jig_seat", Vector4(st.x, st.y, st.z, 0.17))
+	# Solo se reenvía al cambiar de forma apreciable (ahorra llamadas en reposo).
+	var key := Vector4(jiggle["chest"].length(), jiggle["glute"].length(), jiggle["drape"].length(), jiggle["hair"].length())
+	var last: Vector4 = _jig_sent.get("key", Vector4(-1, -1, -1, -1))
+	if (key - last).length() < 0.0002 and _jig_sent.get("n", 0) == mats.size():
+		return
+	_jig_sent["key"] = key
+	_jig_sent["n"] = mats.size()
+	var inv_s := 1.0 / maxf(body.global_transform.basis.get_scale().x, 1e-4)
+	for m in mats:
+		m.set_shader_parameter("jig_chest", jiggle["chest"] * inv_s)
+		m.set_shader_parameter("jig_glute", jiggle["glute"] * inv_s)
+		m.set_shader_parameter("jig_drape", jiggle["drape"] * inv_s)
+	for k: String in _hair:
+		var mi: MeshInstance3D = _hair[k]
+		var hm: ShaderMaterial = _hair_mats.get(k)
+		if hm == null or not mi.visible:
+			continue
+		var inv := mi.global_transform.affine_inverse()
+		var hb := body.global_transform.basis.orthonormalized()
+		var up_w := (skeleton.global_transform.basis * _up).normalized()
+		hm.set_shader_parameter("hair_off", inv.basis * (hb * jiggle["hair"]))
+		hm.set_shader_parameter("hair_pivot", inv * head_global_position())
+		hm.set_shader_parameter("hair_up", (inv.basis * up_w).normalized())
+		hm.set_shader_parameter("hair_len", (inv.basis * up_w * (0.32 * height() / 1.7)).length())
+
+
+## Al cambiar de ropa hay materiales nuevos: se les vuelven a mandar las máscaras.
+func reset_secondary_materials() -> void:
+	_jig_sent.clear()
 
 
 # --- Brazos ------------------------------------------------------------------------------
