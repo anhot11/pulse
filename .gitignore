@@ -29,3 +29,5 @@ Thumbs.db
 CLAUDE.local.md
 .godot/
 __pycache__/
+game/assets/characters/*.png
+game/assets/characters/*.import

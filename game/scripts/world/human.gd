@@ -1,45 +1,130 @@
 class_name Human
 extends Node3D
-## Personaje humano: carga el GLB generado con MPFB, sustituye la piel por el shader
-## propio y lo anima de forma procedural (sin clips): respiración, balanceo, parpadeo,
-## mirada, expresiones por blendshapes y brazos por IK analítica de dos huesos.
+## Personaje humano: carga el GLB generado con MPFB, le pone los shaders propios
+## (piel, pelo, ojos), lo viste por capas (Outfit) y lo anima de forma procedural:
+##  - idle vivo: respiración, cambio de peso con IK de piernas (pies fijos), brazos
+##    relajados con inercia (nunca en A-pose) y pequeños giros de cabeza;
+##  - caminar con ciclo de paso, girarse, comer (mano del plato a la boca), frotarse,
+##    aclararse, secarse, cubrirse con cosquillas y golpear la pelota (IK de dos huesos);
+##  - "Euphoria Lite": muelles amortiguados en columna, cuello, cabeza y brazos que
+##    reaccionan a impulsos (cosquillas, empujones, pelota) y a la inercia al caminar.
 
-signal bite_taken
+signal bite_taken(index: int)
+signal food_grabbed
+signal eat_finished
+signal arrived
 
 const SKIN_SHADER := preload("res://shaders/skin.gdshader")
+const SKIN_LITE_SHADER := preload("res://shaders/skin_lite.gdshader")
+const HAIR_SHADER := preload("res://shaders/hair.gdshader")
+const BROW_SHADER := preload("res://shaders/brow.gdshader")
+const EYE_SHADER := preload("res://shaders/eye.gdshader")
 const FACE_MESHES := ["Body", "Eyebrows", "Eyelashes"]
+const SPRING_BONES := ["spine_01", "spine_02", "spine_03", "neck_01", "head",
+	"upperarm_l", "lowerarm_l", "upperarm_r", "lowerarm_r"]
+const ARM_SPRINGS := ["upperarm_l", "lowerarm_l", "upperarm_r", "lowerarm_r"]
+const WALK_SPEED := 1.25
+const STRIDE := 0.56
 
 enum Pose { IDLE, EAT, HAPPY, BATH, PLAY, SLEEP }
 
 var character_id := ""
+var gender := "f"
 var skeleton: Skeleton3D
 var body: MeshInstance3D
 var skin_material: ShaderMaterial
 var pose: Pose = Pose.IDLE
+## Acción de los brazos: "", "rub", "rinse", "dry", "cover", "cheer", "reach".
+var action := ""
+var map: BodyMap
+var outfit: Outfit
+var style := {}
+var current_set := "daily"
+var lying := false
 
 var mood := 0.5
 var look_target := Vector3.ZERO
 var has_look_target := false
+var wetness := 0.0
+var foam_image: Image
+var foam_texture: ImageTexture
 
 var _face_meshes: Array[MeshInstance3D] = []
-var _bones := {}
-var _controlled: Array[int] = []
+var _hair := {}
+var _brows: MeshInstance3D
+var _lashes: MeshInstance3D
+var _eyes: MeshInstance3D
+var _mh := {}
+var _hair_mats := {}
+var _brow_mat: ShaderMaterial
+var _eye_mat: ShaderMaterial
+var _lite := false
 var _t := 0.0
 var _blink_timer := 2.0
 var _blink := 0.0
 var _chew := 0.0
 var _happy := 0.0
 var _expr := {}
-var _arm_state := {}
 var _look_dir := Vector3.FORWARD
 var _up := Vector3.UP
 var _fwd := Vector3.BACK
 var _left := Vector3.RIGHT
 var _mannequin: Node3D
 
+# Esqueleto: datos de reposo y cinemática directa propia (espacio del esqueleto).
+var _bones := {}
+var _order := PackedInt32Array()
+var _parent := PackedInt32Array()
+var _rest_o := PackedVector3Array()
+var _rest_q: Array[Quaternion] = []
+var _rest_lq: Array[Quaternion] = []
+var _rest_lo := PackedVector3Array()
+var _anim := PackedInt32Array()
+var _T: Array[Quaternion] = []
+var _P := PackedVector3Array()
+var _arm_len := 0.44
+var _mouth_rest := Vector3(0, 1.45, 0.13)
+var _food_off := Vector3(0, -0.06, 0.02)
+
+# Brazos con inercia: objetivo de la muñeca (espacio del esqueleto) amortiguado.
+var _wrist := {}
+var _wrist_vel := {}
+var _reach_point := Vector3.ZERO
+var _reach_t := 0.0
+var _rub_point := Vector3.ZERO
+var _rub_t := 0.0
+
+# Muelles (Euphoria Lite).
+var _spr_th := {}
+var _spr_w := {}
+var _spr_acc := 0.0
+var _last_vel := Vector3.ZERO
+var _last_pos := Vector3.ZERO
+var _a_pose_deg := 90.0
+
+# Caminar.
+var _walk_from := Vector3.ZERO
+var _walk_to := Vector3.ZERO
+var _walk_t := -1.0
+var _walk_dur := 1.0
+var _walk_phase := 0.0
+var _walk_amount := 0.0
+var _yaw := 0.0
+var _yaw_goal := 0.0
+var _end_yaw := 0.0
+var _walk_stage := 0  # 0 parado, 1 girando, 2 andando, 3 girando de vuelta
+
+# Comer.
+var _eat_t := -1.0
+var _eat_bites := 3
+var _eat_bite := 0
+var _plate := Vector3.ZERO
+var _food_attach: BoneAttachment3D
+
 
 func setup(id: String) -> void:
 	character_id = id
+	gender = "m" if id == "nico" else "f"
 	var path := "res://assets/characters/%s.glb" % id
 	if ResourceLoader.exists(path):
 		var scene := load(path) as PackedScene
@@ -49,6 +134,9 @@ func setup(id: String) -> void:
 	else:
 		push_warning("No existe %s: se usa el maniquí" % path)
 		_build_mannequin()
+	style = Wardrobe.default_style(gender)
+	if outfit:
+		apply_style(style, current_set)
 
 
 func _bind(root: Node) -> void:
@@ -58,104 +146,393 @@ func _bind(root: Node) -> void:
 	for n in root.find_children("*", "MeshInstance3D", true, false):
 		var mi := n as MeshInstance3D
 		var base_name := String(mi.name)
-		if base_name.begins_with("Body"):
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		if base_name == "Body" or base_name.begins_with("Body"):
 			body = mi
+		elif base_name.begins_with("Hair_"):
+			_hair[base_name.substr(5)] = mi
+		elif base_name.begins_with("Eyebrows"):
+			_brows = mi
+		elif base_name.begins_with("Eyelashes"):
+			_lashes = mi
+		elif base_name.begins_with("Eyes"):
+			_eyes = mi
+		elif base_name.begins_with("Teeth"):
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		else:
+			_mh[base_name] = mi
+			_fix_cloth_material(mi)
 		for face_name in FACE_MESHES:
 			if base_name.begins_with(face_name) and mi.mesh and mi.mesh.get_blend_shape_count() > 0:
 				_face_meshes.append(mi)
-		_fix_materials(mi, base_name)
-	if body:
-		_apply_skin(body)
-	if skeleton:
-		_cache_skeleton()
+	if skeleton == null or body == null:
+		return
+	_cache_skeleton()
+	_lite = str(Graphics.q()["skin"]) == "lite"
+	_setup_face_materials()
+	map = BodyMap.new()
+	var names := PackedStringArray()
+	var extras: Variant = body.get_meta("extras", {})
+	if extras is Dictionary and (extras as Dictionary).has("pulse_masks"):
+		names = str(extras["pulse_masks"]).split(",", false)
+	map.build(body, skeleton, gender == "f", names)
+	foam_image = Image.create(64, 96, false, Image.FORMAT_L8)
+	foam_texture = ImageTexture.create_from_image(foam_image)
+	_make_skin_material(body.get_active_material(0) as StandardMaterial3D)
+	if map.ok:
+		outfit = Outfit.new(map, body, skeleton, _mh)
+		outfit.lite = _lite
+		if _eyes:
+			var ab := _eyes.mesh.get_aabb()
+			outfit.set_eyes(ab.get_center() + Vector3(0, 0, ab.size.z * 0.5), ab.size.x * 0.25 + 0.006)
+	var teeth := root.find_child("Teeth*", true, false) as MeshInstance3D
+	if teeth:
+		var tb := teeth.mesh.get_aabb()
+		_mouth_rest = Vector3(0, tb.get_center().y + 0.008, tb.end.z + 0.008)
 
 
-func _fix_materials(mi: MeshInstance3D, base_name: String) -> void:
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+func _fix_cloth_material(mi: MeshInstance3D) -> void:
 	for s in mi.mesh.get_surface_count():
 		var mat := mi.get_active_material(s)
 		if not (mat is StandardMaterial3D):
 			continue
 		var m := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
-		m.roughness = maxf(m.roughness, 0.45)
+		m.roughness = maxf(m.roughness, 0.55)
 		m.metallic = 0.0
-		if base_name.begins_with("Hair"):
-			# Recorte + alpha-to-coverage (MSAA): pelo con volumen, sin problemas de orden
-			# y con bordes suaves. El alpha blend lo dejaba ralo y translúcido.
-			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-			m.alpha_scissor_threshold = 0.3
-			# Con alpha-to-coverage Godot no descarta los píxeles transparentes: sin MSAA real
-			# (GL de compatibilidad en móvil no siempre lo tiene) el mechón entero sale blanco.
-			if _msaa_reliable():
-				m.alpha_antialiasing_mode = BaseMaterial3D.ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE_AND_TO_ONE
-			m.cull_mode = BaseMaterial3D.CULL_DISABLED
-			m.roughness = 0.6
-			m.metallic_specular = 0.3
-		elif base_name.begins_with("Eyebrows") or base_name.begins_with("Eyelashes"):
-			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-			m.cull_mode = BaseMaterial3D.CULL_DISABLED
-			m.render_priority = 1
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		elif base_name.begins_with("Eyes"):
-			m.roughness = 0.12
-			m.metallic_specular = 0.7
-			# Esclerótica algo más limpia: la textura base tira a rojiza.
-			m.albedo_color = Color(1.0, 1.04, 1.07)
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		elif base_name.begins_with("Teeth"):
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		elif m.albedo_texture and m.albedo_texture.has_alpha():
-			# Ropa con zonas recortadas (deshilachados): recorte en vez de pintar el fondo.
+		if m.albedo_texture and m.albedo_texture.has_alpha():
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
 			m.alpha_scissor_threshold = 0.5
 			m.cull_mode = BaseMaterial3D.CULL_DISABLED
 		mi.set_surface_override_material(s, m)
 
 
-static func _msaa_reliable() -> bool:
-	return RenderingServer.get_current_rendering_method() != "gl_compatibility" or not OS.has_feature("mobile")
+func _tex_of(mi: MeshInstance3D) -> Texture2D:
+	var src := mi.get_active_material(0)
+	if src is StandardMaterial3D:
+		return (src as StandardMaterial3D).albedo_texture
+	if src is ShaderMaterial:
+		return (src as ShaderMaterial).get_shader_parameter("tex")
+	return null
 
 
-func _apply_skin(mi: MeshInstance3D) -> void:
-	var src := mi.get_active_material(0) as StandardMaterial3D
+func _setup_face_materials() -> void:
+	for style_name: String in _hair:
+		var mi: MeshInstance3D = _hair[style_name]
+		var m := ShaderMaterial.new()
+		m.shader = HAIR_SHADER
+		m.set_shader_parameter("tex", _tex_of(mi))
+		m.set_shader_parameter("lum_ref", float(Wardrobe.HAIR_LUM.get(style_name, 0.15)))
+		mi.material_override = m
+		_hair_mats[style_name] = m
+	if _brows:
+		_brow_mat = ShaderMaterial.new()
+		_brow_mat.shader = BROW_SHADER
+		_brow_mat.set_shader_parameter("tex", _tex_of(_brows))
+		_brow_mat.set_shader_parameter("lum_ref", 0.035)
+		_brow_mat.render_priority = 1
+		_brows.material_override = _brow_mat
+		_brows.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if _lashes:
+		var lm := ShaderMaterial.new()
+		lm.shader = BROW_SHADER
+		lm.set_shader_parameter("tex", _tex_of(_lashes))
+		lm.set_shader_parameter("lum_ref", 0.017)
+		lm.render_priority = 1
+		_lashes.material_override = lm
+		_lashes.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if _eyes:
+		_eye_mat = ShaderMaterial.new()
+		_eye_mat.shader = EYE_SHADER
+		_eye_mat.set_shader_parameter("tex", _tex_of(_eyes))
+		_eyes.material_override = _eye_mat
+		_eyes.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+func _make_skin_material(src: StandardMaterial3D) -> void:
+	var old := skin_material
 	skin_material = ShaderMaterial.new()
-	skin_material.shader = SKIN_SHADER
-	if src:
+	skin_material.shader = SKIN_LITE_SHADER if _lite else SKIN_SHADER
+	if old:
+		for p in ["albedo_tex", "tint", "normal_tex", "has_normal", "skin_tone", "flush", "dirt", "pale",
+				"wetness", "beard", "beard_color", "scalp", "hair_color"]:
+			var v: Variant = old.get_shader_parameter(p)
+			if v != null:
+				skin_material.set_shader_parameter(p, v)
+	elif src:
 		skin_material.set_shader_parameter("albedo_tex", src.albedo_texture)
 		skin_material.set_shader_parameter("tint", src.albedo_color)
 		if src.normal_enabled and src.normal_texture:
 			skin_material.set_shader_parameter("normal_tex", src.normal_texture)
 			skin_material.set_shader_parameter("has_normal", true)
-	mi.set_surface_override_material(0, skin_material)
+	var noise := FastNoiseLite.new()
+	noise.frequency = 0.035
+	noise.fractal_octaves = 3
+	var nt := NoiseTexture2D.new()
+	nt.width = 128
+	nt.height = 128
+	nt.seamless = true
+	nt.as_normal_map = true
+	nt.bump_strength = 6.0
+	nt.noise = noise
+	skin_material.set_shader_parameter("wet_normal_tex", nt)
+	skin_material.set_shader_parameter("wet_flow", bool(Graphics.q()["wet_normal"]))
+	skin_material.set_shader_parameter("foam_tex", foam_texture)
+	body.material_override = skin_material
+
+
+## Cambia los shaders al perfil gráfico activo (piel completa o ligera).
+func refresh_quality() -> void:
+	if body == null:
+		return
+	var lite := str(Graphics.q()["skin"]) == "lite"
+	if lite != _lite:
+		_lite = lite
+		_make_skin_material(null)
+		if outfit:
+			outfit.lite = lite
+			_dress()
+	skin_material.set_shader_parameter("wet_flow", bool(Graphics.q()["wet_normal"]))
 
 
 func _cache_skeleton() -> void:
-	for bone_name in ["pelvis", "spine_01", "spine_02", "spine_03", "neck_01", "head",
-			"clavicle_l", "upperarm_l", "lowerarm_l", "hand_l",
-			"clavicle_r", "upperarm_r", "lowerarm_r", "hand_r"]:
-		var idx := skeleton.find_bone(bone_name)
-		if idx >= 0:
-			_bones[bone_name] = idx
-	for bone_name in ["pelvis", "spine_02", "spine_03", "neck_01", "head",
-			"upperarm_l", "lowerarm_l", "upperarm_r", "lowerarm_r"]:
-		if _bones.has(bone_name):
-			_controlled.append(_bones[bone_name])
-	if _bones.has("head") and _bones.has("pelvis") and _bones.has("upperarm_l") and _bones.has("upperarm_r"):
-		_up = (_rest_pos("head") - _rest_pos("pelvis")).normalized()
-		_left = (_rest_pos("upperarm_l") - _rest_pos("upperarm_r")).normalized()
+	var n := skeleton.get_bone_count()
+	_parent.resize(n)
+	_rest_o.resize(n)
+	_rest_lo.resize(n)
+	_P.resize(n)
+	_rest_q.resize(n)
+	_rest_lq.resize(n)
+	_T.resize(n)
+	var depth := PackedInt32Array()
+	depth.resize(n)
+	for i in n:
+		_bones[skeleton.get_bone_name(i)] = i
+		_parent[i] = skeleton.get_bone_parent(i)
+		var g := skeleton.get_bone_global_rest(i)
+		_rest_o[i] = g.origin
+		_P[i] = g.origin  # hasta el primer frame, la pose es la de reposo
+		_rest_q[i] = g.basis.get_rotation_quaternion()
+		var l := skeleton.get_bone_rest(i)
+		_rest_lq[i] = l.basis.get_rotation_quaternion()
+		_rest_lo[i] = l.origin
+		_T[i] = Quaternion.IDENTITY
+		var d := 0
+		var p := _parent[i]
+		while p >= 0:
+			d += 1
+			p = skeleton.get_bone_parent(p)
+		depth[i] = d
+	var idxs := range(n)
+	idxs.sort_custom(func(a: int, b: int) -> bool: return depth[a] < depth[b])
+	_order = PackedInt32Array(idxs)
+	for i in n:
+		var bn := skeleton.get_bone_name(i)
+		if not (bn.begins_with("index") or bn.begins_with("middle") or bn.begins_with("ring")
+				or bn.begins_with("pinky") or bn.begins_with("thumb")):
+			_anim.append(i)
+	if _has("head") and _has("pelvis") and _has("upperarm_l") and _has("upperarm_r"):
+		_up = (_ro("head") - _ro("pelvis")).normalized()
+		_left = (_ro("upperarm_l") - _ro("upperarm_r")).normalized()
 		_fwd = _left.cross(_up).normalized()
 		_left = _up.cross(_fwd).normalized()
+		_arm_len = _ro("upperarm_l").distance_to(_ro("lowerarm_l")) + _ro("lowerarm_l").distance_to(_ro("hand_l"))
+	if _has("hand_r") and _has("middle_01_r"):
+		var d := _ro("middle_01_r") - _ro("hand_r")
+		_food_off = d * 1.15 - _up * 0.012
 	_look_dir = _fwd
+	for b: String in SPRING_BONES:
+		_spr_th[b] = Vector3.ZERO
+		_spr_w[b] = Vector3.ZERO
 
 
-func _rest_pos(bone_name: String) -> Vector3:
-	return skeleton.get_bone_global_rest(_bones[bone_name]).origin
+func _has(n: String) -> bool:
+	return _bones.has(n)
 
 
-# --- API pública ---------------------------------------------------------------
+func _ro(n: String) -> Vector3:
+	return _rest_o[_bones[n]]
+
+
+# --- Estilo: pelo, piel, ojos, barba y ropa ------------------------------------------
+
+func apply_style(s: Dictionary, set_name := "") -> void:
+	style = s.duplicate(true)
+	if set_name != "":
+		current_set = set_name
+	set_hair(str(style.get("hair", "")), str(style.get("hair_color", "natural")))
+	set_skin_tone(int(style.get("skin", 1)))
+	set_eyes(str(style.get("eyes", "natural")))
+	set_beard(float(style.get("beard", 0)) * 0.5)
+	_dress()
+
+
+func wear_set(set_name: String) -> void:
+	if set_name == current_set:
+		return
+	current_set = set_name
+	_dress()
+
+
+func current_set_state() -> Dictionary:
+	var sets: Dictionary = style.get("sets", {})
+	return sets.get(current_set, Wardrobe.default_set(current_set, gender))
+
+
+func _dress() -> void:
+	if outfit == null:
+		return
+	var st := current_set_state()
+	outfit.apply(Wardrobe.resolve(st), st.get("colors", {}))
+	outfit.set_wet(wetness)
+	# El gorro aplasta el pelo: se oculta la melena y queda el color en el cuero cabelludo.
+	set_hair(str(style.get("hair", "")), str(style.get("hair_color", "natural")))
+
+
+func _color_of(hex: String, fallback: Color) -> Color:
+	return fallback if hex == "natural" or hex == "" else Color(hex)
+
+
+func set_hair(style_name: String, color_hex: String) -> void:
+	var natural := color_hex == "natural"
+	var col := _color_of(color_hex, Color(0.16, 0.1, 0.07))
+	var beanie := outfit != null and outfit.has_beanie()
+	for k: String in _hair:
+		var mi: MeshInstance3D = _hair[k]
+		mi.visible = k == style_name and not beanie
+		var m: ShaderMaterial = _hair_mats.get(k)
+		if m:
+			m.set_shader_parameter("natural", natural)
+			m.set_shader_parameter("hair_color", col)
+	if skin_material:
+		skin_material.set_shader_parameter("scalp", 0.85 if style_name == "buzz" or (beanie and style_name != "bald") else 0.0)
+		skin_material.set_shader_parameter("hair_color", col * (0.75 if not natural else 1.0))
+		skin_material.set_shader_parameter("beard_color", col * 0.8)
+	if _brow_mat:
+		_brow_mat.set_shader_parameter("natural", natural)
+		_brow_mat.set_shader_parameter("hair_color", col * 0.85)
+
+
+func set_skin_tone(i: int) -> void:
+	var tones: Array = Wardrobe.SKIN_TONES
+	if skin_material:
+		skin_material.set_shader_parameter("skin_tone", tones[clampi(i, 0, tones.size() - 1)]["tint"])
+
+
+func set_eyes(hex: String) -> void:
+	if _eye_mat:
+		_eye_mat.set_shader_parameter("natural", hex == "natural")
+		if hex != "natural":
+			_eye_mat.set_shader_parameter("iris_color", Color(hex))
+
+
+func set_beard(amount: float) -> void:
+	if skin_material:
+		skin_material.set_shader_parameter("beard", amount if gender == "m" else 0.0)
+
+
+func hair_triangles(style_name: String) -> int:
+	if not _hair.has(style_name):
+		return 0
+	var m: Mesh = (_hair[style_name] as MeshInstance3D).mesh
+	var t := 0
+	for s in m.get_surface_count():
+		t += (m.surface_get_arrays(s)[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3
+	return t
+
+
+func hair_styles() -> Array:
+	return _hair.keys()
+
+
+func set_skin_state(flush: float, dirt: float, pale: float) -> void:
+	if skin_material:
+		skin_material.set_shader_parameter("flush", flush)
+		skin_material.set_shader_parameter("dirt", dirt)
+		skin_material.set_shader_parameter("pale", pale)
+
+
+# --- Agua y espuma ---------------------------------------------------------------------
+
+func set_wetness(w: float) -> void:
+	wetness = clampf(w, 0.0, 1.0)
+	if skin_material:
+		skin_material.set_shader_parameter("wetness", wetness)
+	if outfit:
+		outfit.set_wet(wetness * 0.8)
+
+
+## Pinta espuma en un punto del cuerpo (global). Devuelve la cantidad añadida.
+func paint_foam(point_global: Vector3, radius_m := 0.06) -> float:
+	if foam_image == null or map == null:
+		return 0.0
+	var local := skeleton.global_transform.affine_inverse() * point_global
+	var n := map.norm_point(local)
+	var cx := (n.x + 1.25) / 2.5 * 64.0
+	var cy := (1.0 - (n.y + 1.7) / 3.4) * 96.0
+	var r := radius_m / map.scale / 2.5 * 64.0
+	var added := 0.0
+	for y in range(int(cy - r - 1), int(cy + r + 2)):
+		for x in range(int(cx - r - 1), int(cx + r + 2)):
+			if x < 0 or y < 0 or x >= 64 or y >= 96:
+				continue
+			var d := Vector2(x + 0.5 - cx, y + 0.5 - cy).length() / maxf(r, 0.5)
+			if d > 1.0:
+				continue
+			var v := foam_image.get_pixel(x, y).r
+			var nv := minf(1.0, v + (1.0 - d * d) * 0.35)
+			added += nv - v
+			foam_image.set_pixel(x, y, Color(nv, nv, nv))
+	foam_texture.update(foam_image)
+	_rub_point = local
+	_rub_t = 0.6
+	return added
+
+
+## El agua arrastra la espuma de arriba abajo (line_u: altura del frente de agua).
+func rinse_foam(amount: float, line_u := 9.0) -> float:
+	if foam_image == null:
+		return 0.0
+	var left := 0.0
+	var row_line := (1.0 - (line_u + 1.7) / 3.4) * 96.0
+	for y in 96:
+		var k := amount if y < row_line else amount * 0.15
+		for x in 64:
+			var v := foam_image.get_pixel(x, y).r
+			if v <= 0.0:
+				continue
+			v = maxf(0.0, v - k)
+			left += v
+			foam_image.set_pixel(x, y, Color(v, v, v))
+	foam_texture.update(foam_image)
+	return left
+
+
+func clear_foam() -> void:
+	if foam_image:
+		foam_image.fill(Color.BLACK)
+		foam_texture.update(foam_image)
+
+
+func foam_total() -> float:
+	if foam_image == null:
+		return 0.0
+	var s := 0.0
+	for y in 96:
+		for x in 64:
+			s += foam_image.get_pixel(x, y).r
+	return s
+
+
+# --- API de animación ----------------------------------------------------------------
 
 func set_pose(p: Pose) -> void:
 	pose = p
+	if p != Pose.BATH and action in ["rub", "rinse", "dry"]:
+		action = ""
+
+
+func set_action(a: String) -> void:
+	action = a
 
 
 func set_look(target_global: Vector3) -> void:
@@ -175,39 +552,133 @@ func cheer() -> void:
 	_happy = 1.0
 
 
-## Estado biológico visible en la piel (0..1).
-func set_skin_state(flush: float, dirt: float, pale: float) -> void:
-	if skin_material:
-		skin_material.set_shader_parameter("flush", flush)
-		skin_material.set_shader_parameter("dirt", dirt)
-		skin_material.set_shader_parameter("pale", pale)
+## Alcanzar un punto con la mano derecha (o la que esté más cerca) durante un momento.
+func reach(point_global: Vector3, duration := 0.35) -> void:
+	if skeleton:
+		_reach_point = skeleton.global_transform.affine_inverse() * point_global
+		_reach_t = duration
+
+
+## Impulso físico en un punto del cuerpo (global): Euphoria Lite reparte r × F.
+func push(point_global: Vector3, impulse_global: Vector3) -> void:
+	if skeleton == null:
+		return
+	var inv := skeleton.global_transform.affine_inverse()
+	var p := inv * point_global
+	var f := inv.basis * impulse_global
+	var full := bool(Graphics.q()["physics_full"])
+	for b: String in SPRING_BONES:
+		if not _has(b):
+			continue
+		if not full and b in ARM_SPRINGS:
+			continue
+		var bp := _P[_bones[b]]
+		var r := p - bp
+		var dist := r.length()
+		var w := 1.0 / (1.0 + dist * dist * 40.0)
+		if b in ARM_SPRINGS:
+			w *= 1.6
+		_spr_w[b] = (_spr_w[b] as Vector3) + r.cross(f) * w * 9.0
+
+
+## Caminar hasta un punto (espacio del padre): se gira, anda y vuelve a mirar al frente.
+func walk_to(target: Vector3, end_yaw := 0.0) -> void:
+	_walk_from = position
+	_walk_to = Vector3(target.x, position.y, target.z)
+	var dist := _walk_from.distance_to(_walk_to)
+	_end_yaw = end_yaw
+	if dist < 0.05:
+		_walk_stage = 3
+		_yaw_goal = end_yaw
+		return
+	_walk_dur = clampf(dist / WALK_SPEED, 0.9, 4.0)
+	var dir := (_walk_to - _walk_from).normalized()
+	_yaw_goal = atan2(dir.x, dir.z)
+	_walk_stage = 1
+	_walk_t = 0.0
+
+
+func is_walking() -> bool:
+	return _walk_stage != 0
+
+
+## Comer: la mano va del plato a la boca varias veces (con señales para el bocado).
+func start_eating(plate_global: Vector3, bites: int) -> void:
+	_plate = skeleton.global_transform.affine_inverse() * plate_global if skeleton else plate_global
+	_eat_bites = bites
+	_eat_bite = 0
+	_eat_t = 0.0
+	pose = Pose.EAT
+
+
+func stop_eating() -> void:
+	_eat_t = -1.0
+	if pose == Pose.EAT:
+		pose = Pose.IDLE
+
+
+## Punto de la mano derecha donde se sujeta la comida.
+func food_attachment() -> Node3D:
+	if skeleton == null or not _has("hand_r"):
+		return self
+	if _food_attach == null:
+		_food_attach = BoneAttachment3D.new()
+		_food_attach.bone_name = "hand_r"
+		skeleton.add_child(_food_attach)
+		var holder := Node3D.new()
+		holder.name = "Hold"
+		_food_attach.add_child(holder)
+		var hb := skeleton.get_bone_global_rest(_bones["hand_r"])
+		holder.transform = Transform3D(hb.basis.inverse().orthonormalized(), hb.affine_inverse() * (hb.origin + _food_off))
+	return _food_attach.get_node("Hold") as Node3D
 
 
 func head_global_position() -> Vector3:
-	if skeleton and _bones.has("head"):
-		var p := skeleton.get_bone_global_pose(_bones["head"]).origin
-		return skeleton.global_transform * (p + _up * 0.08)
+	if skeleton and _has("head"):
+		return skeleton.global_transform * (_P[_bones["head"]] + _up * 0.08)
 	return global_transform * Vector3(0, 1.6, 0)
 
 
 func mouth_global_position() -> Vector3:
-	if skeleton and _bones.has("head"):
-		var p := skeleton.get_bone_global_pose(_bones["head"]).origin
-		return skeleton.global_transform * (p + _fwd * 0.1 + _up * 0.02)
+	if skeleton and _has("head"):
+		return skeleton.global_transform * _mouth_now()
 	return global_transform * Vector3(0, 1.5, 0.12)
 
 
 func chest_global_position() -> Vector3:
-	if skeleton and _bones.has("spine_03"):
-		return skeleton.global_transform * skeleton.get_bone_global_pose(_bones["spine_03"]).origin
+	if skeleton and _has("spine_03"):
+		return skeleton.global_transform * _P[_bones["spine_03"]]
 	return global_transform * Vector3(0, 1.25, 0)
 
 
-# --- Animación procedural ------------------------------------------------------
+func hand_global_position(side := "r") -> Vector3:
+	if skeleton and _has("hand_" + side):
+		return skeleton.global_transform * _P[_bones["hand_" + side]]
+	return global_position
+
+
+func height() -> float:
+	if map:
+		return map.hip_y + map.top_u * map.scale
+	return 1.65
+
+
+## Ángulo mínimo (grados) entre los brazos y su pose de reposo (A-pose del rig).
+func a_pose_angle() -> float:
+	return _a_pose_deg
+
+
+func _mouth_now() -> Vector3:
+	var h := _bones["head"] as int
+	return _P[h] + _T[h] * (_mouth_rest - _rest_o[h])
+
+
+# --- Bucle -----------------------------------------------------------------------------
 
 func _process(delta: float) -> void:
 	_t += delta
 	_update_face(delta)
+	_update_walk(delta)
 	if skeleton:
 		_update_skeleton(delta)
 	elif _mannequin:
@@ -215,8 +686,49 @@ func _process(delta: float) -> void:
 		_mannequin.scale = Vector3(1.0, 1.0 + breath * 0.008, 1.0 + breath * 0.012)
 
 
+func _update_walk(delta: float) -> void:
+	var turn_speed := 5.5
+	match _walk_stage:
+		1:
+			_yaw = lerp_angle(_yaw, _yaw_goal, clampf(delta * turn_speed, 0.0, 1.0))
+			_walk_amount = move_toward(_walk_amount, 0.35, delta * 2.0)
+			if absf(angle_difference(_yaw, _yaw_goal)) < 0.12:
+				_walk_stage = 2
+				_walk_t = 0.0
+		2:
+			_walk_t += delta
+			var k := clampf(_walk_t / _walk_dur, 0.0, 1.0)
+			# Arranque y frenada suaves.
+			var e := k * k * (3.0 - 2.0 * k)
+			position = _walk_from.lerp(_walk_to, e)
+			_walk_amount = move_toward(_walk_amount, 1.0 if k < 0.85 else 0.3, delta * 3.0)
+			_yaw = lerp_angle(_yaw, _yaw_goal, clampf(delta * turn_speed, 0.0, 1.0))
+			if k >= 1.0:
+				_walk_stage = 3
+				_yaw_goal = _end_yaw
+		3:
+			_yaw = lerp_angle(_yaw, _yaw_goal, clampf(delta * turn_speed, 0.0, 1.0))
+			_walk_amount = move_toward(_walk_amount, 0.0, delta * 2.0)
+			if absf(angle_difference(_yaw, _yaw_goal)) < 0.03:
+				_yaw = _yaw_goal
+				_walk_stage = 0
+				arrived.emit()
+		_:
+			_walk_amount = move_toward(_walk_amount, 0.0, delta * 2.0)
+	if not lying:
+		rotation = Vector3(0, _yaw, 0)
+	var speed := WALK_SPEED * (1.0 if _walk_stage == 2 else 0.45)
+	if _walk_amount > 0.01:
+		_walk_phase += delta * PI * speed / STRIDE * (0.6 + 0.4 * _walk_amount)
+
+
+func set_yaw(y: float) -> void:
+	_yaw = y
+	_yaw_goal = y
+	rotation = Vector3(0, y, 0)
+
+
 func _update_face(delta: float) -> void:
-	# Parpadeo aleatorio y natural (cierre rápido, apertura algo más lenta).
 	_blink_timer -= delta
 	if _blink_timer <= 0.0:
 		_blink = 1.0
@@ -236,8 +748,16 @@ func _update_face(delta: float) -> void:
 	target["pucker"] = 0.0
 	var mouth := 0.0
 	if _chew > 0.0:
-		mouth = (sin(_t * 12.0) * 0.5 + 0.5) * 0.45
+		# Masticar: la mandíbula sube y baja con algo de irregularidad.
+		mouth = (sin(_t * 11.0) * 0.5 + 0.5) * (0.28 + 0.12 * sin(_t * 3.1))
 		target["smile"] = 0.15
+		target["pucker"] = 0.12 * (sin(_t * 11.0 + 1.2) * 0.5 + 0.5)
+	if _eat_t >= 0.0 and _eat_stage() == "bite":
+		mouth = 0.65
+	if action == "cover":
+		target["smile"] = 0.9
+		target["brows_up"] = 0.6
+		mouth = maxf(mouth, 0.25 + sin(_t * 18.0) * 0.1)
 	target["mouth_open"] = mouth
 	var closed := blink_w
 	if pose == Pose.SLEEP:
@@ -246,17 +766,21 @@ func _update_face(delta: float) -> void:
 		target["frown"] = 0.0
 		target["brows_sad"] = 0.0
 		target["mouth_open"] = 0.06 + sin(_t * TAU / 5.0) * 0.04
+	elif action == "rinse":
+		closed = maxf(closed, 0.85)
+		target["smile"] = maxf(target["smile"], 0.45)
 	elif pose == Pose.BATH:
-		closed = maxf(closed, 0.55)
+		closed = maxf(closed, 0.3)
 		target["smile"] = maxf(target["smile"], 0.4)
+	elif action == "cover":
+		closed = maxf(closed, 0.6)
 	target["blink_L"] = closed
 	target["blink_R"] = closed
 
-	var k := clampf(delta * 10.0, 0.0, 1.0)
+	var k := clampf(delta * 12.0, 0.0, 1.0)
 	for key: String in target:
 		var cur: float = _expr.get(key, 0.0)
 		var goal: float = target[key]
-		# Los párpados no se suavizan: el parpadeo debe ser seco.
 		var v: float = goal if key.begins_with("blink") else lerpf(cur, goal, k)
 		_expr[key] = v
 		for mi in _face_meshes:
@@ -265,35 +789,7 @@ func _update_face(delta: float) -> void:
 				mi.set_blend_shape_value(idx, v)
 
 
-func _update_skeleton(delta: float) -> void:
-	var own := {}
-	var breath := sin(_t * TAU / (5.5 if pose == Pose.SLEEP else 3.8))
-	var sway := sin(_t * TAU / 7.0)
-	if pose != Pose.SLEEP:
-		_add(own, "pelvis", Quaternion(_up, sway * 0.025) * Quaternion(_fwd, sway * 0.012))
-		_add(own, "spine_02", Quaternion(_left, -breath * 0.012 + (0.06 if pose == Pose.EAT else 0.0)))
-	_add(own, "spine_03", Quaternion(_left, -breath * 0.02))
-
-	# Mirada: la cabeza (y algo el cuello) se orienta hacia el objetivo, con límites.
-	var want := _fwd
-	if has_look_target and pose != Pose.SLEEP:
-		var head_pos := skeleton.global_transform * _rest_pos("head")
-		var dir_global := (look_target - head_pos).normalized()
-		want = (skeleton.global_transform.basis.inverse() * dir_global).normalized()
-	elif pose == Pose.SLEEP:
-		want = (_fwd + _left * 0.35).normalized()
-	else:
-		want = (_fwd + _left * sin(_t * 0.37) * 0.12 + _up * sin(_t * 0.23) * 0.05).normalized()
-	_look_dir = _look_dir.slerp(want, clampf(delta * 4.0, 0.0, 1.0)).normalized()
-	var yaw := clampf(atan2(_look_dir.dot(_left), _look_dir.dot(_fwd)), -0.9, 0.9)
-	var pitch := clampf(asin(clampf(_look_dir.dot(_up), -1.0, 1.0)), -0.45, 0.35)
-	var head_rot := Quaternion(_up, yaw) * Quaternion(_left, -pitch)
-	_add(own, "neck_01", Quaternion().slerp(head_rot, 0.35))
-	_add(own, "head", Quaternion().slerp(head_rot, 0.65))
-
-	_update_arms(own, delta)
-	_apply(own)
-
+# --- Esqueleto -------------------------------------------------------------------------
 
 func _add(own: Dictionary, bone_name: String, q: Quaternion) -> void:
 	if not _bones.has(bone_name):
@@ -302,87 +798,369 @@ func _add(own: Dictionary, bone_name: String, q: Quaternion) -> void:
 	own[idx] = q * (own[idx] as Quaternion) if own.has(idx) else q
 
 
-## Objetivo de la muñeca relativo al hombro, en (hacia fuera, arriba, delante).
+## Cinemática directa con rotaciones en espacio del esqueleto acumuladas por jerarquía.
+func _fk(own: Dictionary, pelvis_off: Vector3) -> void:
+	var pel: int = _bones.get("pelvis", -1)
+	for idx in _order:
+		var p := _parent[idx]
+		var tp := _T[p] if p >= 0 else Quaternion.IDENTITY
+		var q: Quaternion = own.get(idx, Quaternion.IDENTITY)
+		_T[idx] = q * tp
+		if p < 0:
+			_P[idx] = _rest_o[idx]
+		else:
+			_P[idx] = _P[p] + tp * (_rest_o[idx] - _rest_o[p])
+		if idx == pel:
+			_P[idx] += pelvis_off
+
+
+func _write_pose(pelvis_off: Vector3) -> void:
+	for idx in _anim:
+		var p := _parent[idx]
+		var tp := _T[p] if p >= 0 else Quaternion.IDENTITY
+		var eff := tp.inverse() * _T[idx]
+		var g := _rest_q[idx]
+		skeleton.set_bone_pose_rotation(idx, (_rest_lq[idx] * (g.inverse() * eff * g)).normalized())
+	if _has("pelvis"):
+		var pel: int = _bones["pelvis"]
+		var par := _parent[pel]
+		var pb := _rest_q[par] if par >= 0 else Quaternion.IDENTITY
+		skeleton.set_bone_pose_position(pel, _rest_lo[pel] + pb.inverse() * pelvis_off)
+
+
+## IK analítica de dos huesos: fija own[raíz] y own[medio] para llevar el extremo a target.
+func _two_bone(own: Dictionary, root_n: String, mid_n: String, end_n: String, target: Vector3, pole_dir: Vector3) -> void:
+	if not (_has(root_n) and _has(mid_n) and _has(end_n)):
+		return
+	var r: int = _bones[root_n]
+	var m: int = _bones[mid_n]
+	var e: int = _bones[end_n]
+	own.erase(r)
+	own.erase(m)
+	_fk(own, _pelvis_off)
+	var a_pos := _P[r]
+	var la := _rest_o[r].distance_to(_rest_o[m])
+	var lb := _rest_o[m].distance_to(_rest_o[e])
+	var to_t := target - a_pos
+	var d := clampf(to_t.length(), absf(la - lb) + 0.01, la + lb - 0.003)
+	var dir := to_t.normalized()
+	var pole := (pole_dir - dir * pole_dir.dot(dir)).normalized()
+	var cos_a := clampf((la * la + d * d - lb * lb) / (2.0 * la * d), -1.0, 1.0)
+	var mid := a_pos + dir * la * cos_a + pole * la * sqrt(1.0 - cos_a * cos_a)
+	var end := a_pos + dir * d
+	var tp := _T[_parent[r]]
+	var up_now := tp * (_rest_o[m] - _rest_o[r]).normalized()
+	var q_up := Quaternion(up_now, (mid - a_pos).normalized())
+	own[r] = q_up
+	var t_up := q_up * tp
+	var lo_now := t_up * (_rest_o[e] - _rest_o[m]).normalized()
+	own[m] = Quaternion(lo_now, (end - mid).normalized())
+
+
+var _pelvis_off := Vector3.ZERO
+
+
+func _update_skeleton(delta: float) -> void:
+	var own := {}
+	var sleeping := pose == Pose.SLEEP
+	var breath := sin(_t * TAU / (5.5 if sleeping else 3.8))
+	var w := _walk_amount
+	var ph := _walk_phase
+	_pelvis_off = Vector3.ZERO
+	if not sleeping:
+		# Cambio de peso lento de una pierna a otra (periodo ~9 s) y rodillas sueltas.
+		var shift := sin(_t * TAU / 9.0) * (1.0 - w)
+		_pelvis_off = _left * shift * 0.022 - _up * (0.012 + absf(shift) * 0.006)
+		_pelvis_off += _up * (absf(sin(ph)) * 0.022 - 0.012) * w
+		_add(own, "pelvis", Quaternion(_fwd, -shift * 0.045) * Quaternion(_up, sin(ph) * 0.08 * w))
+		# La columna compensa para que el torso quede vertical.
+		_add(own, "spine_01", Quaternion(_fwd, shift * 0.03) * Quaternion(_up, -sin(ph) * 0.06 * w))
+		_add(own, "spine_02", Quaternion(_left, -breath * 0.012) * Quaternion(_fwd, shift * 0.012))
+		var lean := 0.0
+		if _eat_t >= 0.0 and _eat_stage() == "reach":
+			lean = 0.26
+		elif action == "cover":
+			lean = 0.18
+		elif pose == Pose.PLAY:
+			lean = 0.05
+		_add(own, "spine_01", Quaternion(_left, lean * 0.5 + 0.04 * w))
+		_add(own, "spine_02", Quaternion(_left, lean * 0.5))
+		if action == "cover":
+			_add(own, "spine_03", Quaternion(_up, sin(_t * 14.0) * 0.08))
+	_add(own, "spine_03", Quaternion(_left, -breath * 0.02))
+
+	# Mirada: la cabeza (y algo el cuello) se orienta hacia el objetivo, con límites.
+	_fk(own, _pelvis_off)
+	var want := _fwd
+	var head_i: int = _bones.get("head", 0)
+	if _eat_t >= 0.0 and _eat_stage() == "reach":
+		want = (_plate - _P[head_i]).normalized()
+	elif has_look_target and not sleeping and action != "rinse":
+		var dir_global := (look_target - skeleton.global_transform * _P[head_i]).normalized()
+		want = (skeleton.global_transform.basis.inverse() * dir_global).normalized()
+	elif sleeping:
+		want = (_fwd + _left * 0.35).normalized()
+	else:
+		want = (_fwd + _left * sin(_t * 0.37) * 0.16 + _up * sin(_t * 0.23) * 0.06).normalized()
+	if action == "rinse":
+		want = (_fwd * 0.6 + _up * 0.8).normalized()
+	_look_dir = _look_dir.slerp(want, clampf(delta * 4.0, 0.0, 1.0)).normalized()
+	var yaw := clampf(atan2(_look_dir.dot(_left), _look_dir.dot(_fwd)), -0.9, 0.9)
+	var pitch := clampf(asin(clampf(_look_dir.dot(_up), -1.0, 1.0)), -0.5, 0.4)
+	var nod := sin(_t * 11.0) * 0.025 if _chew > 0.0 else 0.0
+	var head_rot := Quaternion(_up, yaw) * Quaternion(_left, -pitch + nod)
+	_add(own, "neck_01", Quaternion().slerp(head_rot, 0.35))
+	_add(own, "head", Quaternion().slerp(head_rot, 0.65))
+
+	_physics(delta)
+	# Muelles de tronco y cabeza antes de la IK de brazos (los hombros se mueven con ellos).
+	for b: String in SPRING_BONES:
+		if b in ARM_SPRINGS:
+			continue
+		_add(own, b, _qv(_spr_th.get(b, Vector3.ZERO)))
+	_update_eat(delta)
+	_update_arms(own, delta)
+	if not sleeping:
+		_update_legs(own)
+	_fk(own, _pelvis_off)
+	_write_pose(_pelvis_off)
+	_measure_a_pose()
+
+
+func _qv(v: Vector3) -> Quaternion:
+	var a := v.length()
+	return Quaternion(v / a, a) if a > 1e-5 else Quaternion.IDENTITY
+
+
+# --- Euphoria Lite: muelle-amortiguador por hueso ---------------------------------------
+
+func _physics(delta: float) -> void:
+	var hz := float(Graphics.q()["physics_hz"])
+	var full := bool(Graphics.q()["physics_full"])
+	var step := 1.0 / hz
+	# Inercia: al acelerar el cuerpo, el torso y la cabeza se quedan atrás.
+	var gp := skeleton.global_position
+	var vel := (gp - _last_pos) / maxf(delta, 1e-4)
+	if _last_pos == Vector3.ZERO:
+		vel = Vector3.ZERO
+	var acc := (vel - _last_vel) / maxf(delta, 1e-4)
+	_last_pos = gp
+	_last_vel = vel
+	var acc_l := skeleton.global_transform.basis.inverse() * acc
+	acc_l = acc_l.limit_length(6.0)
+	_spr_acc = minf(_spr_acc + delta, step * 4.0)
+	while _spr_acc >= step:
+		_spr_acc -= step
+		for b: String in SPRING_BONES:
+			if not full and b in ARM_SPRINGS:
+				_spr_th[b] = Vector3.ZERO
+				_spr_w[b] = Vector3.ZERO
+				continue
+			var arm := b in ARM_SPRINGS
+			var k := 38.0 if arm else (70.0 if b.begins_with("spine") else 48.0)
+			var zeta := 0.42 if arm else 0.32
+			var c := 2.0 * sqrt(k) * zeta
+			var th: Vector3 = _spr_th[b]
+			var om: Vector3 = _spr_w[b]
+			var drive := _up.cross(-acc_l) * (0.05 if arm else 0.035)
+			om += (-th * k - om * c + drive) * step
+			th += om * step
+			th = th.limit_length(0.55)
+			_spr_th[b] = th
+			_spr_w[b] = om
+
+
+# --- Brazos ------------------------------------------------------------------------------
+
+func _frame(side: String, g: Vector3) -> Vector3:
+	var s := 1.0 if side == "l" else -1.0
+	return _left * g.x * s + _up * g.y + _fwd * g.z
+
+
+## Objetivo de la muñeca en espacio del esqueleto según el estado.
 func _wrist_goal(side: String) -> Vector3:
+	var sh := _P[_bones["upperarm_" + side]]
+	var L := _arm_len
+	var s := 1.0 if side == "l" else -1.0
+	var chest := _P[_bones.get("spine_03", 0)]
+	var head := _P[_bones.get("head", 0)]
+	# Al alcanzar algo (pelota), la mano más cercana va hacia allí.
+	if _reach_t > 0.0:
+		var near_l := _reach_point.dot(_left) > 0.0
+		if (side == "l") == near_l:
+			return _reach_point
+	if _eat_t >= 0.0 and side == "r":
+		return _eat_wrist()
+	match action:
+		"rub":
+			var c := chest + _fwd * 0.2 - _up * 0.05
+			if _rub_t > 0.0 and side == "r":
+				c = _rub_point + _fwd * 0.05
+			var a := _t * 7.0 + (0.0 if side == "l" else PI)
+			var circle := (_left * cos(a) + _up * sin(a)) * 0.04
+			if side == "l":
+				c = chest + _fwd * 0.18 + _left * (-0.05) - _up * 0.16
+			return c + circle
+		"rinse":
+			var top := head + _up * 0.2 + _fwd * 0.03
+			return top + _left * s * (0.06 + sin(_t * 6.0 + s) * 0.03)
+		"dry":
+			var side_head := head + _up * 0.07 + _left * s * 0.12 + _fwd * 0.02
+			return side_head + _up * sin(_t * 9.0 + s * 1.3) * 0.05
+		"cover":
+			# Brazos cruzados sobre el pecho y la tripa, protegiéndose de las cosquillas.
+			var g := chest + _fwd * 0.2 - _up * (0.12 if side == "l" else 0.02)
+			return g - _left * s * 0.07
+		"cheer":
+			return sh + _frame(side, Vector3(0.16, 0.92, 0.12) * L)
 	match pose:
-		Pose.EAT:
-			if side == "r":
-				return Vector3(-0.12, 0.0, 0.28)
 		Pose.HAPPY:
 			if side == "r":
-				return Vector3(0.18 + sin(_t * 9.0) * 0.08, 0.45, 0.1)
-		Pose.BATH:
-			return Vector3(0.24, -0.4, 0.22)
+				return sh + _frame(side, Vector3(0.38 + sin(_t * 9.0) * 0.15, 0.85, 0.2) * L)
 		Pose.PLAY:
-			return Vector3(0.14, -0.36, 0.3)
-	var swing := sin(_t * TAU / 7.0 + (0.0 if side == "l" else PI)) * 0.015
-	return Vector3(0.07, -0.52, 0.06 + swing)
+			# Listo para la pelota: codos flexionados y manos delante del pecho.
+			var bounce := sin(_t * 5.0 + s) * 0.04
+			return sh + _frame(side, Vector3(0.16, -0.42 + bounce, 0.66) * L)
+		Pose.BATH:
+			return sh + _frame(side, Vector3(0.22, -0.82, 0.32) * L)
+		Pose.SLEEP:
+			return sh + _frame(side, Vector3(0.2, -0.93, 0.12) * L)
+	# Relajados: casi rectos junto al cuerpo, con el balanceo al andar.
+	var swing := cos(_walk_phase + (0.0 if side == "l" else PI)) * 0.28 * _walk_amount
+	var idle := sin(_t * TAU / 7.0 + (0.0 if side == "l" else PI)) * 0.02
+	return sh + _frame(side, Vector3(0.24, -0.9, 0.08 + swing + idle) * L)
 
 
 func _update_arms(own: Dictionary, delta: float) -> void:
+	_reach_t = maxf(0.0, _reach_t - delta)
+	_rub_t = maxf(0.0, _rub_t - delta)
+	_fk(own, _pelvis_off)
+	var full := bool(Graphics.q()["physics_full"])
 	for side: String in ["l", "r"]:
-		var up_name := "upperarm_" + side
-		var lo_name := "lowerarm_" + side
-		var hand_name := "hand_" + side
-		if not (_bones.has(up_name) and _bones.has(lo_name) and _bones.has(hand_name)):
+		if not (_has("upperarm_" + side) and _has("lowerarm_" + side) and _has("hand_" + side)):
 			continue
+		var goal := _wrist_goal(side)
+		# Muelle críticamente amortiguado: los brazos tienen peso y no se teletransportan.
+		var cur: Vector3 = _wrist.get(side, goal)
+		var vel: Vector3 = _wrist_vel.get(side, Vector3.ZERO)
+		var omega := 14.0 if _reach_t > 0.0 else 8.5
+		vel += ((goal - cur) * omega * omega - vel * 2.0 * omega) * minf(delta, 0.05)
+		cur += vel * minf(delta, 0.05)
+		_wrist[side] = cur
+		_wrist_vel[side] = vel
 		var s := 1.0 if side == "l" else -1.0
-		var g := _wrist_goal(side)
-		var goal_rel := _left * g.x * s + _up * g.y + _fwd * g.z
-		var cur: Vector3 = _arm_state.get(side, goal_rel)
-		cur = cur.lerp(goal_rel, clampf(delta * 6.0, 0.0, 1.0))
-		_arm_state[side] = cur
-
-		var shoulder := _rest_pos(up_name)
-		var elbow_rest := _rest_pos(lo_name)
-		var wrist_rest := _rest_pos(hand_name)
-		var a := shoulder.distance_to(elbow_rest)
-		var b := elbow_rest.distance_to(wrist_rest)
-		var target := shoulder + cur
-		var to_t := target - shoulder
-		var d := clampf(to_t.length(), absf(a - b) + 0.01, a + b - 0.002)
-		var dir := to_t.normalized()
-		# El codo apunta hacia atrás y hacia fuera.
-		var pole := (-_fwd * 0.8 + _left * s * 0.35 - _up * 0.2).normalized()
-		pole = (pole - dir * pole.dot(dir)).normalized()
-		var cos_a := clampf((a * a + d * d - b * b) / (2.0 * a * d), -1.0, 1.0)
-		var elbow := shoulder + dir * a * cos_a + pole * a * sqrt(1.0 - cos_a * cos_a)
-		var wrist := shoulder + dir * d
-
-		var up_rest_dir := (elbow_rest - shoulder).normalized()
-		var lo_rest_dir := (wrist_rest - elbow_rest).normalized()
-		var q_up := Quaternion(up_rest_dir, (elbow - shoulder).normalized())
-		# Dirección del antebrazo tras rotar el brazo; se corrige hacia el objetivo.
-		var lo_after := q_up * lo_rest_dir
-		var q_lo := Quaternion(lo_after, (wrist - elbow).normalized())
-		own[_bones[up_name]] = q_up
-		own[_bones[lo_name]] = q_lo
+		# El codo apunta hacia atrás y hacia fuera (algo más fuera con las manos arriba).
+		var pole := -_fwd * 0.8 + _left * s * 0.45 - _up * 0.2
+		_two_bone(own, "upperarm_" + side, "lowerarm_" + side, "hand_" + side, cur, pole)
+		if full:
+			_add(own, "upperarm_" + side, _qv(_spr_th["upperarm_" + side]))
+			_add(own, "lowerarm_" + side, _qv(_spr_th["lowerarm_" + side]))
 
 
-## Aplica rotaciones expresadas en espacio del esqueleto y acumuladas por jerarquía.
-func _apply(own: Dictionary) -> void:
-	var total := {}
-	for idx in _controlled:
-		var parent_total := _ancestor_total(idx, total)
-		var q: Quaternion = own.get(idx, Quaternion.IDENTITY)
-		total[idx] = q * parent_total
-		var eff := parent_total.inverse() * q * parent_total
-		var g := skeleton.get_bone_global_rest(idx).basis.orthonormalized()
-		var local_delta := Quaternion((g.inverse() * Basis(eff) * g).orthonormalized())
-		var rest_q := skeleton.get_bone_rest(idx).basis.get_rotation_quaternion()
-		skeleton.set_bone_pose_rotation(idx, (rest_q * local_delta).normalized())
+func _measure_a_pose() -> void:
+	# Un brazo está "en A-pose" si el brazo y el antebrazo siguen la dirección de reposo
+	# (rígido y abierto a 45°). Se mide cuánto se aparta el más parecido de los dos.
+	var best := 180.0
+	for side: String in ["l", "r"]:
+		if not (_has("upperarm_" + side) and _has("lowerarm_" + side) and _has("hand_" + side)):
+			continue
+		var u: int = _bones["upperarm_" + side]
+		var lo: int = _bones["lowerarm_" + side]
+		var hd: int = _bones["hand_" + side]
+		var up_rest := (_rest_o[lo] - _rest_o[u]).normalized()
+		var fore_rest := (_rest_o[hd] - _rest_o[lo]).normalized()
+		var up_dev := rad_to_deg(up_rest.angle_to(_T[u] * up_rest))
+		var fore_dev := rad_to_deg(fore_rest.angle_to(_T[lo] * fore_rest))
+		best = minf(best, maxf(up_dev, fore_dev))
+	_a_pose_deg = best
 
 
-func _ancestor_total(idx: int, total: Dictionary) -> Quaternion:
-	var p := skeleton.get_bone_parent(idx)
-	while p >= 0:
-		if total.has(p):
-			return total[p]
-		p = skeleton.get_bone_parent(p)
-	return Quaternion.IDENTITY
+# --- Piernas: pies apoyados (IK) y ciclo de paso -------------------------------------------
+
+func _update_legs(own: Dictionary) -> void:
+	for side: String in ["l", "r"]:
+		if not (_has("thigh_" + side) and _has("calf_" + side) and _has("foot_" + side)):
+			continue
+		var foot_rest := _ro("foot_" + side)
+		var ph := _walk_phase + (0.0 if side == "l" else PI)
+		var w := _walk_amount
+		var target := foot_rest + _fwd * (STRIDE * 0.5 * cos(ph) * w)
+		target += _up * maxf(0.0, -sin(ph)) * 0.075 * w
+		# Pies algo más abiertos que el reposo para una postura natural.
+		target += _left * (0.012 if side == "l" else -0.012)
+		var pole := _fwd + _left * (0.12 if side == "l" else -0.12)
+		_two_bone(own, "thigh_" + side, "calf_" + side, "foot_" + side, target, pole)
+		_fk(own, _pelvis_off)
+		var calf: int = _bones["calf_" + side]
+		# Pie plano en el suelo; al levantarlo, la punta cae un poco.
+		var foot_goal := Quaternion(_left, -maxf(0.0, -sin(ph)) * 0.35 * w + maxf(0.0, sin(ph)) * 0.1 * w)
+		own[_bones["foot_" + side]] = foot_goal * _T[calf].inverse()
 
 
-# --- Maniquí de reserva (si falta el GLB) --------------------------------------
+# --- Comer ---------------------------------------------------------------------------------
+
+const EAT_REACH := 0.75
+const EAT_LIFT := 0.7
+const EAT_BITE := 0.35
+const EAT_CHEW := 1.25
+
+
+func _eat_stage() -> String:
+	if _eat_t < 0.0:
+		return ""
+	if _eat_t < EAT_REACH:
+		return "reach"
+	var t := _eat_t - EAT_REACH
+	var cycle := EAT_LIFT + EAT_BITE + EAT_CHEW
+	var k := fmod(t, cycle)
+	if k < EAT_LIFT:
+		return "lift"
+	if k < EAT_LIFT + EAT_BITE:
+		return "bite"
+	return "chew"
+
+
+func _update_eat(delta: float) -> void:
+	if _eat_t < 0.0:
+		return
+	var before := _eat_stage()
+	var before_t := _eat_t
+	_eat_t += delta
+	var after := _eat_stage()
+	if before_t < EAT_REACH and _eat_t >= EAT_REACH:
+		food_grabbed.emit()
+	if before == "lift" and after == "bite":
+		_eat_bite += 1
+		bite_taken.emit(_eat_bite)
+		_chew = EAT_CHEW + EAT_LIFT
+	var total := EAT_REACH + (EAT_LIFT + EAT_BITE + EAT_CHEW) * _eat_bites
+	if _eat_t >= total:
+		_eat_t = -1.0
+		pose = Pose.IDLE
+		eat_finished.emit()
+
+
+## Muñeca para que la comida (en la mano) quede donde toca: plato, boca o pecho.
+func _eat_wrist() -> Vector3:
+	var hand: int = _bones["hand_r"]
+	var off := _T[hand] * _food_off
+	match _eat_stage():
+		"reach":
+			return _plate + _up * 0.03 - off
+		"lift", "bite":
+			var k := 1.0
+			if _eat_stage() == "lift":
+				var t := fmod(_eat_t - EAT_REACH, EAT_LIFT + EAT_BITE + EAT_CHEW)
+				k = smoothstep(0.0, EAT_LIFT * 0.8, t)
+			var mouth := _mouth_now() + _fwd * 0.035 - _up * 0.005
+			var low := _P[_bones.get("spine_03", hand)] + _fwd * 0.26 - _left * 0.05
+			return low.lerp(mouth, k) - off
+		_:
+			# Masticando: la mano baja a la altura del pecho, con la comida a la vista.
+			return _P[_bones.get("spine_03", hand)] + _fwd * 0.27 - _left * 0.06 - _up * 0.02 - off
+
+
+# --- Maniquí de reserva (si falta el GLB) ------------------------------------------------
 
 func _build_mannequin() -> void:
 	_mannequin = Node3D.new()

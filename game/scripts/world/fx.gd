@@ -1,23 +1,43 @@
 class_name Fx
 extends Node3D
-## Efectos ligeros compatibles con Mobile y Compatibility (CPUParticles3D, Sprite3D, Label3D).
+## Efectos ligeros compatibles con gl_compatibility: chorro fino de la ducha (hilos
+## semitransparentes con regueros), salpicaduras, destellos, "zzz" y toalla.
 
-var bubbles: CPUParticles3D
-var shower: CPUParticles3D
+const WATER_SHADER := """
+shader_type spatial;
+render_mode blend_mix, depth_draw_never, cull_disabled, shadows_disabled, specular_schlick_ggx;
+uniform float speed = 3.2;
+uniform float seed = 0.0;
+uniform float strength = 1.0;
+void fragment() {
+	// Hilos de agua: transparentes, con gotas/regueros que bajan (UV.y crece hacia abajo).
+	float s = sin((UV.y * 26.0 - TIME * speed * 6.0) + seed * 7.0) * 0.5 + 0.5;
+	float s2 = sin((UV.y * 61.0 - TIME * speed * 11.0) + seed * 3.0) * 0.5 + 0.5;
+	float edge = 1.0 - abs(UV.x - 0.5) * 2.0;
+	ALBEDO = vec3(0.82, 0.93, 1.0);
+	ROUGHNESS = 0.05;
+	SPECULAR = 0.9;
+	ALPHA = (0.18 + 0.32 * s * s2) * smoothstep(0.0, 0.6, edge) * strength * smoothstep(0.0, 0.08, UV.y);
+	EMISSION = vec3(0.2, 0.28, 0.33) * s2 * strength;
+}
+"""
+
 var sparkles: CPUParticles3D
+var splash: CPUParticles3D
 var zzz: Label3D
-var bed: Node3D
+var towel: MeshInstance3D
+var water: Node3D
 
 var _zzz_t := 0.0
-## Borde de la manta y almohada: se ajustan a la estatura con fit_bed().
-var blanket_x0 := -0.45
-var pillow_x := -0.78
+var _streams: Array[MeshInstance3D] = []
+var _water_mats: Array[ShaderMaterial] = []
+var _water_on := 0.0
+var _water_goal := 0.0
 
 
 func _ready() -> void:
-	bubbles = _make_bubbles()
-	shower = _make_shower()
 	sparkles = _make_sparkles()
+	splash = _make_splash()
 	zzz = Label3D.new()
 	zzz.text = "z Z z"
 	zzz.font = load("res://fonts/Nunito.ttf")
@@ -29,18 +49,69 @@ func _ready() -> void:
 	zzz.pixel_size = 0.0011
 	zzz.visible = false
 	add_child(zzz)
-	bed = _make_bed()
-	bed.visible = false
+	towel = MeshInstance3D.new()
+	var tm := BoxMesh.new()
+	tm.size = Vector3(0.36, 0.03, 0.22)
+	towel.mesh = tm
+	var tmat := StandardMaterial3D.new()
+	tmat.albedo_color = Color("ff9e8a")
+	tmat.roughness = 1.0
+	towel.material_override = tmat
+	towel.visible = false
+	add_child(towel)
+	_build_water()
+	refresh_quality()
 
 
-## Recoloca cama y manta según dónde queda la cabeza al tumbarse (eje X).
-func fit_bed(head_x: float) -> void:
-	blanket_x0 = head_x + 0.21
-	pillow_x = head_x - 0.08
-	var was_visible := bed.visible
-	bed.queue_free()
-	bed = _make_bed()
-	bed.visible = was_visible
+func refresh_quality() -> void:
+	var k := float(Graphics.q()["particles"])
+	sparkles.amount = maxi(6, int(24 * k))
+	splash.amount = maxi(8, int(40 * k))
+
+
+func _build_water() -> void:
+	water = Node3D.new()
+	add_child(water)
+	var shader := Shader.new()
+	shader.code = WATER_SHADER
+	# Varios hilos finos que salen del rociador en un cono estrecho.
+	for i in 9:
+		var a := TAU * i / 9.0
+		var r := 0.03 + (i % 3) * 0.022
+		var mi := MeshInstance3D.new()
+		var q := QuadMesh.new()
+		q.size = Vector2(0.006 + (i % 2) * 0.003, 1.0)
+		mi.mesh = q
+		var m := ShaderMaterial.new()
+		m.shader = shader
+		m.set_shader_parameter("seed", float(i) * 1.37)
+		m.set_shader_parameter("speed", 2.6 + (i % 4) * 0.35)
+		mi.material_override = m
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.set_meta("off", Vector2(cos(a) * r, sin(a) * r))
+		water.add_child(mi)
+		_streams.append(mi)
+		_water_mats.append(m)
+	water.visible = false
+
+
+## Coloca el chorro desde el rociador hasta lo alto de la cabeza (no atraviesa el cuerpo).
+func set_water(from: Vector3, to_y: float, on: bool) -> void:
+	_water_goal = 1.0 if on else 0.0
+	water.position = from
+	var length := maxf(0.1, from.y - to_y)
+	for mi in _streams:
+		var off: Vector2 = mi.get_meta("off")
+		# El cono se abre ligeramente al caer.
+		mi.position = Vector3(off.x * 1.6, -length * 0.5 - 0.02, off.y * 1.6)
+		mi.scale = Vector3(1, length, 1)
+		mi.rotation = Vector3(-off.y * 0.6 / length, 0, off.x * 0.6 / length)
+	splash.global_position = Vector3(from.x, to_y + 0.02, from.z)
+	splash.emitting = on
+
+
+func water_level() -> float:
+	return _water_on
 
 
 func _process(delta: float) -> void:
@@ -48,6 +119,17 @@ func _process(delta: float) -> void:
 		_zzz_t += delta
 		zzz.modulate.a = 0.55 + 0.45 * sin(_zzz_t * 2.0)
 		zzz.position.y = zzz.get_meta("base_y", zzz.position.y) + sin(_zzz_t * 1.3) * 0.04
+	if absf(_water_on - _water_goal) > 0.001:
+		_water_on = move_toward(_water_on, _water_goal, delta * 3.0)
+		water.visible = _water_on > 0.01
+		for m in _water_mats:
+			m.set_shader_parameter("strength", _water_on)
+	# Los hilos siempre de cara a la cámara (billboard en Y).
+	var cam := get_viewport().get_camera_3d()
+	if water.visible and cam:
+		for mi in _streams:
+			var to_cam := cam.global_position - mi.global_position
+			mi.global_rotation.y = atan2(to_cam.x, to_cam.z)
 
 
 func show_zzz(at: Vector3, on: bool) -> void:
@@ -56,70 +138,42 @@ func show_zzz(at: Vector3, on: bool) -> void:
 	zzz.set_meta("base_y", at.y)
 
 
-func _sphere_mat(color: Color, alpha: float) -> StandardMaterial3D:
+## Toalla entre las dos manos (al secarse).
+func set_towel(on: bool, a := Vector3.ZERO, b := Vector3.ZERO) -> void:
+	towel.visible = on
+	if not on:
+		return
+	var mid := (a + b) * 0.5
+	var x := (b - a)
+	if x.length() < 0.01:
+		x = Vector3.RIGHT
+	towel.global_position = mid
+	var xn := x.normalized()
+	var up := Vector3.UP - xn * Vector3.UP.dot(xn)
+	towel.global_basis = Basis(xn, up.normalized(), xn.cross(up.normalized())) * Basis.from_scale(Vector3(clampf(x.length() / 0.3, 0.6, 1.5), 1, 1))
+
+
+func _make_splash() -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	var mesh := QuadMesh.new()
+	mesh.size = Vector2(0.012, 0.02)
 	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(color, alpha)
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.roughness = 0.08
-	m.metallic_specular = 0.9
-	m.rim_enabled = true
-	m.rim = 0.8
-	m.vertex_color_use_as_albedo = true
-	return m
-
-
-func _make_bubbles() -> CPUParticles3D:
-	var p := CPUParticles3D.new()
-	var mesh := SphereMesh.new()
-	mesh.radius = 0.03
-	mesh.height = 0.06
-	mesh.radial_segments = 12
-	mesh.rings = 6
-	mesh.material = _sphere_mat(Color("eaf8ff"), 0.55)
+	m.albedo_color = Color(0.85, 0.95, 1.0, 0.45)
+	mesh.material = m
 	p.mesh = mesh
-	p.amount = 60
-	p.lifetime = 1.6
+	p.amount = 40
+	p.lifetime = 0.45
 	p.emitting = false
-	p.one_shot = false
-	p.explosiveness = 0.0
 	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
-	p.emission_sphere_radius = 0.12
+	p.emission_sphere_radius = 0.06
 	p.direction = Vector3.UP
-	p.spread = 60.0
-	p.gravity = Vector3(0, 0.25, 0)
-	p.initial_velocity_min = 0.08
-	p.initial_velocity_max = 0.25
-	p.scale_amount_min = 0.5
-	p.scale_amount_max = 1.6
-	var curve := Curve.new()
-	curve.add_point(Vector2(0, 0.2))
-	curve.add_point(Vector2(0.2, 1.0))
-	curve.add_point(Vector2(1, 0.0))
-	p.scale_amount_curve = curve
-	add_child(p)
-	return p
-
-
-func _make_shower() -> CPUParticles3D:
-	var p := CPUParticles3D.new()
-	var mesh := CapsuleMesh.new()
-	mesh.radius = 0.006
-	mesh.height = 0.09
-	mesh.radial_segments = 6
-	mesh.rings = 2
-	mesh.material = _sphere_mat(Color("bfe9ff"), 0.6)
-	p.mesh = mesh
-	p.amount = 140
-	p.lifetime = 0.9
-	p.emitting = false
-	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	p.emission_box_extents = Vector3(0.35, 0.02, 0.2)
-	p.direction = Vector3.DOWN
-	p.spread = 4.0
-	p.gravity = Vector3(0, -9.8, 0)
-	p.initial_velocity_min = 1.5
-	p.initial_velocity_max = 2.2
-	p.position = Vector3(0, 2.3, 0.05)
+	p.spread = 75.0
+	p.gravity = Vector3(0, -6.0, 0)
+	p.initial_velocity_min = 0.4
+	p.initial_velocity_max = 0.9
 	add_child(p)
 	return p
 
@@ -159,146 +213,6 @@ func _make_sparkles() -> CPUParticles3D:
 
 
 func burst_sparkles(at: Vector3) -> void:
-	sparkles.position = at
+	sparkles.global_position = at
 	sparkles.restart()
 	sparkles.emitting = true
-
-
-const BLANKET_X1 := 1.02
-
-
-## Altura de la manta sobre el cuerpo tumbado (cabeza hacia -X, pies hacia +X).
-func _blanket_height(x: float, z: float) -> float:
-	var top := lerpf(0.47, 0.41, smoothstep(-0.15, 0.45, x))
-	top += 0.12 * exp(-pow((x - 0.82) / 0.09, 2.0))  # pies
-	var d := absf(z - 0.15)
-	var f := 1.0 - smoothstep(0.1, 0.47, d)
-	var y := lerpf(0.15, top, f)
-	# Cae por el borde de los pies.
-	var fx := smoothstep(0.92, BLANKET_X1, x)
-	return lerpf(y, 0.15, fx)
-
-
-func _blanket_mesh() -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var nx := 40
-	var nz := 22
-	# Filas extra en los bordes laterales para que cuelgue por fuera del colchón.
-	for i in nx + 1:
-		var x := lerpf(blanket_x0, BLANKET_X1, float(i) / nx)
-		for j in nz + 3:
-			var z: float
-			var y: float
-			if j == 0 or j == nz + 2:
-				z = 0.15 + (0.53 if j > 0 else -0.53)
-				y = 0.04
-			else:
-				z = 0.15 + lerpf(-0.5, 0.5, float(j - 1) / nz)
-				y = _blanket_height(x, z)
-			if i == nx:
-				y = minf(y, 0.15)
-			st.set_uv(Vector2(float(i) / nx, float(j) / (nz + 2)))
-			st.add_vertex(Vector3(x, y, z))
-	var row := nz + 3
-	for i in nx:
-		for j in row - 1:
-			var a := i * row + j
-			st.add_index(a)
-			st.add_index(a + row)
-			st.add_index(a + 1)
-			st.add_index(a + 1)
-			st.add_index(a + row)
-			st.add_index(a + row + 1)
-	st.generate_normals()
-	return st.commit()
-
-
-## Tubo suave a lo largo de una polilínea (el embozo de la sábana).
-func _tube(points: Array[Vector3], radius: float) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var sides := 10
-	for i in points.size():
-		var t := (points[mini(i + 1, points.size() - 1)] - points[maxi(i - 1, 0)]).normalized()
-		var n := t.cross(Vector3.RIGHT).normalized()
-		var b := t.cross(n)
-		for k in sides + 1:
-			var a := TAU * k / sides
-			st.add_vertex(points[i] + (n * cos(a) + b * sin(a)) * radius)
-	var row := sides + 1
-	for i in points.size() - 1:
-		for k in sides:
-			var v := i * row + k
-			st.add_index(v)
-			st.add_index(v + row)
-			st.add_index(v + 1)
-			st.add_index(v + 1)
-			st.add_index(v + row)
-			st.add_index(v + row + 1)
-	st.generate_normals()
-	return st.commit()
-
-
-func _make_bed() -> Node3D:
-	var root := Node3D.new()
-	add_child(root)
-	var mattress_mat := StandardMaterial3D.new()
-	mattress_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mattress_mat.albedo_color = Color("f4f1ff")
-	mattress_mat.roughness = 0.9
-	var mattress := MeshInstance3D.new()
-	var mm := BoxMesh.new()
-	mm.size = Vector3(2.0, 0.14, 0.95)
-	mattress.mesh = mm
-	mattress.material_override = mattress_mat
-	mattress.position = Vector3(0.05, 0.07, 0.15)
-	root.add_child(mattress)
-	var pillow := MeshInstance3D.new()
-	var pm := SphereMesh.new()
-	pm.radius = 0.5
-	pm.height = 1.0
-	pillow.mesh = pm
-	pillow.scale = Vector3(0.42, 0.14, 0.62)
-	pillow.position = Vector3(pillow_x, 0.17, 0.15)
-	pillow.material_override = mattress_mat
-	root.add_child(pillow)
-	var blanket_mat := StandardMaterial3D.new()
-	blanket_mat.albedo_color = Color("8d9bff")
-	blanket_mat.roughness = 0.95
-	blanket_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	var blanket := MeshInstance3D.new()
-	blanket.mesh = _blanket_mesh()
-	blanket.material_override = blanket_mat
-	root.add_child(blanket)
-	# Embozo: la sábana doblada a la altura del pecho.
-	var fold := MeshInstance3D.new()
-	var edge: Array[Vector3] = []
-	for j in 25:
-		var z := 0.15 + lerpf(-0.53, 0.53, j / 24.0)
-		var y := 0.04 if j == 0 or j == 24 else _blanket_height(blanket_x0, z)
-		edge.append(Vector3(blanket_x0, y + 0.012, z))
-	fold.mesh = _tube(edge, 0.045)
-	fold.material_override = mattress_mat
-	root.add_child(fold)
-	return root
-
-
-## Comida que vuela desde abajo hasta la boca y desaparece con un bocado.
-func fly_food(icon: Texture2D, from: Vector3, to: Vector3, duration := 0.7) -> Signal:
-	var s := Sprite3D.new()
-	s.texture = icon
-	s.pixel_size = 0.0011
-	s.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	s.shaded = false
-	s.no_depth_test = true
-	s.render_priority = 10
-	s.position = from
-	add_child(s)
-	var tw := create_tween()
-	tw.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	tw.tween_property(s, "position", to, duration)
-	tw.parallel().tween_property(s, "pixel_size", 0.0006, duration)
-	tw.tween_property(s, "scale", Vector3(0.2, 0.2, 0.2), 0.18)
-	tw.tween_callback(s.queue_free)
-	return tw.finished

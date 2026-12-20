@@ -1,0 +1,137 @@
+// Piel estilizada-realista para gl_compatibility (Godot 4.7).
+// CUSTOM0 = (barba, cuero cabelludo, u, parte), CUSTOM1 = (x, z, t, -): coordenadas
+// normalizadas del cuerpo en reposo (ver BodyMap), para pintar espuma y agua en el
+// espacio del cuerpo y no en el atlas de UV.
+// Completo: "wrap lighting" por canal (dispersión subsuperficial barata) + mapa de normales.
+// LITE: luz estándar de Godot, sin mapa de normales base ni contraluz.
+render_mode cull_back;
+
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform vec4 tint : source_color = vec4(1.0);
+uniform vec4 skin_tone = vec4(1.0);
+uniform float roughness : hint_range(0.05, 1.0) = 0.52;
+uniform float specular_amount : hint_range(0.0, 1.0) = 0.28;
+// Estado biológico (0..1), controlado por el juego.
+uniform float flush : hint_range(0.0, 1.0) = 0.0;
+uniform float dirt : hint_range(0.0, 1.0) = 0.0;
+uniform float pale : hint_range(0.0, 1.0) = 0.0;
+// Agua: brillo húmedo, albedo algo más oscuro y regueros que bajan por el cuerpo.
+uniform float wetness : hint_range(0.0, 1.0) = 0.0;
+uniform bool wet_flow = true;
+uniform float wet_speed = 0.32;
+uniform sampler2D wet_normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
+// Espuma pintada con el dedo: máscara L8 proyectada de frente sobre (x, u).
+uniform sampler2D foam_tex : hint_default_black, filter_linear;
+// Vello facial (0 afeitado, 0.5 corta, 1 completa) y pelo rapado.
+uniform float beard = 0.0;
+uniform vec4 beard_color : source_color = vec4(0.12, 0.08, 0.06, 1.0);
+uniform float scalp = 0.0;
+uniform vec4 hair_color : source_color = vec4(0.12, 0.08, 0.06, 1.0);
+#ifndef LITE
+uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform bool has_normal = false;
+uniform float normal_strength : hint_range(0.0, 2.0) = 0.6;
+uniform vec3 wrap = vec3(0.55, 0.28, 0.18);
+uniform vec3 scatter_tint : source_color = vec3(1.0, 0.42, 0.32);
+uniform float rim_amount : hint_range(0.0, 1.0) = 0.18;
+#endif
+
+varying vec4 v_m;
+varying vec3 v_p;
+
+float hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+
+void vertex() {
+	v_m = CUSTOM0;
+	v_p = vec3(CUSTOM1.x, CUSTOM0.z, CUSTOM1.y);
+}
+
+void fragment() {
+	vec3 c = texture(albedo_tex, UV).rgb * tint.rgb * skin_tone.rgb;
+	float l = dot(c, vec3(0.299, 0.587, 0.114));
+	c = mix(c, vec3(l) * vec3(1.02, 1.0, 1.0), pale * 0.35);
+	float redness = clamp((c.r - c.g) * 3.0, 0.0, 1.0);
+	c = mix(c, c * vec3(1.18, 0.86, 0.84), flush * (0.35 + 0.65 * redness));
+	float n = sin(UV.x * 61.0) * sin(UV.y * 47.0) + sin(UV.x * 23.0 + UV.y * 31.0);
+	float smudge = smoothstep(0.4, 1.4, n) * dirt;
+	c = mix(c, c * vec3(0.62, 0.54, 0.46), smudge);
+	float rough = mix(roughness, 0.85, smudge);
+
+	// Barba y pelo rapado: grano fino en el espacio del cuerpo.
+	float grain = hash12(floor(v_p.xz * 900.0 + v_p.y * 300.0));
+	if (beard > 0.0) {
+		float density = beard > 0.75 ? 0.92 : 0.5;
+		float hair = v_m.x * density * mix(0.55, 1.0, grain);
+		c = mix(c, beard_color.rgb, clamp(hair, 0.0, 1.0));
+		rough = mix(rough, 0.7, v_m.x * beard);
+	}
+	if (scalp > 0.0) {
+		c = mix(c, hair_color.rgb, v_m.y * scalp * mix(0.55, 0.9, grain));
+	}
+
+	// Mojado: más oscuro y mucho más brillante.
+	c *= mix(1.0, 0.8, wetness);
+	rough = mix(rough, 0.12, wetness);
+
+	// Espuma.
+	vec2 fuv = vec2((v_p.x + 1.25) / 2.5, 1.0 - (v_p.y + 1.7) / 3.4);
+	float foam = texture(foam_tex, fuv).r;
+	if (foam > 0.01) {
+		vec2 q = v_p.xy * vec2(70.0, 70.0) + vec2(v_p.z * 40.0, 0.0);
+		vec2 cell = fract(q) - 0.5;
+		float r = hash12(floor(q)) * 0.25 + 0.18;
+		float bubble = smoothstep(r, r - 0.08, length(cell));
+		float f = smoothstep(0.15, 0.6, foam) * mix(0.7, 1.0, bubble);
+		c = mix(c, vec3(0.94, 0.96, 0.98), f * 0.92);
+		rough = mix(rough, 0.35, f);
+	}
+	ALBEDO = c;
+	ROUGHNESS = rough;
+
+	vec3 nm = vec3(0.5, 0.5, 1.0);
+	float nd = 0.0;
+#ifndef LITE
+	if (has_normal) {
+		nm = texture(normal_tex, UV).rgb;
+		nd = normal_strength;
+	}
+#endif
+	if (wet_flow && wetness > 0.01) {
+		// Regueros: el mapa de ruido se desplaza hacia abajo por el cuerpo (u - TIME * speed).
+		vec2 wuv = vec2(v_p.x * 2.6 + v_p.z * 1.3, v_p.y * 1.1 + TIME * wet_speed);
+		vec3 wn = texture(wet_normal_tex, wuv).rgb;
+		nm = normalize(nm * 2.0 - 1.0 + (wn * 2.0 - 1.0) * wetness * 0.9) * 0.5 + 0.5;
+		nd = max(nd, 0.8 * wetness);
+	}
+	if (nd > 0.0) {
+		NORMAL_MAP = nm;
+		NORMAL_MAP_DEPTH = nd;
+	}
+#ifndef LITE
+	SPECULAR = specular_amount;
+	float rim = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+	EMISSION = c * scatter_tint * rim * rim_amount * 0.25;
+#else
+	SPECULAR = mix(0.25, 0.6, wetness);
+#endif
+}
+
+#ifndef LITE
+void light() {
+	float ndl = dot(NORMAL, LIGHT);
+	vec3 diffuse = clamp((vec3(ndl) + wrap) / (vec3(1.0) + wrap), 0.0, 1.0);
+	float terminator = clamp(1.0 - abs(ndl) * 2.2, 0.0, 1.0);
+	diffuse *= mix(vec3(1.0), scatter_tint * 1.35, terminator * 0.35);
+	DIFFUSE_LIGHT += diffuse * ATTENUATION * LIGHT_COLOR / PI;
+	vec3 h = normalize(VIEW + LIGHT);
+	float shininess = exp2(10.0 * (1.0 - ROUGHNESS) + 1.0);
+	float spec = pow(clamp(dot(NORMAL, h), 0.0, 1.0), shininess) * (shininess + 8.0) / (8.0 * PI);
+	float fresnel = 0.04 + 0.96 * pow(1.0 - clamp(dot(VIEW, h), 0.0, 1.0), 5.0);
+	float amount = specular_amount + wetness * 0.55;
+	SPECULAR_LIGHT += spec * fresnel * amount * clamp(ndl, 0.0, 1.0) * ATTENUATION * LIGHT_COLOR / PI;
+}
+#endif

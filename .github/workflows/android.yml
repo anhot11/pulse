@@ -54,7 +54,9 @@ jobs:
         if: always()
         with:
           name: capturas-escritorio
-          path: build/desktop
+          path: |
+            build/desktop
+            build/desktop_nico
           if-no-files-found: warn
 
   emulator:

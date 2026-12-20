@@ -1,0 +1,720 @@
+class_name House
+extends Node3D
+## Casa low-poly construida por código: cuatro cuartos en fila (Baño | Dormitorio |
+## Sala | Cocina) separados por tabiques con puerta. El personaje va de uno a otro
+## andando por el pasillo z = 0 y las puertas se abren al acercarse.
+
+const FLOOR_SHADER := preload("res://shaders/floor.gdshader")
+const WALL_SHADER := preload("res://shaders/wall.gdshader")
+const TILE_SHADER := preload("res://shaders/tiles.gdshader")
+const SHADOW_SHADER := preload("res://shaders/contact_shadow.gdshader")
+
+const ROOMS := ["bath", "bedroom", "living", "kitchen"]
+const ROOM_NAMES := {"bath": "Baño", "bedroom": "Dormitorio", "living": "Sala", "kitchen": "Cocina"}
+const CENTER := {"bath": -9.0, "bedroom": -4.5, "living": 0.0, "kitchen": 4.5}
+const HALF := 2.25
+const BACK_Z := -1.8
+const WALL_H := 3.2
+const DOOR_HALF := 0.55
+const DOOR_H := 2.15
+## Cama del dormitorio (centro, cabeza hacia -X).
+const BED_DX := -0.2
+const BED_Z := -1.1
+const BED_LEN := 2.0
+const BED_W := 0.95
+const MATTRESS_TOP := 0.5
+## Mostrador de la cocina (delante del personaje).
+const COUNTER_Z := 0.5
+const COUNTER_H := 0.9
+
+var key_light: DirectionalLight3D
+var fill_light: OmniLight3D
+var rim_light: DirectionalLight3D
+var lamp_light: OmniLight3D
+var env: Environment
+var contact_shadow: MeshInstance3D
+var bed: Node3D
+var blanket: Node3D
+var plate: Node3D
+var shower_head: Node3D
+var closet_doors: Array[Node3D] = []
+var watch: Node3D  # el personaje: las puertas se abren cuando se acerca
+
+var _night := 0.0
+var _doors: Array[Dictionary] = []
+var _windows: Array[StandardMaterial3D] = []
+var _lamp_mats: Array[StandardMaterial3D] = []
+var _cover := 0.0
+var _blanket_x0 := -0.45
+var _blanket_fold: Node3D
+var _closet_open := 0.0
+var _closet_goal := 0.0
+
+
+func _ready() -> void:
+	_build_environment()
+	_build_lights()
+	for id: String in ROOMS:
+		_build_room_shell(id)
+	_build_partitions()
+	_build_bath(CENTER["bath"])
+	_build_bedroom(CENTER["bedroom"])
+	_build_living(CENTER["living"])
+	_build_kitchen(CENTER["kitchen"])
+	contact_shadow = MeshInstance3D.new()
+	var quad := PlaneMesh.new()
+	quad.size = Vector2(0.95, 0.75)
+	contact_shadow.mesh = quad
+	contact_shadow.material_override = _shader_mat(SHADOW_SHADER)
+	contact_shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	contact_shadow.position = Vector3(0, 0.016, 0.02)
+	add_child(contact_shadow)
+	set_night(0.0)
+	refresh_quality()
+
+
+# --- Consultas -----------------------------------------------------------------------
+
+static func room_x(id: String) -> float:
+	return float(CENTER.get(id, 0.0))
+
+
+static func spot(id: String) -> Vector3:
+	return Vector3(room_x(id), 0.0, 0.0)
+
+
+static func room_at(x: float) -> String:
+	var best := "living"
+	var d := 1e9
+	for id: String in ROOMS:
+		var e := absf(x - room_x(id))
+		if e < d:
+			d = e
+			best = id
+	return best
+
+
+func bed_center() -> Vector3:
+	return Vector3(room_x("bedroom") + BED_DX, 0.0, BED_Z)
+
+
+## Origen del personaje tumbado (pies hacia +X) y punto donde se acerca a la cama.
+func lying_origin() -> Vector3:
+	return bed_center() + Vector3(0.81, MATTRESS_TOP + 0.13, 0.0)
+
+
+func bed_approach() -> Vector3:
+	return bed_center() + Vector3(0.35, 0.0, 0.62)
+
+
+func plate_global() -> Vector3:
+	return plate.global_position if plate else Vector3(room_x("kitchen"), COUNTER_H, 0.35)
+
+
+func shower_global() -> Vector3:
+	return shower_head.global_position if shower_head else Vector3(room_x("bath"), 2.0, -0.1)
+
+
+func refresh_quality() -> void:
+	var sh := int(Graphics.q()["shadow"])
+	key_light.shadow_enabled = sh > 0
+	# Sin sombras dinámicas ("blob"), la sombra de contacto hace todo el trabajo.
+	(contact_shadow.material_override as ShaderMaterial).set_shader_parameter("strength", 0.55 if sh > 0 else 0.75)
+
+
+# --- Entorno y luces ---------------------------------------------------------------
+
+func _build_environment() -> void:
+	env = Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color("fff6ec")
+	var sky := Sky.new()
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color("9cc8ff")
+	sky_mat.sky_horizon_color = Color("ffe2c6")
+	sky_mat.ground_bottom_color = Color("6b4a3a")
+	sky_mat.ground_horizon_color = Color("e8c2a4")
+	sky.sky_material = sky_mat
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_energy = 0.55
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_exposure = 1.05
+	env.tonemap_white = 6.0
+	env.glow_enabled = true
+	env.glow_intensity = 0.3
+	env.glow_bloom = 0.03
+	env.glow_hdr_threshold = 1.1
+	env.adjustment_enabled = true
+	env.adjustment_saturation = 1.08
+	env.adjustment_contrast = 1.04
+	var world_env := WorldEnvironment.new()
+	world_env.environment = env
+	add_child(world_env)
+
+
+func _build_lights() -> void:
+	key_light = DirectionalLight3D.new()
+	key_light.light_color = Color("ffe1c2")
+	key_light.light_energy = 1.35
+	key_light.shadow_enabled = true
+	key_light.shadow_blur = 2.0
+	key_light.shadow_bias = 0.03
+	key_light.shadow_normal_bias = 1.2
+	key_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	key_light.directional_shadow_max_distance = 8.0
+	key_light.rotation_degrees = Vector3(-42, 32, 0)
+	add_child(key_light)
+	fill_light = OmniLight3D.new()
+	fill_light.light_color = Color("b9d4ff")
+	fill_light.light_energy = 0.9
+	fill_light.omni_range = 7.0
+	fill_light.omni_attenuation = 0.8
+	fill_light.position = Vector3(-2.0, 1.7, 2.4)
+	add_child(fill_light)
+	rim_light = DirectionalLight3D.new()
+	rim_light.light_color = Color("fff1dd")
+	rim_light.light_energy = 1.0
+	rim_light.rotation_degrees = Vector3(-18, 160, 0)
+	add_child(rim_light)
+	lamp_light = OmniLight3D.new()
+	lamp_light.light_color = Color("ffb36b")
+	lamp_light.light_energy = 0.0
+	lamp_light.omni_range = 3.5
+	add_child(lamp_light)
+
+
+## La luz de relleno acompaña a la cámara de cuarto en cuarto.
+func follow(x: float) -> void:
+	fill_light.position.x = x - 2.0
+
+
+func _process(delta: float) -> void:
+	if watch:
+		var hx := watch.global_position.x
+		for d in _doors:
+			var near := absf(hx - float(d["x"])) < 1.35 and absf(watch.global_position.z) < 1.0
+			var goal := 1.0 if near else 0.0
+			d["open"] = move_toward(float(d["open"]), goal, delta * 2.2)
+			var k := smoothstep(0.0, 1.0, float(d["open"]))
+			(d["node"] as Node3D).rotation.y = k * deg_to_rad(100.0) * float(d["dir"])
+	if absf(_closet_open - _closet_goal) > 0.001:
+		_closet_open = move_toward(_closet_open, _closet_goal, delta * 2.5)
+		var k := smoothstep(0.0, 1.0, _closet_open)
+		for i in closet_doors.size():
+			closet_doors[i].rotation.y = (-1.0 if i == 0 else 1.0) * k * deg_to_rad(105.0)
+
+
+func open_closet(on: bool) -> void:
+	_closet_goal = 1.0 if on else 0.0
+
+
+# --- Utilidades de geometría ------------------------------------------------------------
+
+func _shader_mat(shader: Shader, params := {}) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = shader
+	for k: String in params:
+		m.set_shader_parameter(k, params[k])
+	return m
+
+
+func _mat(c: Color, rough := 0.7, metal := 0.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c
+	m.roughness = rough
+	m.metallic = metal
+	return m
+
+
+func _add(mesh: Mesh, mat: Material, pos: Vector3, parent: Node = null) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.position = pos
+	(parent if parent else self).add_child(mi)
+	return mi
+
+
+func _box(size: Vector3, mat: Material, pos: Vector3, parent: Node = null) -> MeshInstance3D:
+	var b := BoxMesh.new()
+	b.size = size
+	return _add(b, mat, pos, parent)
+
+
+func _cyl(r_top: float, r_bot: float, h: float, mat: Material, pos: Vector3, parent: Node = null, seg := 20) -> MeshInstance3D:
+	var c := CylinderMesh.new()
+	c.top_radius = r_top
+	c.bottom_radius = r_bot
+	c.height = h
+	c.radial_segments = seg
+	c.rings = 1
+	return _add(c, mat, pos, parent)
+
+
+func _sphere(r: float, mat: Material, pos: Vector3, scale_v := Vector3.ONE, parent: Node = null) -> MeshInstance3D:
+	var s := SphereMesh.new()
+	s.radius = r
+	s.height = r * 2.0
+	s.radial_segments = 16
+	s.rings = 8
+	var mi := _add(s, mat, pos, parent)
+	mi.scale = scale_v
+	return mi
+
+
+func _window(x: float, y: float, w: float, h: float) -> void:
+	var frame_mat := _mat(Color("fffaf3"), 0.6)
+	_box(Vector3(w + 0.15, h + 0.15, 0.06), frame_mat, Vector3(x, y, BACK_Z + 0.02))
+	var glass_mat := StandardMaterial3D.new()
+	glass_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	glass_mat.albedo_color = Color("cfe8ff")
+	_windows.append(glass_mat)
+	var glass := QuadMesh.new()
+	glass.size = Vector2(w, h)
+	_add(glass, glass_mat, Vector3(x, y, BACK_Z + 0.06))
+	_box(Vector3(0.04, h, 0.03), frame_mat, Vector3(x, y, BACK_Z + 0.08))
+	_box(Vector3(w, 0.04, 0.03), frame_mat, Vector3(x, y, BACK_Z + 0.08))
+
+
+# --- Estructura ----------------------------------------------------------------------
+
+func _build_room_shell(id: String) -> void:
+	var cx := room_x(id)
+	var floor_mesh := PlaneMesh.new()
+	floor_mesh.size = Vector2(HALF * 2.0, 7.0)
+	var floor_mat: Material
+	var wall_mat: Material
+	match id:
+		"bath":
+			floor_mat = _shader_mat(TILE_SHADER, {"tile_a": Color("dfe7ea"), "tile_b": Color("cfd9de"), "tile_size": 0.3})
+			wall_mat = _shader_mat(TILE_SHADER, {"tile_size": 0.18})
+		"bedroom":
+			floor_mat = _shader_mat(FLOOR_SHADER)
+			wall_mat = _shader_mat(WALL_SHADER, {"top_color": Color("e9e4ff"), "bottom_color": Color("c9c0f4")})
+		"living":
+			floor_mat = _shader_mat(FLOOR_SHADER)
+			wall_mat = _shader_mat(WALL_SHADER)
+		_:
+			floor_mat = _shader_mat(TILE_SHADER, {"tile_a": Color("f3ead8"), "tile_b": Color("e6d9c0"), "tile_size": 0.35, "rough": 0.5})
+			wall_mat = _shader_mat(WALL_SHADER, {"top_color": Color("e8f6ec"), "bottom_color": Color("bfe3cb")})
+	_add(floor_mesh, floor_mat, Vector3(cx, 0, BACK_Z + 3.5))
+	var back := PlaneMesh.new()
+	back.size = Vector2(HALF * 2.0, WALL_H)
+	back.orientation = PlaneMesh.FACE_Z
+	_add(back, wall_mat, Vector3(cx, WALL_H * 0.5, BACK_Z))
+
+
+func _build_partitions() -> void:
+	var wall_mat := _shader_mat(WALL_SHADER, {"top_color": Color("fbf2ea"), "bottom_color": Color("eadbd0")})
+	var trim := _mat(Color("fffaf3"), 0.5)
+	var door_mat := _mat(Color("d9a77c"), 0.55)
+	var front := 1.0
+	var t := 0.12
+	# Tabiques con puerta entre cuartos.
+	for x: float in [-6.75, -2.25, 2.25]:
+		var back_len := (-DOOR_HALF) - BACK_Z
+		_box(Vector3(t, WALL_H, back_len), wall_mat, Vector3(x, WALL_H * 0.5, BACK_Z + back_len * 0.5))
+		var front_len := front - DOOR_HALF
+		_box(Vector3(t, WALL_H, front_len), wall_mat, Vector3(x, WALL_H * 0.5, DOOR_HALF + front_len * 0.5))
+		_box(Vector3(t, WALL_H - DOOR_H, DOOR_HALF * 2.0), wall_mat, Vector3(x, (WALL_H + DOOR_H) * 0.5, 0.0))
+		# Marco.
+		_box(Vector3(t + 0.04, 0.08, DOOR_HALF * 2.0 + 0.16), trim, Vector3(x, DOOR_H + 0.04, 0.0))
+		for s: float in [-1.0, 1.0]:
+			_box(Vector3(t + 0.04, DOOR_H, 0.08), trim, Vector3(x, DOOR_H * 0.5, s * (DOOR_HALF + 0.04)))
+		# Hoja de la puerta (bisagra en el lado del fondo); se abre hacia el cuarto de la derecha.
+		var hinge := Node3D.new()
+		hinge.position = Vector3(x, 0.0, -DOOR_HALF)
+		add_child(hinge)
+		_box(Vector3(0.045, DOOR_H - 0.04, DOOR_HALF * 2.0 - 0.02), door_mat, Vector3(0, (DOOR_H - 0.04) * 0.5, DOOR_HALF), hinge)
+		for s: float in [-1.0, 1.0]:
+			_sphere(0.03, _mat(Color("c9b27a"), 0.3, 0.8), Vector3(s * 0.05, 1.0, DOOR_HALF * 2.0 - 0.12), Vector3.ONE, hinge)
+		_doors.append({"node": hinge, "x": x, "open": 0.0, "dir": 1.0})
+	# Paredes de los extremos.
+	for x: float in [-11.25, 6.75]:
+		_box(Vector3(t, WALL_H, front - BACK_Z), wall_mat, Vector3(x, WALL_H * 0.5, (BACK_Z + front) * 0.5))
+
+
+# --- Baño ------------------------------------------------------------------------------
+
+func _build_bath(cx: float) -> void:
+	var white := _mat(Color("f7f9fa"), 0.25)
+	var chrome := _mat(Color("d5dde2"), 0.18, 0.9)
+	var tiles := _shader_mat(TILE_SHADER, {"tile_a": Color("9fd3e6"), "tile_b": Color("8cc6dc"), "tile_size": 0.15})
+	# Hornacina de la ducha: pared alicatada detrás del personaje y plato de ducha.
+	_box(Vector3(1.6, 2.3, 0.1), tiles, Vector3(cx, 1.15, -0.62))
+	_box(Vector3(1.1, 0.012, 1.0), white, Vector3(cx, 0.006, -0.08))
+	for s: float in [-1.0, 1.0]:
+		_box(Vector3(0.05, 0.05, 1.0), white, Vector3(cx + s * 0.55, 0.025, -0.08))
+	_box(Vector3(1.1, 0.05, 0.05), white, Vector3(cx, 0.025, 0.42))
+	_cyl(0.035, 0.035, 0.012, chrome, Vector3(cx, 0.014, -0.08))
+	# Mampara lateral de cristal.
+	var glass := StandardMaterial3D.new()
+	glass.albedo_color = Color(0.85, 0.95, 1.0, 0.18)
+	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass.roughness = 0.05
+	glass.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_box(Vector3(0.02, 2.0, 0.95), glass, Vector3(cx - 0.8, 1.02, -0.1))
+	_box(Vector3(0.03, 2.0, 0.03), chrome, Vector3(cx - 0.8, 1.02, 0.37))
+	# Columna de ducha: barra vertical, brazo y rociador con agujeros.
+	_cyl(0.014, 0.014, 2.05, chrome, Vector3(cx + 0.42, 1.03, -0.55))
+	_cyl(0.03, 0.03, 0.12, chrome, Vector3(cx + 0.42, 1.0, -0.53))
+	var arm := _cyl(0.012, 0.012, 0.6, chrome, Vector3(cx + 0.21, 2.06, -0.38))
+	arm.rotation = Vector3(0, -atan2(0.42, 0.34), PI * 0.5)
+	shower_head = Node3D.new()
+	shower_head.position = Vector3(cx, 2.02, -0.2)
+	add_child(shower_head)
+	_cyl(0.11, 0.08, 0.035, chrome, Vector3.ZERO, shower_head, 24)
+	var face := _cyl(0.098, 0.098, 0.004, _mat(Color("8a959c"), 0.4, 0.6), Vector3(0, -0.019, 0), shower_head, 24)
+	face.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Lavabo con espejo y grifo.
+	var sx := cx + 1.2
+	_box(Vector3(0.7, 0.75, 0.45), _mat(Color("c6a27f"), 0.6), Vector3(sx, 0.375, BACK_Z + 0.25))
+	_box(Vector3(0.62, 0.06, 0.42), white, Vector3(sx, 0.78, BACK_Z + 0.25))
+	_sphere(0.2, white, Vector3(sx, 0.8, BACK_Z + 0.28), Vector3(1.0, 0.35, 0.8))
+	_cyl(0.012, 0.012, 0.16, chrome, Vector3(sx, 0.88, BACK_Z + 0.1))
+	var spout := _cyl(0.01, 0.01, 0.1, chrome, Vector3(sx, 0.95, BACK_Z + 0.15))
+	spout.rotation.x = PI * 0.5
+	var mirror := StandardMaterial3D.new()
+	mirror.albedo_color = Color("dfe9ef")
+	mirror.metallic = 1.0
+	mirror.roughness = 0.04
+	_box(Vector3(0.62, 0.8, 0.02), _mat(Color("fffaf3"), 0.5), Vector3(sx, 1.5, BACK_Z + 0.012))
+	_box(Vector3(0.56, 0.74, 0.02), mirror, Vector3(sx, 1.5, BACK_Z + 0.03))
+	# Toallero con toalla.
+	_cyl(0.01, 0.01, 0.5, chrome, Vector3(cx - 1.35, 1.35, BACK_Z + 0.08)).rotation.z = PI * 0.5
+	_box(Vector3(0.42, 0.55, 0.03), _mat(Color("ff9e8a"), 0.95), Vector3(cx - 1.35, 1.1, BACK_Z + 0.1))
+	# Planta y alfombrilla.
+	_box(Vector3(0.6, 0.012, 0.4), _mat(Color("7fc8a9"), 1.0), Vector3(cx + 0.95, 0.006, 0.55))
+
+
+# --- Dormitorio ------------------------------------------------------------------------
+
+func _build_bedroom(cx: float) -> void:
+	_window(cx + 0.1, 1.85, 1.0, 0.9)
+	var wood := _mat(Color("c98f63"), 0.55)
+	var dark := _mat(Color("9c6a48"), 0.6)
+	var sheet := _mat(Color("f4f1ff"), 0.9)
+	bed = Node3D.new()
+	bed.position = bed_center()
+	add_child(bed)
+	# Somier, patas, cabecero y colchón con volumen (cantos redondeados).
+	_box(Vector3(BED_LEN + 0.08, 0.16, BED_W + 0.08), wood, Vector3(0, 0.26, 0), bed)
+	for sx: float in [-1.0, 1.0]:
+		for sz: float in [-1.0, 1.0]:
+			_box(Vector3(0.07, 0.2, 0.07), dark, Vector3(sx * BED_LEN * 0.48, 0.1, sz * BED_W * 0.46), bed)
+	_box(Vector3(0.08, 0.95, BED_W + 0.12), wood, Vector3(-BED_LEN * 0.5 - 0.04, 0.6, 0), bed)
+	_box(Vector3(0.08, 0.5, BED_W + 0.12), wood, Vector3(BED_LEN * 0.5 + 0.04, 0.4, 0), bed)
+	var mattress := MeshInstance3D.new()
+	mattress.mesh = _rounded_box(Vector3(BED_LEN, 0.16, BED_W), 0.05)
+	mattress.material_override = sheet
+	mattress.position = Vector3(0, MATTRESS_TOP - 0.08, 0)
+	bed.add_child(mattress)
+	var pillow := MeshInstance3D.new()
+	pillow.mesh = _pillow_mesh(Vector3(0.42, 0.13, 0.62))
+	pillow.material_override = sheet
+	pillow.position = Vector3(-BED_LEN * 0.5 + 0.27, MATTRESS_TOP + 0.05, 0)
+	bed.add_child(pillow)
+	# Manta: se recoge a los pies y se estira hasta el pecho al taparse.
+	blanket = Node3D.new()
+	blanket.position = Vector3(BLANKET_X1, 0, 0)
+	bed.add_child(blanket)
+	_rebuild_blanket()
+	# Mesita de noche con lámpara.
+	var nx := cx + BED_DX - BED_LEN * 0.5 - 0.35
+	_box(Vector3(0.45, 0.55, 0.4), wood, Vector3(nx, 0.275, BED_Z - 0.2))
+	_box(Vector3(0.4, 0.02, 0.36), dark, Vector3(nx, 0.3, BED_Z + 0.0))
+	_cyl(0.02, 0.06, 0.3, wood, Vector3(nx, 0.7, BED_Z - 0.2))
+	var shade := _mat(Color("ffe9c9"), 0.8)
+	shade.emission_enabled = true
+	shade.emission = Color("ffb36b")
+	shade.emission_energy_multiplier = 0.0
+	_lamp_mats.append(shade)
+	_cyl(0.12, 0.19, 0.26, shade, Vector3(nx, 0.95, BED_Z - 0.2))
+	lamp_light.position = Vector3(nx + 0.1, 1.0, BED_Z + 0.2)
+	# Armario de dos puertas (se abre al vestirse).
+	var ax := cx + 1.45
+	_box(Vector3(1.1, 2.1, 0.55), wood, Vector3(ax, 1.05, BACK_Z + 0.3))
+	_box(Vector3(1.14, 0.06, 0.6), dark, Vector3(ax, 2.13, BACK_Z + 0.3))
+	_box(Vector3(1.0, 1.9, 0.02), _mat(Color("5a4a40"), 0.9), Vector3(ax, 1.08, BACK_Z + 0.56))
+	for i in 2:
+		var s := -1.0 if i == 0 else 1.0
+		var hinge := Node3D.new()
+		hinge.position = Vector3(ax + s * 0.53, 0.0, BACK_Z + 0.58)
+		add_child(hinge)
+		_box(Vector3(0.52, 1.96, 0.03), _mat(Color("d9a77c"), 0.5), Vector3(-s * 0.265, 1.06, 0), hinge)
+		_cyl(0.012, 0.012, 0.22, _mat(Color("c9b27a"), 0.3, 0.8), Vector3(-s * 0.48, 1.1, 0.03), hinge)
+		closet_doors.append(hinge)
+	# Ropa colgada dentro (se ve al abrir).
+	for i in 5:
+		var c: Color = [Color("ff8a7a"), Color("7fb8ff"), Color("ffd36b"), Color("8fd3a8"), Color("c49cff")][i]
+		_box(Vector3(0.14, 0.75, 0.38), _mat(c, 0.9), Vector3(ax - 0.36 + i * 0.18, 1.45, BACK_Z + 0.3))
+	# Alfombra.
+	var rug := _cyl(0.9, 0.9, 0.012, _mat(Color("b9b0f0"), 1.0), Vector3(cx + 0.2, 0.006, 0.25), null, 40)
+	rug.scale = Vector3(1.3, 1, 0.75)
+
+
+const BLANKET_X1 := 0.97
+
+
+func _blanket_height(x: float, z: float) -> float:
+	# x relativo al centro de la cama (cabeza en -X). Volumen del cuerpo tumbado.
+	var top := lerpf(0.33, 0.27, smoothstep(-0.2, 0.4, x))
+	top += 0.12 * exp(-pow((x - 0.77) / 0.09, 2.0))
+	var d := absf(z)
+	var f := 1.0 - smoothstep(0.1, 0.47, d)
+	var y := lerpf(0.01, top, f)
+	var fx := smoothstep(0.87, BLANKET_X1, x)
+	return MATTRESS_TOP + lerpf(y, 0.0, fx)
+
+
+func _rebuild_blanket() -> void:
+	for c in blanket.get_children():
+		c.queue_free()
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var nx := 36
+	var nz := 20
+	for i in nx + 1:
+		var x := lerpf(_blanket_x0, BLANKET_X1, float(i) / nx)
+		for j in nz + 3:
+			var z: float
+			var y: float
+			if j == 0 or j == nz + 2:
+				z = (0.53 if j > 0 else -0.53)
+				y = MATTRESS_TOP - 0.13
+			else:
+				z = lerpf(-0.5, 0.5, float(j - 1) / nz)
+				y = _blanket_height(x, z)
+			# Arrugas suaves.
+			y += sin(x * 17.0 + z * 5.0) * 0.006
+			st.set_uv(Vector2(float(i) / nx, float(j) / (nz + 2)))
+			st.add_vertex(Vector3(x - BLANKET_X1, y, z))
+	var row := nz + 3
+	for i in nx:
+		for j in row - 1:
+			var a := i * row + j
+			st.add_index(a)
+			st.add_index(a + row)
+			st.add_index(a + 1)
+			st.add_index(a + 1)
+			st.add_index(a + row)
+			st.add_index(a + row + 1)
+	st.generate_normals()
+	var mat := _mat(Color("8d9bff"), 0.95)
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = mat
+	blanket.add_child(mi)
+	# Embozo: la sábana doblada en el borde superior.
+	var edge: Array[Vector3] = []
+	for j in 25:
+		var z := lerpf(-0.53, 0.53, j / 24.0)
+		var y := MATTRESS_TOP - 0.13 if j == 0 or j == 24 else _blanket_height(_blanket_x0, z)
+		edge.append(Vector3(_blanket_x0 - BLANKET_X1, y + 0.012, z))
+	_blanket_fold = MeshInstance3D.new()
+	(_blanket_fold as MeshInstance3D).mesh = _tube(edge, 0.04)
+	(_blanket_fold as MeshInstance3D).material_override = _mat(Color("f4f1ff"), 0.9)
+	blanket.add_child(_blanket_fold)
+	set_cover(_cover)
+
+
+## Coloca el borde de la manta según dónde queda la cabeza (x relativo a la cama).
+func fit_bed(head_x_rel: float) -> void:
+	_blanket_x0 = head_x_rel + 0.2
+	_rebuild_blanket()
+
+
+## 0 = manta recogida a los pies, 1 = tapado hasta el pecho.
+func set_cover(k: float) -> void:
+	_cover = clampf(k, 0.0, 1.0)
+	var full := BLANKET_X1 - _blanket_x0
+	var s := lerpf(0.28 / full, 1.0, smoothstep(0.0, 1.0, _cover))
+	blanket.scale = Vector3(s, 1.0, 1.0)
+
+
+func cover() -> float:
+	return _cover
+
+
+func _tube(points: Array[Vector3], radius: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var sides := 8
+	for i in points.size():
+		var t := (points[mini(i + 1, points.size() - 1)] - points[maxi(i - 1, 0)]).normalized()
+		var n := t.cross(Vector3.RIGHT).normalized()
+		var b := t.cross(n)
+		for k in sides + 1:
+			var a := TAU * k / sides
+			st.add_vertex(points[i] + (n * cos(a) + b * sin(a)) * radius)
+	var row := sides + 1
+	for i in points.size() - 1:
+		for k in sides:
+			var v := i * row + k
+			st.add_index(v)
+			st.add_index(v + row)
+			st.add_index(v + 1)
+			st.add_index(v + 1)
+			st.add_index(v + row)
+			st.add_index(v + row + 1)
+	st.generate_normals()
+	return st.commit()
+
+
+## Caja con cantos redondeados (superelipsoide), para colchón y cojines.
+func _rounded_box(size: Vector3, r: float) -> ArrayMesh:
+	var s := SphereMesh.new()
+	s.radial_segments = 24
+	s.rings = 12
+	var arr := s.get_mesh_arrays()
+	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var half := size * 0.5
+	for i in v.size():
+		var p := v[i] / 0.5
+		var q := Vector3(signf(p.x) * pow(absf(p.x), 0.18), signf(p.y) * pow(absf(p.y), 0.35), signf(p.z) * pow(absf(p.z), 0.18))
+		v[i] = q * half
+	return _rebuild(v, arr[Mesh.ARRAY_INDEX], r)
+
+
+## Almohada con relieve: forma mullida y hundida en el centro donde apoya la cabeza.
+func _pillow_mesh(size: Vector3) -> ArrayMesh:
+	var s := SphereMesh.new()
+	s.radial_segments = 28
+	s.rings = 14
+	var arr := s.get_mesh_arrays()
+	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var half := size * 0.5
+	for i in v.size():
+		var p := v[i] / 0.5
+		var q := Vector3(signf(p.x) * pow(absf(p.x), 0.45), p.y, signf(p.z) * pow(absf(p.z), 0.45))
+		# Más alta en el centro (relleno) y con las esquinas aplastadas.
+		var edge := maxf(absf(q.x), absf(q.z))
+		q.y *= lerpf(1.0, 0.35, pow(edge, 3.0))
+		# Hueco de la cabeza y costura.
+		if q.y > 0.0:
+			q.y -= 0.32 * exp(-(q.x * q.x * 3.0 + q.z * q.z * 2.2)) * q.y
+		v[i] = q * half
+	return _rebuild(v, arr[Mesh.ARRAY_INDEX], 0.0)
+
+
+func _rebuild(v: PackedVector3Array, idx: PackedInt32Array, _r: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for p in v:
+		st.add_vertex(p)
+	for i in idx:
+		st.add_index(i)
+	st.generate_normals()
+	return st.commit()
+
+
+# --- Sala ------------------------------------------------------------------------------
+
+func _build_living(cx: float) -> void:
+	_window(cx - 1.05, 1.85, 1.1, 0.9)
+	var sofa := _mat(Color("ff9e7a"), 0.9)
+	var sofa_d := _mat(Color("e9805e"), 0.9)
+	# Sofá contra la pared.
+	var sofa_n := Node3D.new()
+	sofa_n.position = Vector3(cx + 1.0, 0, BACK_Z + 0.5)
+	add_child(sofa_n)
+	var seat := MeshInstance3D.new()
+	seat.mesh = _rounded_box(Vector3(1.7, 0.42, 0.8), 0.06)
+	seat.material_override = sofa
+	seat.position = Vector3(0, 0.25, 0.05)
+	sofa_n.add_child(seat)
+	var back := MeshInstance3D.new()
+	back.mesh = _rounded_box(Vector3(1.7, 0.6, 0.25), 0.06)
+	back.material_override = sofa_d
+	back.position = Vector3(0, 0.66, -0.3)
+	sofa_n.add_child(back)
+	for s: float in [-1.0, 1.0]:
+		var arm := MeshInstance3D.new()
+		arm.mesh = _rounded_box(Vector3(0.22, 0.55, 0.8), 0.06)
+		arm.material_override = sofa_d
+		arm.position = Vector3(s * 0.85, 0.36, 0.05)
+		sofa_n.add_child(arm)
+	var cushion := MeshInstance3D.new()
+	cushion.mesh = _pillow_mesh(Vector3(0.4, 0.14, 0.4))
+	cushion.material_override = _mat(Color("ffd36b"), 0.9)
+	cushion.position = Vector3(-0.5, 0.62, -0.1)
+	cushion.rotation = Vector3(-1.2, 0.3, 0)
+	sofa_n.add_child(cushion)
+	# Alfombra redonda (zona de juego con la pelota).
+	_cyl(1.05, 1.05, 0.012, _mat(Color("7fc8a9"), 1.0), Vector3(cx, 0.006, 0.15), null, 48)
+	_cyl(0.78, 0.78, 0.014, _mat(Color("a8dcc5"), 1.0), Vector3(cx, 0.007, 0.15), null, 48)
+	# Planta.
+	_cyl(0.2, 0.15, 0.36, _mat(Color("e07a5f")), Vector3(cx - 1.75, 0.18, -1.2))
+	var leaf_mat := _mat(Color("5bab6b"), 0.7)
+	for i in 7:
+		var a := TAU * i / 7.0
+		var m := _sphere(0.16, leaf_mat, Vector3(cx - 1.75 + cos(a) * 0.12, 0.62 + (i % 3) * 0.08, -1.2 + sin(a) * 0.12), Vector3(1, 1.3, 1))
+		m.rotation = Vector3(sin(a) * 0.5, a, cos(a) * 0.5)
+	# Estantería con libros.
+	_box(Vector3(0.9, 0.04, 0.25), _mat(Color("c98f63")), Vector3(cx - 0.2, 1.55, BACK_Z + 0.13))
+	for i in 8:
+		var c: Color = [Color("ff8a7a"), Color("7fb8ff"), Color("ffd36b"), Color("8fd3a8")][i % 4]
+		_box(Vector3(0.06, 0.2 + (i % 3) * 0.03, 0.18), _mat(c, 0.8), Vector3(cx - 0.55 + i * 0.09, 1.68 + (i % 3) * 0.015, BACK_Z + 0.13))
+
+
+# --- Cocina ----------------------------------------------------------------------------
+
+func _build_kitchen(cx: float) -> void:
+	_window(cx - 0.9, 1.9, 0.9, 0.7)
+	var front_mat := _mat(Color("8fd3a8"), 0.55)
+	var top_mat := _mat(Color("f5f1ea"), 0.3)
+	var steel := _mat(Color("cfd6da"), 0.25, 0.85)
+	# Encimera del fondo con fogones, fregadero, armarios altos y nevera.
+	_box(Vector3(3.4, 0.86, 0.6), front_mat, Vector3(cx + 0.2, 0.43, BACK_Z + 0.3))
+	_box(Vector3(3.44, 0.04, 0.64), top_mat, Vector3(cx + 0.2, 0.88, BACK_Z + 0.31))
+	_box(Vector3(3.4, 0.5, 0.012), _shader_mat(TILE_SHADER, {"tile_a": Color("ffffff"), "tile_b": Color("eef4f2"), "tile_size": 0.12}), Vector3(cx + 0.2, 1.15, BACK_Z + 0.006))
+	_box(Vector3(1.6, 0.6, 0.35), front_mat, Vector3(cx + 0.9, 2.05, BACK_Z + 0.18))
+	for i in 4:
+		_cyl(0.09, 0.09, 0.012, _mat(Color("333333"), 0.5), Vector3(cx + 0.6 + (i % 2) * 0.25, 0.906, BACK_Z + 0.2 + (i / 2) * 0.22))
+	_box(Vector3(0.5, 0.02, 0.36), steel, Vector3(cx - 0.4, 0.9, BACK_Z + 0.3))
+	_box(Vector3(0.7, 1.9, 0.65), _mat(Color("f2f4f5"), 0.3), Vector3(cx + 1.75, 0.95, BACK_Z + 0.33))
+	_box(Vector3(0.03, 0.5, 0.03), steel, Vector3(cx + 1.45, 1.2, BACK_Z + 0.68))
+	# Isla delante del personaje con el plato.
+	_box(Vector3(1.4, COUNTER_H - 0.04, 0.5), _mat(Color("c98f63"), 0.55), Vector3(cx, (COUNTER_H - 0.04) * 0.5, COUNTER_Z))
+	_box(Vector3(1.5, 0.04, 0.58), top_mat, Vector3(cx, COUNTER_H - 0.02, COUNTER_Z))
+	plate = Node3D.new()
+	plate.position = Vector3(cx - 0.14, COUNTER_H + 0.005, COUNTER_Z - 0.12)
+	add_child(plate)
+	var plate_mat := _mat(Color("ffffff"), 0.2)
+	_cyl(0.13, 0.09, 0.018, plate_mat, Vector3(0, 0.009, 0), plate, 32)
+	_cyl(0.1, 0.1, 0.004, _mat(Color("f3f3f8"), 0.25), Vector3(0, 0.019, 0), plate, 32)
+	# Vaso y frutero de decoración.
+	var glass := StandardMaterial3D.new()
+	glass.albedo_color = Color(0.85, 0.95, 1.0, 0.35)
+	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass.roughness = 0.05
+	_cyl(0.035, 0.03, 0.12, glass, Vector3(cx + 0.25, COUNTER_H + 0.06, COUNTER_Z - 0.1))
+	_cyl(0.14, 0.09, 0.07, _mat(Color("e07a5f"), 0.6), Vector3(cx + 0.55, COUNTER_H + 0.035, COUNTER_Z + 0.05))
+	for i in 3:
+		_sphere(0.045, _mat([Color("ff5a4a"), Color("ffd34a"), Color("8fd34a")][i], 0.5), Vector3(cx + 0.5 + i * 0.05, COUNTER_H + 0.09, COUNTER_Z + 0.03 + (i % 2) * 0.04))
+
+
+# --- Día / noche -------------------------------------------------------------------------
+
+func set_night(t: float) -> void:
+	_night = clampf(t, 0.0, 1.0)
+	key_light.light_energy = lerpf(1.35, 0.12, _night)
+	key_light.light_color = Color("ffe1c2").lerp(Color("8fa8ff"), _night)
+	fill_light.light_energy = lerpf(0.9, 0.35, _night)
+	fill_light.light_color = Color("b9d4ff").lerp(Color("5a6fd6"), _night)
+	rim_light.light_energy = lerpf(1.0, 0.5, _night)
+	rim_light.light_color = Color("fff1dd").lerp(Color("7f9cff"), _night)
+	lamp_light.light_energy = lerpf(0.0, 1.6, _night)
+	env.ambient_light_energy = lerpf(0.55, 0.18, _night)
+	env.background_color = Color("fff6ec").lerp(Color("1d2340"), _night)
+	for w in _windows:
+		w.albedo_color = Color("cfe8ff").lerp(Color("243063"), _night)
+	for m in _lamp_mats:
+		m.emission_energy_multiplier = lerpf(0.0, 2.5, _night)
+
+
+func get_night() -> float:
+	return _night

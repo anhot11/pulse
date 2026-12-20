@@ -29,17 +29,28 @@ echo "::group::tests"
 "$GODOT" --headless -s res://tests/test_biosim.gd
 echo "::endgroup::"
 
-echo "::group::autotest escritorio"
-OUT="$ROOT/build/desktop"
-rm -rf "$OUT"; mkdir -p "$OUT"
-set +e
-timeout 300 xvfb-run -a -s "-screen 0 1280x1400x24" "$GODOT" --rendering-method gl_compatibility --rendering-driver opengl3 \
-  --resolution 540x1170 --position 0,0 -- --autotest --label=desktop "--out=$OUT" 2>&1 | tee "$OUT/run.log"
-set -e
-echo "::endgroup::"
-grep -q "PULSE_AUTOTEST_DONE ok=true" "$OUT/run.log"
-if grep -E "SCRIPT ERROR|USER SCRIPT ERROR" "$OUT/run.log"; then
-  echo "::error::errores de script durante el autotest"
-  exit 1
-fi
-ls -la "$OUT"
+run_autotest() {
+  local label="$1"; shift
+  local out="$ROOT/build/$label"
+  rm -rf "$out"; mkdir -p "$out"
+  echo "::group::autotest $label"
+  set +e
+  timeout 420 xvfb-run -a -s "-screen 0 1280x1400x24" "$GODOT" --rendering-method gl_compatibility --rendering-driver opengl3 \
+    --resolution 540x1170 --position 0,0 -- --autotest "--label=$label" "--out=$out" "$@" 2>&1 | tee "$out/run.log"
+  set -e
+  echo "::endgroup::"
+  if ! grep -q "PULSE_AUTOTEST_DONE ok=true" "$out/run.log"; then
+    echo "::error::autotest $label falló: $(grep -E 'PULSE_AUTOTEST_DONE|PULSE_CHECK_FAIL' "$out/run.log" | head -5 | tr '\n' ' ')"
+    return 1
+  fi
+  if grep -E "SCRIPT ERROR|USER SCRIPT ERROR|SHADER ERROR" "$out/run.log"; then
+    echo "::error::errores de script o shader durante el autotest $label"
+    return 1
+  fi
+  ls -la "$out"
+}
+
+status=0
+run_autotest desktop --character=lia || status=1
+run_autotest desktop_nico --character=nico || status=1
+exit $status

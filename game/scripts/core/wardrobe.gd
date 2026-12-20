@@ -1,0 +1,348 @@
+class_name Wardrobe
+extends RefCounted
+## Catálogo de ropa, peinados y rasgos para Lía (f) y Nico (m).
+##
+## Slots: underwear, top, bottom, full_body, footwear, accessories (lista).
+## Tipos de prenda (kind):
+##   shell  piezas generadas sobre la piel (ver GarmentShape) que comparten el skin del cuerpo
+##   tube   falda/vestido: tubo generado y pesado a pelvis y muslos
+##   mh     prenda MakeHuman horneada en el GLB (con su máscara de ocultación)
+##   acc    accesorio rígido en un hueso (gafas, collar, gorro)
+## Capas (offset sobre la piel, en metros): underwear < swim < tight < bottom < top < outer.
+
+const SLOTS := ["underwear", "top", "bottom", "full_body", "footwear", "accessories"]
+const SLOT_NAMES := {"underwear": "Interior", "top": "Arriba", "bottom": "Abajo", "full_body": "Completo",
+	"footwear": "Calzado", "accessories": "Accesorios"}
+const LAYERS := {"underwear": 0.0025, "swim": 0.003, "tight": 0.004, "bottom": 0.006, "top": 0.008, "outer": 0.014}
+const FABRIC := {"cotton": 0, "denim": 1, "lycra": 2, "satin": 3, "lace": 4, "mesh": 5, "knit": 6}
+const SETS := ["daily", "swim", "sleep"]
+const SET_NAMES := {"daily": "Diario", "swim": "Baño", "sleep": "Dormir"}
+
+const PALETTE := ["f4f1ea", "1f1f24", "e4572e", "f2a541", "f7d6e0", "c0396b", "7b2d8b", "3a5a9b",
+	"4d9de0", "6cc4a1", "2e7d4f", "8a6a4f", "c9b79c", "5c6370", "b8c4d6", "ffd23f"]
+
+const HAIR := {
+	"f": ["long01", "bob01", "bob02", "braid01", "ponytail01", "afro01", "short03", "short04"],
+	"m": ["short02", "short01", "short03", "short04", "bob01", "bob02", "long01", "afro01"],
+}
+const HAIR_NAMES := {"long01": "Melena larga", "bob01": "Bob", "bob02": "Bob ondulado", "braid01": "Trenza",
+	"ponytail01": "Coleta", "afro01": "Afro", "short01": "Corto clásico", "short02": "Corto despeinado",
+	"short03": "Pixie", "short04": "Corto lateral", "buzz": "Rapado", "bald": "Calvo"}
+## Luminancia media (sRGB) de cada textura de pelo: base del recoloreado.
+const HAIR_LUM := {"afro01": 0.031, "bob01": 0.131, "bob02": 0.593, "braid01": 0.080, "long01": 0.131,
+	"ponytail01": 0.252, "short01": 0.106, "short02": 0.249, "short03": 0.228, "short04": 0.141}
+const HAIR_COLORS := ["natural", "0e0b0a", "3b2417", "6b4226", "a0703f", "d9b26f", "efd9a7", "b5432d",
+	"8c8c8c", "e8e6e1", "c04a8a", "3d6fd1"]
+const SKIN_TONES := [
+	{"name": "Muy clara", "tint": Color(1.08, 1.04, 1.0)},
+	{"name": "Clara", "tint": Color(1, 1, 1)},
+	{"name": "Media", "tint": Color(0.86, 0.77, 0.69)},
+	{"name": "Morena", "tint": Color(0.7, 0.56, 0.46)},
+	{"name": "Oscura", "tint": Color(0.5, 0.38, 0.3)},
+	{"name": "Muy oscura", "tint": Color(0.36, 0.26, 0.21)},
+]
+const EYE_COLORS := ["natural", "5a3720", "8a6a2e", "4f7a3a", "4a86b8", "7d8c99", "1e1410"]
+const BEARDS := ["Afeitado", "Barba corta", "Barba completa"]
+
+## Prendas MakeHuman horneadas en cada GLB.
+const MH := {
+	"f_mh_casual1": {"mesh": "female_casualsuit01", "name": "Casual MH 1"},
+	"f_mh_casual2": {"mesh": "female_casualsuit02", "name": "Casual MH 2"},
+	"f_mh_elegant": {"mesh": "female_elegantsuit01", "name": "Elegante MH"},
+	"f_mh_sport": {"mesh": "female_sportsuit01", "name": "Chándal MH"},
+	"m_mh_casual1": {"mesh": "male_casualsuit01", "name": "Casual MH 1"},
+	"m_mh_casual2": {"mesh": "male_casualsuit02", "name": "Casual MH 2"},
+	"m_mh_casual3": {"mesh": "male_casualsuit03", "name": "Casual MH 3"},
+	"m_mh_work": {"mesh": "male_worksuit01", "name": "Trabajo MH"},
+}
+
+
+## Todas las prendas: id -> definición. Las formas dependen del cuerpo (BodyMap).
+static func items() -> Dictionary:
+	var d := {}
+	# --- Ropa interior -----------------------------------------------------------
+	_add(d, "f_uw_cotton", "Algodón", "underwear", "f", [_bra("underwear", "cotton"), _brief_f("underwear", "cotton")],
+		["f4f1ea", "f7d6e0"], {"trim": 1, "trim_w": 0.012})
+	_add(d, "f_uw_lace", "Encaje", "underwear", "f", [_bra("underwear", "lace"), _brief_f("underwear", "lace")],
+		["1f1f24", "3a2a3a"], {"trim": 2, "trim_w": 0.022})
+	_add(d, "f_uw_sport", "Deportiva", "underwear", "f", [_sport_bra("underwear"), _boyshort("underwear")],
+		["5c6370", "4d9de0"], {"pattern": 5})
+	_add(d, "f_uw_satin", "Satén", "underwear", "f", [_bra("underwear", "satin"), _brief_f("underwear", "satin")],
+		["c0396b", "f7d6e0"], {"trim": 2, "trim_w": 0.016})
+	_add(d, "m_uw_boxer", "Bóxer", "underwear", "m", [_boxer("underwear", "cotton", 0.14)], ["3a5a9b", "1f1f24"], {"band": true})
+	_add(d, "m_uw_brief", "Slip", "underwear", "m", [_brief_m("underwear", "cotton")], ["f4f1ea", "5c6370"], {"band": true})
+	_add(d, "m_uw_rib", "Bóxer canalé", "underwear", "m", [_boxer("underwear", "knit", 0.12)], ["5c6370", "1f1f24"], {"band": true})
+	_add(d, "m_uw_satin", "Bóxer satén", "underwear", "m", [_boxer("underwear", "satin", 0.2)], ["1f1f24", "c0396b"], {})
+	# --- Arriba --------------------------------------------------------------------
+	for g in ["f", "m"]:
+		_add(d, g + "_tee", "Camiseta", "top", g, [_tee(0.28)], ["f4f1ea", "e4572e"], {})
+		_add(d, g + "_tank", "Tirantes", "top", g, [_tank()], ["4d9de0", "f4f1ea"], {})
+		_add(d, g + "_hoodie", "Sudadera", "top", g, [_sweat()], ["6cc4a1", "2e7d4f"], {"band_hem": true})
+	_add(d, "f_sporttop", "Top deportivo", "top", "f", [_crop()], ["1f1f24", "e4572e"], {"pattern": 5})
+	_add(d, "f_satin_shirt", "Camisa satén", "top", "f", [_shirt("satin", true)], ["f7d6e0", "c0396b"], {})
+	_add(d, "f_tulle", "Blusa de tul", "top", "f", [_blouse_tulle()], ["1f1f24", "1f1f24"], {})
+	_add(d, "m_shirt", "Camisa", "top", "m", [_shirt("cotton", false)], ["b8c4d6", "3a5a9b"], {"pattern": 2})
+	_add(d, "m_mesh", "Camiseta malla", "top", "m", [_mesh_tee()], ["1f1f24", "1f1f24"], {})
+	_add(d, "m_polo", "Polo", "top", "m", [_polo()], ["2e7d4f", "f4f1ea"], {"trim": 1, "trim_w": 0.025})
+	# --- Abajo ---------------------------------------------------------------------
+	for g in ["f", "m"]:
+		_add(d, g + "_jeans", "Vaqueros", "bottom", g, [_pants("denim", 0.97, 0.27 if g == "f" else 0.25)], ["3a5a9b", "8a6a4f"], {"belt": true})
+		_add(d, g + "_joggers", "Joggers", "bottom", g, [_pants("knit", 0.95, 0.3)], ["5c6370", "f4f1ea"], {"pattern": 5, "belt": true})
+	_add(d, "f_shorts", "Shorts", "bottom", "f", [_pants("denim", 0.17, 0.26)], ["4d9de0", "8a6a4f"], {})
+	_add(d, "f_leggings", "Leggings", "bottom", "f", [_pants("lycra", 1.0, 0.33, "tight")], ["1f1f24", "7b2d8b"], {})
+	_add(d, "f_skirt", "Falda", "bottom", "f", [_skirt(-0.5, 0.14)], ["e4572e", "1f1f24"], {"pattern": 2})
+	_add(d, "m_shorts", "Shorts", "bottom", "m", [_pants("cotton", 0.3, 0.26)], ["c9b79c", "5c6370"], {"belt": true})
+	_add(d, "m_tights", "Mallas", "bottom", "m", [_pants("lycra", 0.95, 0.3, "tight")], ["1f1f24", "4d9de0"], {"pattern": 5})
+	_add(d, "m_bermuda", "Bermudas", "bottom", "m", [_pants("cotton", 0.45, 0.26)], ["2e7d4f", "c9b79c"], {"pattern": 2})
+	# --- Completo ------------------------------------------------------------------
+	for id: String in MH:
+		var g := id.substr(0, 1)
+		_add(d, id, MH[id]["name"], "full_body", g, [], ["ffffff", "ffffff"], {"kind": "mh", "mh": MH[id]["mesh"]})
+	_add(d, "f_dress", "Vestido", "full_body", "f", [_bodice(), _skirt(-0.75, 0.2)], ["7b2d8b", "f7d6e0"], {"pattern": 3})
+	_add(d, "f_swimsuit", "Bañador", "full_body", "f", [_swimsuit()], ["4d9de0", "f4f1ea"], {"swim": true, "pattern": 5})
+	_add(d, "f_bikini", "Bikini", "full_body", "f", [_bra("swim", "lycra"), _brief_f("swim", "lycra")], ["e4572e", "f2a541"], {"swim": true, "pattern": 3})
+	_add(d, "f_pajama", "Pijama", "full_body", "f", [_pj_top(), _pants("cotton", 0.96, 0.32)], ["b8c4d6", "f4f1ea"], {"sleep": true, "pattern": 2})
+	_add(d, "f_nightgown", "Camisón", "full_body", "f", [_bodice_satin(), _skirt(-0.85, 0.18)], ["f7d6e0", "f4f1ea"], {"sleep": true, "trim": 2, "trim_w": 0.02})
+	_add(d, "m_pajama", "Pijama", "full_body", "m", [_pj_top(), _pants("cotton", 0.96, 0.3)], ["3a5a9b", "b8c4d6"], {"sleep": true, "pattern": 2})
+	_add(d, "m_trunks", "Bañador short", "full_body", "m", [_pants("lycra", 0.22, 0.24, "swim")], ["e4572e", "f4f1ea"], {"swim": true, "pattern": 1})
+	_add(d, "m_swimbrief", "Slip de baño", "full_body", "m", [_brief_m("swim", "lycra")], ["3a5a9b", "f2a541"], {"swim": true, "pattern": 5})
+	# --- Calzado -------------------------------------------------------------------
+	for g in ["f", "m"]:
+		_add(d, g + "_socks", "Calcetines", "footwear", g, [_socks()], ["f4f1ea", "e4572e"], {"trim": 1, "trim_w": 0.02})
+		for k in [1, 2, 3]:
+			_add(d, "%s_shoes%d" % [g, k], "Zapatos %d" % k, "footwear", g, [], ["ffffff", "ffffff"], {"kind": "mh", "mh": "shoes%02d" % k})
+	# --- Accesorios ----------------------------------------------------------------
+	_add(d, "glasses", "Gafas", "accessories", "u", [], ["1f1f24", "b8c4d6"], {"kind": "acc", "acc": "glasses"})
+	_add(d, "necklace", "Collar", "accessories", "u", [], ["f2a541", "f4f1ea"], {"kind": "acc", "acc": "necklace"})
+	_add(d, "beanie", "Gorro", "accessories", "u", [], ["e4572e", "f4f1ea"], {"kind": "acc", "acc": "beanie"})
+	return d
+
+
+static var _cache := {}
+
+
+static func item(id: String) -> Dictionary:
+	if _cache.is_empty():
+		_cache = items()
+	return _cache.get(id, {})
+
+
+static func for_slot(slot: String, gender: String) -> Array[String]:
+	if _cache.is_empty():
+		_cache = items()
+	var out: Array[String] = []
+	for id: String in _cache:
+		var it: Dictionary = _cache[id]
+		if it["slot"] == slot and (it["gender"] == gender or it["gender"] == "u"):
+			out.append(id)
+	return out
+
+
+static func _add(d: Dictionary, id: String, name: String, slot: String, gender: String, parts: Array,
+		colors: Array, extra: Dictionary) -> void:
+	var it := {"id": id, "name": name, "slot": slot, "gender": gender, "parts": parts, "colors": colors,
+		"kind": "shell", "swim": false, "sleep": false}
+	for p: Dictionary in parts:
+		if p.get("tube", false):
+			it["kind"] = "shell"  # mezcla de piezas: el constructor decide por pieza
+	it.merge(extra, true)
+	# Bañadores y pijamas sustituyen a la ropa interior.
+	it["replaces_underwear"] = it["swim"] or it["sleep"]
+	d[id] = it
+
+
+## Estado inicial de cada conjunto para un género.
+static func default_set(set_name: String, g: String) -> Dictionary:
+	var s := {"underwear": g + ("_uw_cotton" if g == "f" else "_uw_boxer"), "top": "", "bottom": "",
+		"full_body": "", "footwear": "", "accessories": [], "colors": {}}
+	match set_name:
+		"daily":
+			s["top"] = g + "_tee"
+			s["bottom"] = g + "_jeans"
+			s["footwear"] = g + "_shoes1"
+		"swim":
+			s["full_body"] = "f_swimsuit" if g == "f" else "m_trunks"
+		"sleep":
+			s["full_body"] = "f_pajama" if g == "f" else "m_pajama"
+			s["footwear"] = g + "_socks"
+	return s
+
+
+static func default_style(g: String) -> Dictionary:
+	var sets := {}
+	for s: String in SETS:
+		sets[s] = default_set(s, g)
+	return {"hair": HAIR[g][0], "hair_color": "natural", "skin": 1, "eyes": "natural", "beard": 0 if g == "f" else 1,
+		"sets": sets}
+
+
+## Equipar una prenda respetando la exclusividad de slots. Devuelve el conjunto nuevo.
+static func equip(set_state: Dictionary, id: String) -> Dictionary:
+	var s := set_state.duplicate(true)
+	var it := item(id)
+	if it.is_empty():
+		return s
+	var slot: String = it["slot"]
+	if slot == "accessories":
+		var acc: Array = s.get("accessories", [])
+		if id in acc:
+			acc.erase(id)
+		else:
+			acc.append(id)
+		s["accessories"] = acc
+		return s
+	if s.get(slot, "") == id and slot != "underwear":
+		s[slot] = ""  # tocar otra vez quita la prenda
+		return s
+	s[slot] = id
+	if slot == "full_body":
+		s["top"] = ""
+		s["bottom"] = ""
+	elif slot == "top" or slot == "bottom":
+		s["full_body"] = ""
+	return s
+
+
+## Lista final de prendas visibles de un conjunto (con la ropa interior siempre puesta
+## salvo que la sustituya un bañador o pijama).
+static func resolve(set_state: Dictionary) -> Array[String]:
+	var out: Array[String] = []
+	var full := str(set_state.get("full_body", ""))
+	var replaces := full != "" and bool(item(full).get("replaces_underwear", false))
+	for slot: String in SLOTS:
+		if slot == "accessories":
+			for a: String in set_state.get("accessories", []):
+				if not item(a).is_empty():
+					out.append(a)
+			continue
+		var id := str(set_state.get(slot, ""))
+		if id == "" or item(id).is_empty():
+			continue
+		if slot == "underwear" and replaces:
+			continue
+		out.append(id)
+	return out
+
+
+# --- Formas (dependen de los puntos de referencia del cuerpo) ---------------------
+
+static func _part(layer: String, fabric: String, shape: Callable, extra := {}) -> Dictionary:
+	var p := {"layer": layer, "fabric": FABRIC[fabric], "shape": shape}
+	p.merge(extra, true)
+	return p
+
+
+static func _bra(layer: String, fabric: String) -> Dictionary:
+	return _part(layer, fabric, func(m: BodyMap) -> Dictionary:
+		var ub := m.underbust_u
+		return {
+			"hem": [ub - 0.035], "neck": [ub + 0.012],
+			"cups": [0.085, 0.125, 0.115],
+			"straps": [[[0.0, 0.075, "bust", 1], [0.02, 0.17, "bust", 1], [m.shoulder.x * 0.55, m.shoulder.y + 0.05, "", 2],
+				[m.shoulder.x * 0.5, ub + 0.2, "", 0], [m.shoulder.x * 0.48, 0.0, "under", 0]]],
+		})
+
+
+static func _sport_bra(layer: String) -> Dictionary:
+	return _part(layer, "lycra", func(m: BodyMap) -> Dictionary:
+		return {"hem": [m.underbust_u - 0.05], "neck": [m.bust.y + 0.1, -0.02, 0.1, 0.0], "armhole": 0.15, "vee": [0.05, 0.1]})
+
+
+static func _brief_f(layer: String, fabric: String) -> Dictionary:
+	return _part(layer, fabric, func(_m: BodyMap) -> Dictionary:
+		return {"waist": [0.15, 0.0, 0.03, 0.0], "brief": [-0.092, 0.04, 1.2, 0.25]})
+
+
+static func _boyshort(layer: String) -> Dictionary:
+	return _part(layer, "lycra", func(_m: BodyMap) -> Dictionary:
+		return {"waist": [0.2, 0.0, 0.02, 0.0], "leg": 0.07})
+
+
+static func _brief_m(layer: String, fabric: String) -> Dictionary:
+	return _part(layer, fabric, func(_m: BodyMap) -> Dictionary:
+		return {"waist": [0.14, 0.0, 0.03, 0.0], "brief": [-0.11, 0.05, 0.95, 0.22]})
+
+
+static func _boxer(layer: String, fabric: String, leg: float) -> Dictionary:
+	return _part(layer, fabric, func(_m: BodyMap) -> Dictionary:
+		return {"waist": [0.22, 0.0, 0.02, 0.0], "leg": leg}, {"band": [0.19, 0.025]})
+
+
+static func _tee(sleeve: float) -> Dictionary:
+	return _part("top", "cotton", func(_m: BodyMap) -> Dictionary:
+		return {"neck": [0.95, -0.05, 0.02, 0.0], "sleeve": sleeve, "hem": [-0.02]})
+
+
+static func _tank() -> Dictionary:
+	return _part("top", "knit", func(_m: BodyMap) -> Dictionary:
+		return {"neck": [0.9, -0.13, -0.03, 0.0], "armhole": 0.12, "hem": [-0.02]})
+
+
+static func _crop() -> Dictionary:
+	return _part("top", "lycra", func(m: BodyMap) -> Dictionary:
+		return {"neck": [0.9, -0.09, 0.0, 0.0], "armhole": 0.13, "hem": [m.underbust_u - 0.07]})
+
+
+static func _sweat() -> Dictionary:
+	return _part("outer", "knit", func(_m: BodyMap) -> Dictionary:
+		return {"neck": [0.97, -0.03, 0.02, 0.0], "sleeve": 0.97, "hem": [-0.08]}, {"band": [-0.05, 0.03]})
+
+
+static func _shirt(fabric: String, vee: bool) -> Dictionary:
+	return _part("top", fabric, func(_m: BodyMap) -> Dictionary:
+		var s := {"neck": [0.97, -0.02, 0.02, 0.0], "sleeve": 0.93, "hem": [-0.06]}
+		if vee:
+			s["vee"] = [0.2, 0.12]
+		return s)
+
+
+static func _blouse_tulle() -> Dictionary:
+	return _part("top", "mesh", func(_m: BodyMap) -> Dictionary:
+		return {"neck": [0.96, -0.03, 0.02, 0.0], "sleeve": 0.9, "hem": [0.0], "sheer": "sleeves"}, {"sheer_opacity": 0.32})
+
+
+static func _mesh_tee() -> Dictionary:
+	return _part("top", "mesh", func(_m: BodyMap) -> Dictionary:
+		return {"neck": [0.95, -0.05, 0.02, 0.0], "sleeve": 0.26, "hem": [-0.02], "sheer": "all"}, {"sheer_opacity": 0.45})
+
+
+static func _polo() -> Dictionary:
+	return _part("top", "cotton", func(_m: BodyMap) -> Dictionary:
+		return {"neck": [0.99, -0.02, 0.02, 0.0], "vee": [0.1, 0.05], "sleeve": 0.3, "hem": [-0.04]})
+
+
+static func _pants(fabric: String, leg: float, waist: float, layer := "bottom") -> Dictionary:
+	var band := [waist - 0.025, 0.022]
+	return _part(layer, fabric, func(_m: BodyMap) -> Dictionary:
+		return {"waist": [waist, -0.02, 0.03, 0.0], "leg": leg}, {"band": band})
+
+
+static func _skirt(hem_u: float, flare: float) -> Dictionary:
+	return {"layer": "top", "fabric": FABRIC["cotton"], "tube": true, "hem_u": hem_u, "flare": flare}
+
+
+static func _bodice() -> Dictionary:
+	return _part("top", "cotton", func(m: BodyMap) -> Dictionary:
+		return {"neck": [0.88, -0.12, 0.0, 0.0], "armhole": 0.12, "hem": [m.waist_u - 0.05]})
+
+
+static func _bodice_satin() -> Dictionary:
+	return _part("top", "satin", func(m: BodyMap) -> Dictionary:
+		return {"neck": [m.bust.y + 0.09, 0.0, 0.0, 0.0], "hem": [m.waist_u - 0.05],
+			"straps": [[[0.0, 0.08, "bust", 1], [0.02, 0.17, "bust", 1], [m.shoulder.x * 0.55, m.shoulder.y + 0.05, "", 2],
+				[m.shoulder.x * 0.5, m.bust.y + 0.05, "", 0]]], "strap_r": 0.016})
+
+
+static func _swimsuit() -> Dictionary:
+	return _part("swim", "lycra", func(_m: BodyMap) -> Dictionary:
+		return {"neck": [0.86, -0.13, -0.1, 0.0], "armhole": 0.13, "brief": [-0.092, 0.04, 1.2, 0.25]})
+
+
+static func _pj_top() -> Dictionary:
+	return _part("top", "cotton", func(_m: BodyMap) -> Dictionary:
+		return {"neck": [0.95, -0.06, 0.02, 0.0], "sleeve": 0.95, "hem": [-0.1]})
+
+
+static func _socks() -> Dictionary:
+	return _part("tight", "knit", func(_m: BodyMap) -> Dictionary:
+		return {"leg": 2.0, "leg_top": 0.8})
