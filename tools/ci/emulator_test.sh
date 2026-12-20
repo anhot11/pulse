@@ -3,7 +3,8 @@
 # Cada perfil: etiqueta:anchoxalto:densidad:personaje
 set -uo pipefail
 PKG=com.anhot11.pulse
-APK="${APK:-build/pulse.apk}"
+# APK con OpenGL forzado (preset "Android CI"); ver export_android.sh.
+APK="${APK:-build/pulse-ci.apk}"
 OUT="${OUT:-build/emulator}"
 PROFILES=("phone:1080x2400:420:lia" "small:720x1280:320:nico" "tablet:1600x2560:320:lia")
 mkdir -p "$OUT"
@@ -28,9 +29,7 @@ for prof in "${PROFILES[@]}"; do
     adb shell "run-as $PKG sh -c 'mkdir -p files; rm -rf files/autotest/$label; cat > files/autotest.json; cat files/autotest.json'"
   echo
   adb logcat -c
-  # SwiftShader Vulkan se cuelga en el emulador: allí se fuerza OpenGL ES (Compatibility).
-  adb shell am start -W -n "$PKG/com.godot.game.GodotAppLauncher" \
-    --esa command_line_params "--rendering-method,gl_compatibility,--rendering-driver,opengl3" >/dev/null
+  adb shell am start -W -n "$PKG/com.godot.game.GodotAppLauncher" >/dev/null
   status="timeout"
   for i in $(seq 1 120); do
     sleep 2

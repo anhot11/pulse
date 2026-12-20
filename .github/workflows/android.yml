@@ -45,7 +45,7 @@ jobs:
         with:
           name: pulse-apk
           path: |
-            build/pulse.apk
+            build/*.apk
             build/*.log
           if-no-files-found: warn
 

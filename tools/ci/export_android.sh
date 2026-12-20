@@ -34,7 +34,11 @@ done
 mkdir -p "$ROOT/build"
 cd "$ROOT/game"
 "$GODOT" --headless --export-debug "Android" "$ROOT/build/pulse.apk" 2>&1 | tee "$ROOT/build/export.log"
+# Variante solo para el emulador de CI: SwiftShader Vulkan se cae, así que arranca
+# directamente en OpenGL ES (Compatibility). Los intents no pasan argumentos a Godot.
+"$GODOT" --headless --export-debug "Android CI" "$ROOT/build/pulse-ci.apk" 2>&1 | tee -a "$ROOT/build/export.log"
 test -s "$ROOT/build/pulse.apk"
-ls -la "$ROOT/build/pulse.apk"
+test -s "$ROOT/build/pulse-ci.apk"
+ls -la "$ROOT/build/"*.apk
 BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
 "$BT/aapt" dump badging "$ROOT/build/pulse.apk" 2>/dev/null | head -5 || true
