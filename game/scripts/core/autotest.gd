@@ -12,6 +12,7 @@ var cfg := {}
 var out_dir := ""
 var _fps: Array[float] = []
 var _shots: Array[String] = []
+var _blank_shots: Array[String] = []
 var _t := 0.0
 var _sample_t := 0.0
 
@@ -64,7 +65,26 @@ func _shot(shot_name: String) -> void:
 	var path := out_dir.path_join(shot_name + ".png")
 	var err := img.save_png(path)
 	_shots.append(shot_name)
-	print("PULSE_SHOT %s %s" % [shot_name, error_string(err)])
+	var blank := _is_blank(img)
+	if blank:
+		_blank_shots.append(shot_name)
+	print("PULSE_SHOT %s %s%s" % [shot_name, error_string(err), " BLANK" if blank else ""])
+
+
+## Una captura es "en blanco" si casi no hay variación de luminancia: el render falló.
+static func _is_blank(img: Image) -> bool:
+	var w := img.get_width()
+	var h := img.get_height()
+	if w == 0 or h == 0:
+		return true
+	var lo := 1.0
+	var hi := 0.0
+	for gy in 24:
+		for gx in 16:
+			var l := img.get_pixel(int((gx + 0.5) * w / 16.0), int((gy + 0.5) * h / 24.0)).get_luminance()
+			lo = minf(lo, l)
+			hi = maxf(hi, l)
+	return hi - lo < 0.04
 
 
 func _run() -> void:
@@ -124,6 +144,9 @@ func _run() -> void:
 
 func _finish(ok: bool, reason: String) -> void:
 	set_process(false)
+	if ok and not _blank_shots.is_empty():
+		ok = false
+		reason = "capturas en blanco: " + ", ".join(_blank_shots)
 	var avg := 0.0
 	for f in _fps:
 		avg += f
@@ -133,6 +156,7 @@ func _finish(ok: bool, reason: String) -> void:
 		"ok": ok,
 		"reason": reason,
 		"shots": _shots,
+		"blank_shots": _blank_shots,
 		"fps_avg": avg,
 		"fps_min": _fps.min() if not _fps.is_empty() else 0.0,
 		"renderer": RenderingServer.get_current_rendering_method(),
@@ -146,5 +170,5 @@ func _finish(ok: bool, reason: String) -> void:
 	if f:
 		f.store_string(JSON.stringify(report, "  "))
 		f.close()
-	print("PULSE_AUTOTEST_DONE ok=%s fps=%.1f" % [ok, avg])
+	print("PULSE_AUTOTEST_DONE ok=%s fps=%.1f %s" % [ok, avg, reason])
 	get_tree().quit(0 if ok else 1)

@@ -41,6 +41,10 @@ for prof in "${PROFILES[@]}"; do
   grep -E "PULSE|ERROR|SCRIPT ERROR|FATAL|AndroidRuntime" "$dir/logcat.txt" | grep -v "^--" | head -60
   adb exec-out run-as "$PKG" tar -c -C files/autotest "$label" | tar -x -C "$OUT" || echo "::warning::no se pudieron extraer capturas de $label"
   ls -la "$dir"
+  links=$(grep -c "Program linking failed" "$dir/logcat.txt" || true)
+  if [ "${links:-0}" -gt 0 ]; then
+    echo "::warning::$label: $links shaders no enlazaron ($(grep -o '[A-Za-z]*ShaderGLES3' "$dir/logcat.txt" | sort -u | tr '\n' ' '))"
+  fi
   if [ "$status" != "done" ] || ! grep -q "PULSE_AUTOTEST_DONE ok=true" "$dir/logcat.txt"; then
     echo "::error::autotest $label: $status"
     fail=1
