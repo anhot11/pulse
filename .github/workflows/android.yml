@@ -1,0 +1,97 @@
+name: Android
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "README.md", "tools/blender/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GODOT_VERSION: "4.7.2"
+
+jobs:
+  build:
+    name: Compilar y probar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependencias del sistema
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 libxcursor1 libxinerama1 libxrandr2 libxi6 libfontconfig1 >/dev/null
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pulse-godot
+          key: godot-${{ env.GODOT_VERSION }}-v1
+
+      - name: Instalar Godot y plantillas
+        run: tools/ci/setup_godot.sh
+
+      - name: Importar, validar scripts, tests y autotest de escritorio
+        run: tools/ci/godot_checks.sh
+
+      - name: Exportar APK
+        run: tools/ci/export_android.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pulse-apk
+          path: |
+            build/pulse.apk
+            build/*.log
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capturas-escritorio
+          path: build/desktop
+          if-no-files-found: warn
+
+  emulator:
+    name: Emulador Android
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: pulse-apk
+          path: build
+
+      - name: Habilitar KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Autotest en el emulador (3 pantallas)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disk-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tools/ci/emulator_test.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capturas-emulador
+          path: build/emulator
+          if-no-files-found: warn

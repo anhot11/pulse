@@ -27,3 +27,5 @@ Thumbs.db
 
 # Notas locales de Claude
 CLAUDE.local.md
+.godot/
+__pycache__/

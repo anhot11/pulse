@@ -1,0 +1,51 @@
+class_name Catalog
+extends RefCounted
+## Datos estáticos del juego.
+
+const FOODS := [
+	{"id": "apple", "name": "Manzana", "price": 2, "hunger": 0.12, "fun": 0.0},
+	{"id": "banana", "name": "Plátano", "price": 2, "hunger": 0.13, "fun": 0.0},
+	{"id": "carrot", "name": "Zanahoria", "price": 2, "hunger": 0.10, "fun": 0.0},
+	{"id": "milk", "name": "Leche", "price": 3, "hunger": 0.15, "fun": 0.01},
+	{"id": "sandwich", "name": "Sándwich", "price": 5, "hunger": 0.30, "fun": 0.02},
+	{"id": "cupcake", "name": "Magdalena", "price": 6, "hunger": 0.18, "fun": 0.10},
+	{"id": "pizza", "name": "Pizza", "price": 7, "hunger": 0.40, "fun": 0.06},
+]
+
+const CHARACTERS := {"lia": "Lía", "nico": "Nico"}
+
+const NEED_INFO := {
+	"hunger": {"label": "Hambre", "icon": "apple", "color": Color("ff8a5b")},
+	"energy": {"label": "Energía", "icon": "bolt", "color": Color("ffc145")},
+	"hygiene": {"label": "Higiene", "icon": "drop", "color": Color("3fb8f5")},
+	"fun": {"label": "Diversión", "icon": "star", "color": Color("b07cff")},
+}
+
+
+static func icon(id: String) -> Texture2D:
+	return load("res://ui/icons/%s.svg" % id) as Texture2D
+
+
+static func food(id: String) -> Dictionary:
+	for f: Dictionary in FOODS:
+		if f["id"] == id:
+			return f
+	return {}
+
+
+static func mood_text(mood: float, asleep: bool, lowest: String, lowest_value: float) -> String:
+	if asleep:
+		return "Durmiendo"
+	if lowest_value < 0.25:
+		match lowest:
+			"hunger": return "Hambriento"
+			"energy": return "Agotado"
+			"hygiene": return "Sucio"
+			"fun": return "Aburrido"
+	if mood > 0.6:
+		return "Feliz"
+	if mood > 0.2:
+		return "Contento"
+	if mood > -0.2:
+		return "Normal"
+	return "Triste"

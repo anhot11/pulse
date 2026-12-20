@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Instala el APK en el emulador y ejecuta el autotest en varias pantallas.
+# Cada perfil: etiqueta:anchoxalto:densidad:personaje
+set -uo pipefail
+PKG=com.anhot11.pulse
+APK="${APK:-build/pulse.apk}"
+OUT="${OUT:-build/emulator}"
+PROFILES=("phone:1080x2400:420:lia" "small:720x1280:320:nico" "tablet:1600x2560:320:lia")
+mkdir -p "$OUT"
+fail=0
+
+adb wait-for-device
+adb shell getprop ro.build.version.release
+adb shell input keyevent 82 || true
+adb shell svc power stayon true || true
+adb install -r -g "$APK" || { echo "::error::no se pudo instalar el APK"; exit 1; }
+
+for prof in "${PROFILES[@]}"; do
+  IFS=: read -r label size dpi character <<<"$prof"
+  dir="$OUT/$label"
+  mkdir -p "$dir"
+  echo "::group::autotest $label ($size @ ${dpi}dpi, $character)"
+  adb shell am force-stop "$PKG"
+  adb shell wm size "$size"
+  adb shell wm density "$dpi"
+  sleep 2
+  printf '{"label":"%s","character":"%s"}' "$label" "$character" |
+    adb shell "run-as $PKG sh -c 'mkdir -p files; rm -rf files/autotest/$label; cat > files/autotest.json; cat files/autotest.json'"
+  echo
+  adb logcat -c
+  adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null
+  status="timeout"
+  for i in $(seq 1 120); do
+    sleep 2
+    if adb logcat -d -s godot:V | grep -q "PULSE_AUTOTEST_DONE"; then status="done"; break; fi
+    if [ "$i" -gt 10 ] && ! adb shell pidof "$PKG" >/dev/null; then status="crash"; break; fi
+    if [ "$i" = 8 ]; then adb exec-out screencap -p > "$dir/screencap_arranque.png" || true; fi
+  done
+  adb logcat -d > "$dir/logcat.txt"
+  grep -E "PULSE|ERROR|SCRIPT ERROR|FATAL|AndroidRuntime" "$dir/logcat.txt" | grep -v "^--" | head -60
+  adb exec-out run-as "$PKG" tar -c -C files/autotest "$label" | tar -x -C "$OUT" || echo "::warning::no se pudieron extraer capturas de $label"
+  ls -la "$dir"
+  if [ "$status" != "done" ] || ! grep -q "PULSE_AUTOTEST_DONE ok=true" "$dir/logcat.txt"; then
+    echo "::error::autotest $label: $status"
+    fail=1
+  fi
+  echo "::endgroup::"
+done
+
+adb shell run-as "$PKG" rm -f files/autotest.json || true
+adb shell wm size reset
+adb shell wm density reset
+exit $fail
