@@ -10,11 +10,17 @@ extends RefCounted
 ##  - Lo que queda tapado por una pieza opaca exterior (con 0,03 de margen ≈ 1,5 cm
 ##    en cintura, mangas, perneras y tobillos) se elimina de la malla interior y del
 ##    cuerpo; con una prenda MakeHuman se elimina todo lo que cubre su máscara.
+##  - Zapatos: además de su máscara, se rasteriza la malla del zapato en un mapa de
+##    alturas (celdas de 1 cm) y se quita la piel y las medias que quedan por debajo
+##    de su superficie (con 4 mm de margen): nada asoma a través del zapato.
 
 const CLOTH := preload("res://shaders/cloth.gdshader")
 const CLOTH_LITE := preload("res://shaders/cloth_lite.gdshader")
 const HIDE_MARGIN := 0.03
 const INCLUDE_MARGIN := -0.04
+const SHOE_CELL := 0.01
+const SHOE_MARGIN := 0.004
+const SHOE_DEEP := 0.022
 
 var map: BodyMap
 var body: MeshInstance3D
@@ -29,6 +35,8 @@ var _materials: Array[ShaderMaterial] = []
 var _equipped: Array[String] = []
 var _report := {}
 var _hidden_body := PackedByteArray()
+var _shoe_cache := {}  # malla MH del zapato -> profundidad bajo el zapato por vértice del cuerpo
+var _shoe_depth := PackedFloat32Array()
 var _eyes_center := Vector3.ZERO
 var _eyes_half := 0.032
 
@@ -63,6 +71,7 @@ func apply(ids: Array[String], colors: Dictionary) -> void:
 	# Piezas generadas, de dentro afuera.
 	var pieces: Array[Dictionary] = []
 	var mh_bits := 0
+	_shoe_depth = PackedFloat32Array()
 	var slots_seen := {}
 	var dup_slots: Array[String] = []
 	for id in ids:
@@ -81,6 +90,8 @@ func apply(ids: Array[String], colors: Dictionary) -> void:
 				if mh_meshes.has(mesh_name):
 					(mh_meshes[mesh_name] as MeshInstance3D).visible = true
 				mh_bits |= map.mask_bit(mesh_name)
+				if slot == "footwear":
+					_shoe_depth = _shoe_profile(mesh_name)
 			"acc":
 				_add_accessory(String(it["acc"]), col)
 			_:
@@ -114,6 +125,70 @@ func apply(ids: Array[String], colors: Dictionary) -> void:
 			built += 1
 	_report = {"items": ids.duplicate(), "duplicate_slots": dup_slots, "body_tris_visible": visible_tris,
 		"pieces": built, "mh_visible": _visible_mh(), "ok": dup_slots.is_empty() and _visible_mh().size() <= 2}
+
+
+## Profundidad (m) de cada vértice de pierna/pie bajo la superficie del zapato (≤ 0 si
+## está fuera). La malla del zapato se rasteriza en un mapa de alturas en planta.
+func _shoe_profile(mesh_name: String) -> PackedFloat32Array:
+	if _shoe_cache.has(mesh_name):
+		return _shoe_cache[mesh_name]
+	var depth := PackedFloat32Array()
+	depth.resize(map.vcount)
+	depth.fill(-1.0)
+	var mi: MeshInstance3D = mh_meshes.get(mesh_name)
+	if mi == null or mi.mesh == null:
+		_shoe_cache[mesh_name] = depth
+		return depth
+	var xf := body.transform.affine_inverse() * mi.transform
+	if mi.is_inside_tree() and body.is_inside_tree():
+		xf = body.global_transform.affine_inverse() * mi.global_transform
+	var top := {}
+	for si in mi.mesh.get_surface_count():
+		var arr := mi.mesh.surface_get_arrays(si)
+		var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var ix: Variant = arr[Mesh.ARRAY_INDEX]
+		var ids := ix as PackedInt32Array if ix != null else PackedInt32Array(range(vs.size()))
+		for t in ids.size() / 3:
+			var a := xf * vs[ids[t * 3]]
+			var b := xf * vs[ids[t * 3 + 1]]
+			var c := xf * vs[ids[t * 3 + 2]]
+			var n := maxi(1, int(ceilf(maxf(a.distance_to(b), maxf(b.distance_to(c), c.distance_to(a))) / (SHOE_CELL * 0.7))))
+			for i in n + 1:
+				for j in n + 1 - i:
+					var p := a + (b - a) * (float(i) / n) + (c - a) * (float(j) / n)
+					var key := Vector2i(floori(p.x / SHOE_CELL), floori(p.z / SHOE_CELL))
+					if p.y > float(top.get(key, -1e9)):
+						top[key] = p.y
+	var hidden := 0
+	for i in map.vcount:
+		if map.part[i] != 2:
+			continue
+		var v := map.verts[i]
+		var key := Vector2i(floori(v.x / SHOE_CELL), floori(v.z / SHOE_CELL))
+		var h := float(top.get(key, -1e9))
+		if h > -1e8:
+			depth[i] = h - v.y
+			if depth[i] > SHOE_MARGIN:
+				hidden += 1
+	print("PULSE_SHOE %s celdas=%d vertices_ocultos=%d" % [mesh_name, top.size(), hidden])
+	_shoe_cache[mesh_name] = depth
+	return depth
+
+
+## Para el autotest: vértices de pie o media visibles por debajo de la superficie del
+## zapato (deberían ser 0).
+func shoe_poke_count() -> int:
+	if _shoe_depth.is_empty():
+		return 0
+	var n := 0
+	var idx := map.indices
+	for t in _hidden_body.size():
+		if _hidden_body[t] != 0:
+			continue
+		for k in 3:
+			if _shoe_depth[idx[t * 3 + k]] > SHOE_MARGIN + 0.002:
+				n += 1
+	return n
 
 
 func _visible_mh() -> Array[String]:
@@ -176,6 +251,16 @@ func _hidden_mask(offset: float, pieces: Array[Dictionary], mh_bits: int, tris: 
 		if mh_bits != 0 and ((map.mask_bits[a] | map.mask_bits[b] | map.mask_bits[c]) & mh_bits) != 0:
 			hidden[t] = 1
 			continue
+		if not _shoe_depth.is_empty():
+			var da := _shoe_depth[a]
+			var db := _shoe_depth[b]
+			var dc := _shoe_depth[c]
+			# Dentro del zapato: el triángulo entero bajo su superficie, o uno de sus
+			# vértices bien hundido (así el borde del tobillo no deja huecos a la vista).
+			var off := maxf(offset, 0.0)
+			if minf(da, minf(db, dc)) - off > SHOE_MARGIN or maxf(da, maxf(db, dc)) - off > SHOE_DEEP:
+				hidden[t] = 1
+				continue
 		for data in covers:
 			var sdf: PackedFloat32Array = data["sdf"]
 			var sh: PackedFloat32Array = data["sheer"]

@@ -4,13 +4,23 @@ extends Node
 
 const SAVE_INTERVAL := 20.0
 const YUM := ["¡Ñam!", "¡Qué rico!", "¡Mmm, delicioso!", "¡Gracias!"]
-const TICKLE := ["¡Jaja, cosquillas!", "¡Jiji, para!", "¡Hola!", "¡Eh, que me rindo!"]
+## Frases según la zona tocada.
+const TOUCH_SAY := {
+	"head": ["¡Mmm, qué gusto!", "¿Me despeinas?", "Jiji"],
+	"face": ["¡Ay, mi cara!", "¡Jiji, me haces cosquillas en la nariz!", "¡Eh!"],
+	"shoulders": ["¡Jiji, el hombro no!", "¿Qué pasa?", "¡Hola!"],
+	"chest": ["¡Eh! ¿Qué haces?", "¡Oye!", "¡Hola!"],
+	"belly": ["¡Jajaja, cosquillas!", "¡Jaja, la tripa no!", "¡Para, que me rindo!"],
+	"side": ["¡Jajaja, ahí no!", "¡Jiji, cosquillas!", "¡Para, para!"],
+	"arm": ["¿Me das la mano?", "¡Jiji!", "¿Vamos a jugar?"],
+	"leg": ["¡Uy, casi me caigo!", "¡Jiji, la pierna!", "¿Damos un paseo?"],
+}
 ## Dónde está cada actividad.
 const ACTIVITY_ROOM := {"eat": "kitchen", "play": "living", "bath": "bath", "sleep": "bedroom"}
 ## Encuadre del armario por pestaña.
 const WR_SHOT := {"persona": "wr_face", "hair": "wr_face", "underwear": "wr_torso", "top": "wr_torso",
 	"accessories": "wr_torso", "colors": "wr_torso", "bottom": "wr_body", "full_body": "wr_body",
-	"footwear": "wr_body"}
+	"socks": "wr_body", "footwear": "wr_body"}
 
 var sim := Biosim.new()
 var house: House
@@ -133,7 +143,7 @@ func _spawn_human(id: String) -> void:
 	human.setup(id)
 	if styles.has(id):
 		var st: Dictionary = Wardrobe.default_style(human.gender)
-		st.merge(styles[id], true)
+		st.merge(Wardrobe.migrate_style(styles[id]), true)
 		human.apply_style(st, "daily")
 	styles[id] = human.style.duplicate(true)
 	human.position = at
@@ -669,12 +679,10 @@ func _lie_down() -> void:
 	_lie_goal = 1.0
 	await get_tree().create_timer(1.3).timeout
 	# Se tapa con la manta.
-	human.set_action("cover")
 	var tw := create_tween()
 	tw.tween_method(house.set_cover, house.cover(), 1.0, 1.0)
 	tw.parallel().tween_method(house.set_night, house.get_night(), 1.0, 1.6)
 	await tw.finished
-	human.set_action("")
 	busy = false
 
 
@@ -876,22 +884,30 @@ func tap(pos: Vector2) -> void:
 		"bath":
 			scrub(pos, 0.0)
 		"main", "food":
-			if _is_on_character(pos) and _tickle_cd <= 0.0 and is_idle():
+			if _tickle_cd <= 0.0 and is_idle() and not body_hit(pos).is_empty():
 				tickle(pos)
 
 
+## Rayo de la cámara contra los colisionadores por región del personaje.
+func body_hit(pos: Vector2) -> Dictionary:
+	return human.hit_zone(cam.project_ray_origin(pos), cam.project_ray_normal(pos))
+
+
+## Toque sobre el personaje: reacción distinta según la zona (cabeza, cara, hombros,
+## pecho, tripa, costado, brazo o pierna) y un empujón físico en el punto tocado.
 func tickle(pos: Vector2) -> void:
+	var hit := body_hit(pos)
+	if hit.is_empty():
+		return
 	_tickle_cd = 1.2
-	human.cheer()
-	human.set_action("cover")
-	get_tree().create_timer(0.7).timeout.connect(func() -> void:
-		if human.action == "cover" and mode in ["main", "food"]:
-			human.set_action(""))
-	var p := _screen_to_body(pos)
-	human.push(p, Vector3(randf_range(-0.4, 0.4), 0.2, -0.9))
-	sim.add("fun", 0.02)
-	_flush = maxf(_flush, 0.3)
-	hud.say(TICKLE.pick_random(), 1.4)
+	var zone: String = hit["zone"]
+	human.react(zone, hit["side"], hit["point"], 1.4)
+	var dir := cam.project_ray_normal(pos)
+	human.push(hit["point"], dir * 0.8 + Vector3(randf_range(-0.2, 0.2), 0.15, 0))
+	sim.add("fun", 0.03 if zone in ["belly", "side"] else 0.015)
+	_flush = maxf(_flush, 0.35 if zone in ["belly", "side", "face"] else 0.15)
+	hud.say((TOUCH_SAY.get(zone, TOUCH_SAY["arm"]) as Array).pick_random(), 1.4)
+	print("PULSE_TOUCH zone=%s side=%s" % [zone, hit["side"]])
 
 
 ## Empujón con un gesto rápido sobre el personaje.
@@ -924,6 +940,8 @@ func _fit_camera() -> void:
 
 
 func _is_on_character(pos: Vector2) -> bool:
+	if not body_hit(pos).is_empty():
+		return true
 	var head := cam.unproject_position(human.head_global_position())
 	var feet := cam.unproject_position(human.global_position)
 	var half_w := absf(feet.y - head.y) * 0.16

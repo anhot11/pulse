@@ -34,7 +34,7 @@ var skeleton: Skeleton3D
 var body: MeshInstance3D
 var skin_material: ShaderMaterial
 var pose: Pose = Pose.IDLE
-## Acción de los brazos: "", "rub", "rinse", "dry", "cover", "cheer", "reach".
+## Acción de los brazos: "", "rub", "rinse", "dry", "cheer", "reach".
 var action := ""
 var map: BodyMap
 var outfit: Outfit
@@ -93,6 +93,17 @@ var _reach_point := Vector3.ZERO
 var _reach_t := 0.0
 var _rub_point := Vector3.ZERO
 var _rub_t := 0.0
+## Reacción al tacto por zonas (ver ZONES y react()).
+var react_zone := ""
+var react_bath := false
+var _react_side := "r"
+var _react_t := 0.0
+var _react_dur := 1.0
+var _react_point := Vector3.ZERO
+## Máximo traspaso (m) del codo, antebrazo o muñeca dentro del tronco/cabeza en el
+## último frame (0 = limpio). Lo mide el autotest.
+var arm_clip := 0.0
+var update_us := 0  # coste del último fotograma de animación (autotest)
 
 # Muelles (Euphoria Lite).
 var _spr_th := {}
@@ -199,6 +210,11 @@ func _fix_cloth_material(mi: MeshInstance3D) -> void:
 		var m := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
 		m.roughness = maxf(m.roughness, 0.55)
 		m.metallic = 0.0
+		if mi.name.to_lower().contains("shoe"):
+			# Calzado: piel/goma semimate con algo de brillo especular (no tela).
+			m.roughness = 0.42
+			m.metallic_specular = 0.6
+			m.rim_enabled = false
 		if m.albedo_texture and m.albedo_texture.has_alpha():
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
 			m.alpha_scissor_threshold = 0.5
@@ -567,6 +583,12 @@ func push(point_global: Vector3, impulse_global: Vector3) -> void:
 	var p := inv * point_global
 	var f := inv.basis * impulse_global
 	var full := bool(Graphics.q()["physics_full"])
+	# El brazo tocado recibe el golpe en su muelle de muñeca (también en calidad baja).
+	for side: String in ["l", "r"]:
+		if _wrist.has(side) and _has("lowerarm_" + side):
+			var dd := minf(p.distance_to(_P[_bones["lowerarm_" + side]]), p.distance_to(_wrist[side]))
+			if dd < 0.15:
+				_wrist_vel[side] = (_wrist_vel.get(side, Vector3.ZERO) as Vector3) + f * 0.9 * (1.0 - dd / 0.15)
 	for b: String in SPRING_BONES:
 		if not _has(b):
 			continue
@@ -579,6 +601,134 @@ func push(point_global: Vector3, impulse_global: Vector3) -> void:
 		if b in ARM_SPRINGS:
 			w *= 1.6
 		_spr_w[b] = (_spr_w[b] as Vector3) + r.cross(f) * w * 9.0
+
+
+## Reacción al tacto en una zona del cuerpo (ver hit_zone). En el baño (bath = true) las
+## reacciones son de disfrute: ojos cerrados, cabeza ladeada, brazo que se levanta.
+func react(zone: String, side: String, point_global: Vector3, duration := 1.3, bath := false) -> void:
+	react_zone = zone
+	react_bath = bath
+	_react_side = side
+	_react_t = duration
+	_react_dur = duration
+	if skeleton:
+		_react_point = skeleton.global_transform.affine_inverse() * point_global
+	if zone in ["belly", "side", "arm", "leg"]:
+		_happy = maxf(_happy, 0.8)
+
+
+## Intensidad (0..1) de la reacción en curso: entra rápido y se va suave.
+func _react_env() -> float:
+	if _react_t <= 0.0 or react_zone == "":
+		return 0.0
+	var el := _react_dur - _react_t
+	return smoothstep(0.0, 0.18, el) * smoothstep(0.0, 0.4, _react_t)
+
+
+## Muñeca según la reacción (INF = la reacción no mueve ese brazo).
+func _react_wrist(side: String, sh: Vector3, L: float, s: float, head: Vector3) -> Vector3:
+	var mine := side == _react_side
+	match react_zone:
+		"face":
+			if mine:
+				# La mano sube a la mejilla tocada (sin entrar en la cara).
+				return head + _left * s * 0.1 + _fwd * 0.07 - _up * 0.02
+		"head":
+			if react_bath and mine:
+				return head + _up * 0.13 + _left * s * 0.08
+		"chest":
+			if not react_bath:
+				# Manos delante del pecho, sorprendida: "¡eh!".
+				return sh + _frame(side, Vector3(0.22, -0.3, 0.8) * L)
+		"belly":
+			# Cosquillas: cada mano se va a su lado de la tripa.
+			var belly := _P[_bones.get("spine_01", 0)] + _up * 0.03
+			return belly + _fwd * 0.16 + _left * s * 0.1
+		"side":
+			if mine:
+				if react_bath:
+					# Al frotar el costado o la axila, levanta ese brazo.
+					return sh + _frame(side, Vector3(0.55, 0.45, 0.25) * L)
+				# Aprieta el brazo contra el costado.
+				return sh + _frame(side, Vector3(0.12, -0.85, 0.24) * L)
+		"arm":
+			if mine:
+				return sh + _frame(side, Vector3(0.32, -0.55, 0.45) * L)
+		"leg":
+			# Brazos algo abiertos para mantener el equilibrio.
+			return sh + _frame(side, Vector3(0.42, -0.75, 0.15) * L)
+	return Vector3.INF
+
+
+## Colisionadores por región (cápsulas sobre los huesos de la pose actual). Devuelve la
+## zona tocada por un rayo global: {zone, side, point} o {} si no toca el cuerpo.
+## Zonas: head, face, shoulders, chest, belly, side, arm, leg.
+func hit_zone(origin_g: Vector3, dir_g: Vector3) -> Dictionary:
+	if skeleton == null or not _has("spine_03"):
+		return {}
+	var inv := skeleton.global_transform.affine_inverse()
+	var o := inv * origin_g
+	var d := (inv.basis * dir_g).normalized()
+	var k := height() / 1.7
+	var caps: Array = []
+	var P := func(n: String) -> Vector3: return _P[_bones[n]] if _has(n) else Vector3.INF
+	var head: Vector3 = P.call("head")
+	caps.append(["head", "", head + _up * 0.09 * k + _fwd * 0.015, head + _up * 0.09 * k + _fwd * 0.015, 0.105 * k])
+	caps.append(["shoulders", "", P.call("neck_01"), head, 0.06 * k])
+	caps.append(["chest", "", P.call("spine_03"), (P.call("spine_03") as Vector3).lerp(P.call("neck_01"), 0.6), 0.15 * k])
+	caps.append(["belly", "", P.call("pelvis") + _up * 0.03, P.call("spine_02"), 0.15 * k])
+	for side: String in ["l", "r"]:
+		caps.append(["shoulders", side, P.call("clavicle_" + side), P.call("upperarm_" + side), 0.07 * k])
+		caps.append(["arm", side, P.call("upperarm_" + side), P.call("lowerarm_" + side), 0.055 * k])
+		caps.append(["arm", side, P.call("lowerarm_" + side), P.call("hand_" + side), 0.045 * k])
+		caps.append(["arm", side, P.call("hand_" + side), (P.call("hand_" + side) as Vector3) + ((P.call("hand_" + side) as Vector3) - (P.call("lowerarm_" + side) as Vector3)) * 0.6, 0.045 * k])
+		caps.append(["leg", side, P.call("thigh_" + side), P.call("calf_" + side), 0.085 * k])
+		caps.append(["leg", side, P.call("calf_" + side), P.call("foot_" + side), 0.06 * k])
+	var best_t := 1e9
+	var best: Array = []
+	for c: Array in caps:
+		if c[2] == Vector3.INF or c[3] == Vector3.INF:
+			continue
+		var t := _ray_capsule(o, d, c[2], c[3], c[4])
+		if t >= 0.0 and t < best_t:
+			best_t = t
+			best = c
+	if best.is_empty():
+		return {}
+	var hit := o + d * best_t
+	var zone: String = best[0]
+	var side_out: String = best[1]
+	var spine: Vector3 = (best[2] as Vector3).lerp(best[3], 0.5)
+	if side_out == "":
+		side_out = "l" if (hit - spine).dot(_left) > 0.0 else "r"
+	if zone == "head":
+		var rel := hit - (best[2] as Vector3)
+		# Cara: hemisferio delantero por debajo de la frente.
+		if rel.dot(_fwd) > 0.035 * k and rel.dot(_up) < 0.035 * k:
+			zone = "face"
+	elif zone in ["chest", "belly"]:
+		var lat := absf((hit - spine).dot(_left))
+		if lat > 0.11 * k and (hit - spine).dot(_fwd) < 0.08 * k:
+			zone = "side"
+	return {"zone": zone, "side": side_out, "point": skeleton.global_transform * hit}
+
+
+static func _ray_capsule(o: Vector3, d: Vector3, a: Vector3, b: Vector3, r: float) -> float:
+	# Muestreo del rayo contra la distancia al segmento (suficiente para unas cápsulas).
+	var best := -1.0
+	var ab := b - a
+	var center := (a + b) * 0.5
+	var t0 := maxf(0.0, (center - o).dot(d) - 1.2)
+	var steps := 96
+	var dt := 2.4 / steps
+	for i in steps:
+		var t := t0 + i * dt
+		var p := o + d * t
+		var u := clampf((p - a).dot(ab) / maxf(ab.length_squared(), 1e-6), 0.0, 1.0)
+		if p.distance_to(a + ab * u) <= r:
+			best = t
+			break
+	return best
 
 
 ## Caminar hasta un punto (espacio del padre): se gira, anda y vuelve a mirar al frente.
@@ -651,6 +801,33 @@ func chest_global_position() -> Vector3:
 	return global_transform * Vector3(0, 1.25, 0)
 
 
+## Punto global representativo de una zona táctil (para el autotest): se proyecta a
+## pantalla y se toca como lo haría el jugador.
+func zone_probe(zone: String, side := "r") -> Vector3:
+	if not skeleton or not _has("head"):
+		return global_position + Vector3(0, 1.2, 0)
+	var k := height() / 1.7
+	var p := Vector3.ZERO
+	match zone:
+		"head":
+			p = _P[_bones["head"]] + _up * 0.18 * k - _fwd * 0.02 * k
+		"face":
+			p = _P[_bones["head"]] + _up * 0.03 * k + _fwd * 0.09 * k
+		"shoulders":
+			p = _P[_bones["upperarm_" + side]].lerp(_P[_bones["clavicle_" + side]], 0.3) + _up * 0.03 * k
+		"chest":
+			p = _P[_bones["spine_03"]] + _up * 0.04 * k + _fwd * 0.1 * k
+		"belly":
+			p = _P[_bones["spine_01"]].lerp(_P[_bones["spine_02"]], 0.5) + _fwd * 0.12 * k
+		"arm":
+			p = _P[_bones["lowerarm_" + side]].lerp(_P[_bones["hand_" + side]], 0.4)
+		"leg":
+			p = _P[_bones["thigh_" + side]].lerp(_P[_bones["calf_" + side]], 0.6) + _fwd * 0.05 * k
+		_:
+			p = _P[_bones["spine_02"]]
+	return skeleton.global_transform * p
+
+
 func hand_global_position(side := "r") -> Vector3:
 	if skeleton and _has("hand_" + side):
 		return skeleton.global_transform * _P[_bones["hand_" + side]]
@@ -676,6 +853,12 @@ func _mouth_now() -> Vector3:
 # --- Bucle -----------------------------------------------------------------------------
 
 func _process(delta: float) -> void:
+	var t0 := Time.get_ticks_usec()
+	_process_body(delta)
+	update_us = Time.get_ticks_usec() - t0
+
+
+func _process_body(delta: float) -> void:
 	_t += delta
 	_update_face(delta)
 	_update_walk(delta)
@@ -754,10 +937,25 @@ func _update_face(delta: float) -> void:
 		target["pucker"] = 0.12 * (sin(_t * 11.0 + 1.2) * 0.5 + 0.5)
 	if _eat_t >= 0.0 and _eat_stage() == "bite":
 		mouth = 0.65
-	if action == "cover":
-		target["smile"] = 0.9
-		target["brows_up"] = 0.6
-		mouth = maxf(mouth, 0.25 + sin(_t * 18.0) * 0.1)
+	var re := _react_env()
+	if re > 0.0:
+		match react_zone:
+			"head":
+				target["smile"] = lerpf(target["smile"], 0.75, re)
+			"face":
+				target["smile"] = lerpf(target["smile"], 0.45, re)
+				target["pucker"] = 0.25 * re
+			"chest":
+				target["brows_up"] = maxf(target["brows_up"], 0.8 * re)
+				mouth = maxf(mouth, 0.3 * re)
+			"belly", "side":
+				# Zonas con cosquillas: risa con la boca abierta.
+				target["smile"] = lerpf(target["smile"], 0.95, re)
+				target["brows_up"] = maxf(target["brows_up"], 0.5 * re)
+				mouth = maxf(mouth, (0.3 + sin(_t * 18.0) * 0.12) * re)
+			_:
+				target["smile"] = lerpf(target["smile"], 0.7, re)
+				mouth = maxf(mouth, (0.15 + sin(_t * 16.0) * 0.08) * re)
 	target["mouth_open"] = mouth
 	var closed := blink_w
 	if pose == Pose.SLEEP:
@@ -772,8 +970,9 @@ func _update_face(delta: float) -> void:
 	elif pose == Pose.BATH:
 		closed = maxf(closed, 0.3)
 		target["smile"] = maxf(target["smile"], 0.4)
-	elif action == "cover":
-		closed = maxf(closed, 0.6)
+	if re > 0.0 and pose != Pose.SLEEP:
+		var shut: float = {"head": 0.9, "face": 1.0, "belly": 0.7, "side": 0.7, "shoulders": 0.5}.get(react_zone, 0.25)
+		closed = maxf(closed, shut * re)
 	target["blink_L"] = closed
 	target["blink_R"] = closed
 
@@ -829,7 +1028,11 @@ func _write_pose(pelvis_off: Vector3) -> void:
 
 
 ## IK analítica de dos huesos: fija own[raíz] y own[medio] para llevar el extremo a target.
-func _two_bone(own: Dictionary, root_n: String, mid_n: String, end_n: String, target: Vector3, pole_dir: Vector3) -> void:
+## Con bend_rest (dirección de flexión en reposo, p. ej. _fwd para el codo) el hueso raíz
+## gira también sobre su eje para que la articulación doble como una bisagra anatómica,
+## y min_inner_deg limita el plegado (ángulo interior mínimo de la articulación).
+func _two_bone(own: Dictionary, root_n: String, mid_n: String, end_n: String, target: Vector3, pole_dir: Vector3,
+		bend_rest := Vector3.ZERO, min_inner_deg := 0.0) -> void:
 	if not (_has(root_n) and _has(mid_n) and _has(end_n)):
 		return
 	var r: int = _bones[root_n]
@@ -842,7 +1045,10 @@ func _two_bone(own: Dictionary, root_n: String, mid_n: String, end_n: String, ta
 	var la := _rest_o[r].distance_to(_rest_o[m])
 	var lb := _rest_o[m].distance_to(_rest_o[e])
 	var to_t := target - a_pos
-	var d := clampf(to_t.length(), absf(la - lb) + 0.01, la + lb - 0.003)
+	var d_min := absf(la - lb) + 0.01
+	if min_inner_deg > 0.0:
+		d_min = maxf(d_min, sqrt(la * la + lb * lb - 2.0 * la * lb * cos(deg_to_rad(min_inner_deg))))
+	var d := clampf(to_t.length(), d_min, la + lb - 0.003)
 	var dir := to_t.normalized()
 	var pole := (pole_dir - dir * pole_dir.dot(dir)).normalized()
 	var cos_a := clampf((la * la + d * d - lb * lb) / (2.0 * la * d), -1.0, 1.0)
@@ -850,7 +1056,17 @@ func _two_bone(own: Dictionary, root_n: String, mid_n: String, end_n: String, ta
 	var end := a_pos + dir * d
 	var tp := _T[_parent[r]]
 	var up_now := tp * (_rest_o[m] - _rest_o[r]).normalized()
-	var q_up := Quaternion(up_now, (mid - a_pos).normalized())
+	var d1 := (mid - a_pos).normalized()
+	var q_up := Quaternion(up_now, d1)
+	if bend_rest != Vector3.ZERO:
+		var b0 := (tp * bend_rest).slide(up_now)
+		var b1 := (end - mid).slide(d1)
+		if b0.length() > 1e-3 and b1.length() > 1e-3:
+			b0 = b0.normalized()
+			b1 = b1.normalized()
+			var f0 := Basis(up_now, b0, up_now.cross(b0))
+			var f1 := Basis(d1, b1, d1.cross(b1))
+			q_up = (f1 * f0.transposed()).orthonormalized().get_rotation_quaternion()
 	own[r] = q_up
 	var t_up := q_up * tp
 	var lo_now := t_up * (_rest_o[e] - _rest_o[m]).normalized()
@@ -879,22 +1095,44 @@ func _update_skeleton(delta: float) -> void:
 		var lean := 0.0
 		if _eat_t >= 0.0 and _eat_stage() == "reach":
 			lean = 0.26
-		elif action == "cover":
-			lean = 0.18
 		elif pose == Pose.PLAY:
 			lean = 0.05
+		var re := _react_env()
+		var rs := 1.0 if _react_side == "l" else -1.0
+		var roll := 0.0
+		if re > 0.0:
+			match react_zone:
+				"belly":
+					lean += 0.2 * re  # se encoge hacia delante
+				"chest":
+					lean -= 0.09 * re  # se echa un poco atrás, sorprendido
+				"side":
+					roll = rs * 0.15 * re  # se aparta del lado tocado
+					lean += 0.07 * re
+			if react_zone in ["belly", "side"]:
+				_add(own, "spine_03", Quaternion(_up, sin(_t * 14.0) * 0.06 * re))
+			if react_zone in ["shoulders", "side"] and _has("clavicle_" + _react_side):
+				# Encoge el hombro tocado (el otro un poco).
+				var lift := 0.24 if react_zone == "shoulders" else 0.1
+				_add(own, "clavicle_" + _react_side, Quaternion(_fwd, rs * lift * re))
 		_add(own, "spine_01", Quaternion(_left, lean * 0.5 + 0.04 * w))
-		_add(own, "spine_02", Quaternion(_left, lean * 0.5))
-		if action == "cover":
-			_add(own, "spine_03", Quaternion(_up, sin(_t * 14.0) * 0.08))
+		_add(own, "spine_02", Quaternion(_left, lean * 0.5) * Quaternion(_fwd, roll * 0.6))
+		_add(own, "spine_03", Quaternion(_fwd, roll * 0.4))
 	_add(own, "spine_03", Quaternion(_left, -breath * 0.02))
 
 	# Mirada: la cabeza (y algo el cuello) se orienta hacia el objetivo, con límites.
 	_fk(own, _pelvis_off)
 	var want := _fwd
 	var head_i: int = _bones.get("head", 0)
-	if _eat_t >= 0.0 and _eat_stage() == "reach":
+	var eat_stage := _eat_stage() if _eat_t >= 0.0 else ""
+	if eat_stage == "reach":
 		want = (_plate - _P[head_i]).normalized()
+	elif eat_stage != "":
+		# Llevándose la comida a la boca: la cabeza al frente, un poco hacia abajo y hacia
+		# la mano que come. No sigue a la comida (evita que la mano y la boca se persigan).
+		want = (_fwd - _up * 0.22 - _left * 0.12).normalized()
+	elif _react_env() > 0.3 and not sleeping and react_zone in ["arm", "leg", "belly", "side", "shoulders"]:
+		want = (_react_point - _P[head_i]).normalized()
 	elif has_look_target and not sleeping and action != "rinse":
 		var dir_global := (look_target - skeleton.global_transform * _P[head_i]).normalized()
 		want = (skeleton.global_transform.basis.inverse() * dir_global).normalized()
@@ -911,6 +1149,19 @@ func _update_skeleton(delta: float) -> void:
 	var head_rot := Quaternion(_up, yaw) * Quaternion(_left, -pitch + nod)
 	_add(own, "neck_01", Quaternion().slerp(head_rot, 0.35))
 	_add(own, "head", Quaternion().slerp(head_rot, 0.65))
+	var hre := _react_env()
+	if hre > 0.0 and not sleeping:
+		var hs := 1.0 if _react_side == "l" else -1.0
+		match react_zone:
+			"head":
+				# Disfruta la caricia: inclina la cabeza hacia la mano.
+				_add(own, "head", Quaternion(_fwd, -hs * 0.2 * hre) * Quaternion(_left, 0.08 * hre))
+			"face":
+				# Retira la cara un poco y la ladea.
+				_add(own, "neck_01", Quaternion(_left, -0.08 * hre))
+				_add(own, "head", Quaternion(_fwd, -hs * 0.12 * hre) * Quaternion(_left, -0.1 * hre))
+			"shoulders":
+				_add(own, "head", Quaternion(_fwd, -hs * 0.24 * hre))
 
 	_physics(delta)
 	# Muelles de tronco y cabeza antes de la IK de brazos (los hombros se mueven con ellos).
@@ -991,6 +1242,10 @@ func _wrist_goal(side: String) -> Vector3:
 			return _reach_point
 	if _eat_t >= 0.0 and side == "r":
 		return _eat_wrist()
+	if _react_t > 0.0 and (action == "" or react_bath):
+		var rg := _react_wrist(side, sh, L, s, head)
+		if rg != Vector3.INF:
+			return rg
 	match action:
 		"rub":
 			# Enjabona en círculos la mano del lado del punto frotado (así el antebrazo
@@ -1012,10 +1267,6 @@ func _wrist_goal(side: String) -> Vector3:
 		"dry":
 			var side_head := head + _up * 0.07 + _left * s * 0.12 + _fwd * 0.02
 			return side_head + _up * sin(_t * 9.0 + s * 1.3) * 0.05
-		"cover":
-			# Brazos cruzados sobre el pecho y la tripa, protegiéndose de las cosquillas.
-			var g := chest + _fwd * 0.2 - _up * (0.12 if side == "l" else 0.02)
-			return g - _left * s * 0.07
 		"cheer":
 			return sh + _frame(side, Vector3(0.16, 0.92, 0.12) * L)
 	match pose:
@@ -1040,13 +1291,20 @@ func _wrist_goal(side: String) -> Vector3:
 func _update_arms(own: Dictionary, delta: float) -> void:
 	_reach_t = maxf(0.0, _reach_t - delta)
 	_rub_t = maxf(0.0, _rub_t - delta)
+	_react_t = maxf(0.0, _react_t - delta)
+	if _react_t <= 0.0:
+		react_zone = ""
+		react_bath = false
 	_fk(own, _pelvis_off)
 	var full := bool(Graphics.q()["physics_full"])
+	arm_clip = 0.0
 	for side: String in ["l", "r"]:
 		if not (_has("upperarm_" + side) and _has("lowerarm_" + side) and _has("hand_" + side)):
 			continue
-		var goal := _wrist_goal(side)
-		# Muelle críticamente amortiguado: los brazos tienen peso y no se teletransportan.
+		var sh := _P[_bones["upperarm_" + side]]
+		var goal := _limit_reach(side, _wrist_goal(side))
+		goal += _torso_push(goal, 0.045)
+		# Muelle-amortiguador (PD): los brazos tienen peso y no se teletransportan.
 		var cur: Vector3 = _wrist.get(side, goal)
 		var vel: Vector3 = _wrist_vel.get(side, Vector3.ZERO)
 		var omega := 14.0 if _reach_t > 0.0 else 8.5
@@ -1057,15 +1315,113 @@ func _update_arms(own: Dictionary, delta: float) -> void:
 			vel += ((goal - cur) * omega * omega - vel * 2.0 * omega) * h
 			cur += vel * h
 			left -= h
+		# Restricción dura: la muñeca nunca entra en el cuerpo; resbala por su superficie.
+		var pen := _torso_push(cur, 0.035)
+		if pen != Vector3.ZERO:
+			cur += pen
+			var n := pen.normalized()
+			var vn := vel.dot(n)
+			if vn < 0.0:
+				vel -= n * vn
 		_wrist[side] = cur
 		_wrist_vel[side] = vel
-		var s := 1.0 if side == "l" else -1.0
-		# El codo apunta hacia atrás y hacia fuera (algo más fuera con las manos arriba).
-		var pole := -_fwd * 0.8 + _left * s * 0.45 - _up * 0.2
-		_two_bone(own, "upperarm_" + side, "lowerarm_" + side, "hand_" + side, cur, pole)
+		var target := cur
 		if full:
-			_add(own, "upperarm_" + side, _qv(_spr_th["upperarm_" + side]))
-			_add(own, "lowerarm_" + side, _qv(_spr_th["lowerarm_" + side]))
+			# Tensión del hombro (Euphoria Lite): su muelle gira la muñeca alrededor del hombro.
+			target = sh + _qv(_spr_th["upperarm_" + side]) * (cur - sh)
+			target += _torso_push(target, 0.035)
+		_solve_arm(own, side, target, _arm_pole(side, target))
+
+
+## Límites del hombro: poco hacia atrás y sin cruzar demasiado por delante del cuerpo.
+func _limit_reach(side: String, p: Vector3) -> Vector3:
+	var s := 1.0 if side == "l" else -1.0
+	var sh := _P[_bones["upperarm_" + side]]
+	var v := p - sh
+	var back := v.dot(-_fwd)
+	if back > 0.12:
+		v += _fwd * (back - 0.12)
+	var medial_dir := -_left * s
+	var medial := v.dot(medial_dir)
+	# La mano puede cruzar la línea media lo justo (boca, mejilla), nunca hasta el otro hombro.
+	if medial > 0.24:
+		v -= medial_dir * (medial - 0.24)
+	return sh + v.limit_length(_arm_len * 0.99)
+
+
+## Hacia dónde apunta el codo: atrás y fuera con las manos bajas; fuera y abajo cuando la
+## mano va por delante del cuerpo (comer, juego, reacciones), y más fuera si va alta.
+func _arm_pole(side: String, target: Vector3) -> Vector3:
+	var s := 1.0 if side == "l" else -1.0
+	var v := target - _P[_bones["upperarm_" + side]]
+	var front := smoothstep(0.06, 0.24, v.dot(_fwd))
+	if _eat_t >= 0.0 and side == "r":
+		front = 1.0
+	var high := smoothstep(-0.3, 0.0, v.dot(_up))
+	var back_pole := -_fwd * 0.8 + _left * s * 0.45 - _up * 0.2
+	var out_pole := _left * s * 0.75 - _up * 0.6 - _fwd * 0.05
+	return back_pole.lerp(out_pole, front) + _left * s * 0.35 * high
+
+
+## IK del brazo con comprobación de colisión: si el codo o el antebrazo quedan dentro del
+## tronco, el codo se abre hacia fuera y la mano se separa, y se vuelve a resolver.
+func _solve_arm(own: Dictionary, side: String, target: Vector3, pole: Vector3) -> void:
+	var s := 1.0 if side == "l" else -1.0
+	var lo: int = _bones["lowerarm_" + side]
+	var hd: int = _bones["hand_" + side]
+	var t := target
+	var pl := pole
+	for it in 3:
+		_two_bone(own, "upperarm_" + side, "lowerarm_" + side, "hand_" + side, t, pl, _fwd, 28.0)
+		_fk(own, _pelvis_off)
+		var e := _P[lo]
+		var w := _P[hd]
+		var pe := _torso_push(e, 0.05)
+		var pf := Vector3.ZERO
+		for k: float in [0.33, 0.66, 1.0]:
+			var pp := _torso_push(e.lerp(w, k), 0.04)
+			if pp.length_squared() > pf.length_squared():
+				pf = pp
+		if pe == Vector3.ZERO and pf == Vector3.ZERO:
+			break
+		if pe != Vector3.ZERO:
+			pl = pl.normalized() + pe.normalized() * 1.5 + _left * s * 0.5
+		if pf != Vector3.ZERO:
+			t += pf * 1.2
+	# Traspaso medido con margen de medio grosor de antebrazo (2 cm).
+	var e2 := _P[lo]
+	var w2 := _P[hd]
+	var worst := _torso_push(e2, 0.02).length()
+	for k: float in [0.33, 0.66, 1.0]:
+		worst = maxf(worst, _torso_push(e2.lerp(w2, k), 0.02).length())
+	arm_clip = maxf(arm_clip, worst)
+
+
+const TORSO_CHAIN := ["pelvis", "spine_01", "spine_02", "spine_03", "neck_01", "head"]
+
+
+## Empuje (espacio del esqueleto, pose actual) para sacar un punto del tronco o la cabeza
+## con un margen: el punto se lleva a reposo con el hueso de la columna que lo gobierna y
+## se compara con el perfil real de la malla (BodyMap.torso_push).
+func _torso_push(p: Vector3, margin: float) -> Vector3:
+	if map == null or not map.ok:
+		return Vector3.ZERO
+	var best := -1
+	var rest_p := p
+	for bn: String in TORSO_CHAIN:
+		if not _has(bn):
+			continue
+		var b: int = _bones[bn]
+		var rp := _rest_o[b] + _T[b].inverse() * (p - _P[b])
+		if best < 0 or rp.y >= _rest_o[b].y - 0.03:
+			best = b
+			rest_p = rp
+	if best < 0:
+		return Vector3.ZERO
+	var push_m := map.torso_push(map.skel_to_mesh * rest_p, margin)
+	if push_m == Vector3.ZERO:
+		return Vector3.ZERO
+	return _T[best] * (map.skel_to_mesh.basis.inverse() * push_m)
 
 
 func _measure_a_pose() -> void:
@@ -1099,6 +1455,10 @@ func _update_legs(own: Dictionary) -> void:
 		target += _up * maxf(0.0, -sin(ph)) * 0.075 * w
 		# Pies algo más abiertos que el reposo para una postura natural.
 		target += _left * (0.012 if side == "l" else -0.012)
+		if react_zone == "leg" and side == _react_side:
+			# Le tocan la pierna: levanta un poco la rodilla.
+			var re := _react_env()
+			target += (_up * 0.08 + _fwd * 0.05) * re
 		var pole := _fwd + _left * (0.12 if side == "l" else -0.12)
 		_two_bone(own, "thigh_" + side, "calf_" + side, "foot_" + side, target, pole)
 		_fk(own, _pelvis_off)
@@ -1151,10 +1511,19 @@ func _update_eat(delta: float) -> void:
 		eat_finished.emit()
 
 
-## Muñeca para que la comida (en la mano) quede donde toca: plato, boca o pecho.
+## Punto justo delante de la boca al que se lleva la comida.
+func mouth_target() -> Vector3:
+	return _mouth_now() + _fwd * 0.03 - _up * 0.012
+
+
+## Muñeca para que la comida (en la mano) quede donde toca. Secuencia: plato -> delante
+## del torso -> boca (entrando por delante y desde abajo) -> masticar con la mano bajada.
+## El codo apunta hacia fuera y abajo (ver _arm_pole) y la IK limita el plegado.
 func _eat_wrist() -> Vector3:
 	var hand: int = _bones["hand_r"]
 	var off := _T[hand] * _food_off
+	var chest := _P[_bones.get("spine_03", hand)]
+	var front := chest + _fwd * 0.3 - _left * 0.08 - _up * 0.06
 	match _eat_stage():
 		"reach":
 			return _plate + _up * 0.03 - off
@@ -1162,13 +1531,15 @@ func _eat_wrist() -> Vector3:
 			var k := 1.0
 			if _eat_stage() == "lift":
 				var t := fmod(_eat_t - EAT_REACH, EAT_LIFT + EAT_BITE + EAT_CHEW)
-				k = smoothstep(0.0, EAT_LIFT * 0.8, t)
-			var mouth := _mouth_now() + _fwd * 0.035 - _up * 0.005
-			var low := _P[_bones.get("spine_03", hand)] + _fwd * 0.26 - _left * 0.05
-			return low.lerp(mouth, k) - off
+				k = smoothstep(0.0, EAT_LIFT * 0.85, t)
+			var mt := mouth_target()
+			var mid := front.lerp(mt, 0.5) + _fwd * 0.07 - _up * 0.03
+			var a := front.lerp(mid, k)
+			var b := mid.lerp(mt, k)
+			return a.lerp(b, k) - off
 		_:
-			# Masticando: la mano baja a la altura del pecho, con la comida a la vista.
-			return _P[_bones.get("spine_03", hand)] + _fwd * 0.27 - _left * 0.06 - _up * 0.02 - off
+			# Masticando: la mano baja delante del pecho, con la comida a la vista.
+			return front + _up * 0.02 - off
 
 
 # --- Maniquí de reserva (si falta el GLB) ------------------------------------------------

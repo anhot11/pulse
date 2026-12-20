@@ -44,6 +44,37 @@ float lace(vec3 p) {
 	return clamp(flower + net + dotc, 0.0, 1.0);
 }
 
+#ifndef LITE
+// Relieve sin tangentes (gradiente de superficie con derivadas de pantalla): vale para
+// gl_compatibility y para mallas generadas sin UV ni tangentes.
+vec3 bump_normal(vec3 n, vec3 pos, float h, float strength) {
+	vec3 dpdx = dFdx(pos);
+	vec3 dpdy = dFdy(pos);
+	vec3 r1 = cross(dpdy, n);
+	vec3 r2 = cross(n, dpdx);
+	float det = dot(dpdx, r1);
+	vec3 grad = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
+	return normalize(abs(det) * n - strength * grad);
+}
+
+// Altura del tejido (0..1) por tipo de tela; los hilos miden unos milímetros.
+float weave(vec3 p, int f) {
+	vec2 q = vec2(p.x + p.z * 0.8, p.y);
+	if (f == 1) {
+		// Sarga del vaquero: diagonales marcadas.
+		return 0.5 + 0.5 * sin((q.y * 2.0 + q.x) * 420.0);
+	} else if (f == 6) {
+		// Punto/canalé: costillas verticales y bucles.
+		return 0.5 + 0.5 * sin(q.x * 260.0) * (0.75 + 0.25 * sin(q.y * 520.0));
+	} else if (f == 2 || f == 3) {
+		// Licra y satén: casi lisos, un microgranulado muy fino.
+		return 0.5 + 0.5 * sin(q.x * 900.0) * sin(q.y * 900.0);
+	}
+	// Algodón: tafetán (trama y urdimbre cruzadas).
+	return 0.5 + 0.25 * (sin(q.x * 700.0) + sin(q.y * 700.0));
+}
+#endif
+
 void vertex() {
 	v_g = CUSTOM0;
 	v_p = CUSTOM1;
@@ -89,13 +120,15 @@ void fragment() {
 		rough = 0.9;
 		spec = 0.2;
 	} else if (fabric == 2) {
-		rough = 0.38;
-		spec = 0.45;
-		sheen = 0.25;
+		// Licra: satinada y elástica, brillo suave en las zonas estiradas.
+		rough = 0.34;
+		spec = 0.5;
+		sheen = 0.28;
 	} else if (fabric == 3) {
-		rough = 0.2;
-		spec = 0.7;
-		sheen = 0.45;
+		// Satén: muy pulido.
+		rough = 0.16;
+		spec = 0.75;
+		sheen = 0.5;
 	} else if (fabric == 4) {
 		col = mix(col, color_b.rgb, lace(p) * 0.65);
 		rough = 0.6;
@@ -140,6 +173,17 @@ void fragment() {
 	SPECULAR = 0.0;
 #else
 	SPECULAR = spec;
+	// Micro-relieve del tejido: se apaga con la distancia (fwidth) para no centellear.
+	float freq = fwidth(p.x * 700.0) + fwidth(p.y * 700.0);
+	float fade = clamp(1.0 - freq * 0.35, 0.0, 1.0);
+	float bump_k = fabric == 1 ? 0.0006 : (fabric == 6 ? 0.0007 : ((fabric == 2 || fabric == 3) ? 0.00012 : 0.0004));
+	if (fade > 0.01 && fabric != 4 && fabric != 5) {
+		NORMAL = bump_normal(NORMAL, VERTEX, weave(p, fabric), bump_k * fade);
+	}
+	// Brillo de borde (pelusa) en algodón, vaquero y punto: la tela se aclara a contraluz.
+	float fuzz = fabric == 0 ? 0.35 : (fabric == 1 ? 0.28 : (fabric == 6 ? 0.45 : 0.0));
+	RIM = fuzz * (1.0 - wet);
+	RIM_TINT = 0.55;
 	float rim = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 4.0);
 	EMISSION = col * rim * sheen * 0.35;
 #endif

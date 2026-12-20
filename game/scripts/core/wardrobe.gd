@@ -2,7 +2,9 @@ class_name Wardrobe
 extends RefCounted
 ## Catálogo de ropa, peinados y rasgos para Lía (f) y Nico (m).
 ##
-## Slots: underwear, top, bottom, full_body, footwear, accessories (lista).
+## Slots: underwear, top, bottom, full_body, socks, footwear, accessories (lista).
+## Medias/calcetines y calzado son slots distintos: se llevan a la vez y el zapato
+## oculta la parte de la media y del pie que queda dentro (ver Outfit._shoe_hidden).
 ## Tipos de prenda (kind):
 ##   shell  piezas generadas sobre la piel (ver GarmentShape) que comparten el skin del cuerpo
 ##   tube   falda/vestido: tubo generado y pesado a pelvis y muslos
@@ -10,9 +12,9 @@ extends RefCounted
 ##   acc    accesorio rígido en un hueso (gafas, collar, gorro)
 ## Capas (offset sobre la piel, en metros): underwear < swim < tight < bottom < top < outer.
 
-const SLOTS := ["underwear", "top", "bottom", "full_body", "footwear", "accessories"]
+const SLOTS := ["underwear", "top", "bottom", "full_body", "socks", "footwear", "accessories"]
 const SLOT_NAMES := {"underwear": "Interior", "top": "Arriba", "bottom": "Abajo", "full_body": "Completo",
-	"footwear": "Calzado", "accessories": "Accesorios"}
+	"socks": "Medias", "footwear": "Calzado", "accessories": "Accesorios"}
 const LAYERS := {"underwear": 0.0025, "swim": 0.003, "tight": 0.004, "bottom": 0.006, "top": 0.008, "outer": 0.014}
 const FABRIC := {"cotton": 0, "denim": 1, "lycra": 2, "satin": 3, "lace": 4, "mesh": 5, "knit": 6}
 const SETS := ["daily", "swim", "sleep"]
@@ -108,9 +110,12 @@ static func items() -> Dictionary:
 	_add(d, "m_swimbrief", "Slip de baño", "full_body", "m", [_brief_m("swim", "lycra")], ["3a5a9b", "f2a541"], {"swim": true, "pattern": 5})
 	# --- Calzado -------------------------------------------------------------------
 	for g in ["f", "m"]:
-		_add(d, g + "_socks", "Calcetines", "footwear", g, [_socks()], ["f4f1ea", "e4572e"], {"trim": 1, "trim_w": 0.02})
+		_add(d, g + "_socks", "Calcetines", "socks", g, [_socks(0.8)], ["f4f1ea", "e4572e"], {"trim": 1, "trim_w": 0.02})
+		_add(d, g + "_kneesocks", "Calcetines altos", "socks", g, [_socks(0.56)], ["1f1f24", "f4f1ea"], {"trim": 1, "trim_w": 0.03})
 		for k in [1, 2, 3]:
 			_add(d, "%s_shoes%d" % [g, k], "Zapatos %d" % k, "footwear", g, [], ["ffffff", "ffffff"], {"kind": "mh", "mh": "shoes%02d" % k})
+	_add(d, "f_tights", "Medias", "socks", "f", [_part("tight", "lycra", func(_m: BodyMap) -> Dictionary:
+		return {"leg": 2.0, "leg_top": 0.03})], ["1f1f24", "1f1f24"], {})
 	# --- Accesorios ----------------------------------------------------------------
 	_add(d, "glasses", "Gafas", "accessories", "u", [], ["1f1f24", "b8c4d6"], {"kind": "acc", "acc": "glasses"})
 	_add(d, "necklace", "Collar", "accessories", "u", [], ["f2a541", "f4f1ea"], {"kind": "acc", "acc": "necklace"})
@@ -154,18 +159,40 @@ static func _add(d: Dictionary, id: String, name: String, slot: String, gender: 
 ## Estado inicial de cada conjunto para un género.
 static func default_set(set_name: String, g: String) -> Dictionary:
 	var s := {"underwear": g + ("_uw_cotton" if g == "f" else "_uw_boxer"), "top": "", "bottom": "",
-		"full_body": "", "footwear": "", "accessories": [], "colors": {}}
+		"full_body": "", "socks": "", "footwear": "", "accessories": [], "colors": {}}
 	match set_name:
 		"daily":
 			s["top"] = g + "_tee"
 			s["bottom"] = g + "_jeans"
+			s["socks"] = g + "_socks"
 			s["footwear"] = g + "_shoes1"
 		"swim":
 			s["full_body"] = "f_swimsuit" if g == "f" else "m_trunks"
 		"sleep":
 			s["full_body"] = "f_pajama" if g == "f" else "m_pajama"
-			s["footwear"] = g + "_socks"
+			s["socks"] = g + "_socks"
 	return s
+
+
+## Partidas antiguas: los calcetines iban en el slot de calzado.
+static func migrate_set(set_state: Dictionary) -> Dictionary:
+	var s := set_state.duplicate(true)
+	var fw := str(s.get("footwear", ""))
+	if fw != "" and str(item(fw).get("slot", "")) == "socks":
+		s["socks"] = fw
+		s["footwear"] = ""
+	if not s.has("socks"):
+		s["socks"] = ""
+	return s
+
+
+static func migrate_style(st: Dictionary) -> Dictionary:
+	var out := st.duplicate(true)
+	var sets: Dictionary = out.get("sets", {})
+	for k: String in sets:
+		sets[k] = migrate_set(sets[k])
+	out["sets"] = sets
+	return out
 
 
 static func default_style(g: String) -> Dictionary:
@@ -343,6 +370,6 @@ static func _pj_top() -> Dictionary:
 		return {"neck": [0.95, -0.06, 0.02, 0.0], "sleeve": 0.95, "hem": [-0.1]})
 
 
-static func _socks() -> Dictionary:
+static func _socks(top: float) -> Dictionary:
 	return _part("tight", "knit", func(_m: BodyMap) -> Dictionary:
-		return {"leg": 2.0, "leg_top": 0.8})
+		return {"leg": 2.0, "leg_top": top})

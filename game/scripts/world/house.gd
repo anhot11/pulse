@@ -654,11 +654,12 @@ func _build_living(cx: float) -> void:
 		var a := TAU * i / 7.0
 		var m := _sphere(0.16, leaf_mat, Vector3(cx - 1.75 + cos(a) * 0.12, 0.62 + (i % 3) * 0.08, -1.2 + sin(a) * 0.12), Vector3(1, 1.3, 1))
 		m.rotation = Vector3(sin(a) * 0.5, a, cos(a) * 0.5)
-	# Estantería con libros.
-	_box(Vector3(0.9, 0.04, 0.25), _mat(Color("c98f63")), Vector3(cx - 0.2, 1.55, BACK_Z + 0.13))
+	# Estantería con libros: a la derecha del marco de la ventana (que acaba en cx - 0.425),
+	# con un respiro de 12 cm para que no lo toque.
+	_box(Vector3(0.9, 0.04, 0.25), _mat(Color("c98f63")), Vector3(cx + 0.15, 1.55, BACK_Z + 0.13))
 	for i in 8:
 		var c: Color = [Color("ff8a7a"), Color("7fb8ff"), Color("ffd36b"), Color("8fd3a8")][i % 4]
-		_box(Vector3(0.06, 0.2 + (i % 3) * 0.03, 0.18), _mat(c, 0.8), Vector3(cx - 0.55 + i * 0.09, 1.68 + (i % 3) * 0.015, BACK_Z + 0.13))
+		_box(Vector3(0.06, 0.2 + (i % 3) * 0.03, 0.18), _mat(c, 0.8), Vector3(cx - 0.2 + i * 0.09, 1.68 + (i % 3) * 0.015, BACK_Z + 0.13))
 
 
 # --- Cocina ----------------------------------------------------------------------------

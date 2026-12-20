@@ -659,7 +659,7 @@ func _fill_settings() -> void:
 # --- Armario -----------------------------------------------------------------------
 
 const WR_TABS := [["persona", "Persona"], ["hair", "Pelo"], ["underwear", "Interior"], ["top", "Arriba"],
-	["bottom", "Abajo"], ["full_body", "Completo"], ["footwear", "Calzado"], ["accessories", "Accesorios"],
+	["bottom", "Abajo"], ["full_body", "Completo"], ["socks", "Medias"], ["footwear", "Calzado"], ["accessories", "Accesorios"],
 	["colors", "Colores"]]
 
 

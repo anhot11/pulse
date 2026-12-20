@@ -52,6 +52,17 @@ var hip_x := 0.18
 var top_u := 2.0
 var female := true
 
+## Perfil del tronco y la cabeza (espacio de la malla, metros): por cada rodaja de altura,
+## centro en z y radio máximo en TP_BINS direcciones. Sirve para que los brazos no
+## atraviesen el cuerpo (ver Human._torso_push).
+const TP_BINS := 16
+const TP_DY := 0.03
+var tp_y0 := 0.0
+var tp_n := 0
+var tp_cz := PackedFloat32Array()
+var tp_r := PackedFloat32Array()
+var skel_to_mesh := Transform3D.IDENTITY
+
 var _shoulders := {}
 var _elbows := {}
 var _wrists := {}
@@ -98,8 +109,10 @@ func build(body: MeshInstance3D, skeleton: Skeleton3D, is_female: bool, mh_cloth
 	arm_len = (_shoulders["l"] as Vector3).distance_to(_elbows["l"]) + (_elbows["l"] as Vector3).distance_to(_wrists["l"])
 	leg_len = (_hips["l"] as Vector3).distance_to(_knees["l"]) + (_knees["l"] as Vector3).distance_to(_ankles["l"])
 
+	skel_to_mesh = to_mesh
 	_classify_parts(body, skeleton, verts)
 	_landmarks()
+	_torso_profile()
 	_face_masks(verts, bone.call("head"))
 	ok = true
 
@@ -245,6 +258,76 @@ func _landmarks() -> void:
 			wmin = widths[k]
 			waist_u = (k + 0.5) / 50.0
 	waist_u = clampf(waist_u, 0.3, 0.42)
+
+
+func _torso_profile() -> void:
+	var y_min := 1e9
+	var y_max := -1e9
+	for i in vcount:
+		if part[i] == 0:
+			y_min = minf(y_min, verts[i].y)
+			y_max = maxf(y_max, verts[i].y)
+	# Desde algo por encima de la entrepierna (las piernas no cuentan) hasta la coronilla.
+	tp_y0 = maxf(y_min, hip_y - 0.12)
+	tp_n = maxi(1, int((y_max - tp_y0) / TP_DY) + 1)
+	var zmin := PackedFloat32Array()
+	var zmax := PackedFloat32Array()
+	zmin.resize(tp_n)
+	zmax.resize(tp_n)
+	zmin.fill(1e9)
+	zmax.fill(-1e9)
+	for i in vcount:
+		if part[i] != 0 or verts[i].y < tp_y0:
+			continue
+		var k := mini(int((verts[i].y - tp_y0) / TP_DY), tp_n - 1)
+		zmin[k] = minf(zmin[k], verts[i].z)
+		zmax[k] = maxf(zmax[k], verts[i].z)
+	tp_cz.resize(tp_n)
+	tp_r.resize(tp_n * TP_BINS)
+	tp_r.fill(0.0)
+	for k in tp_n:
+		tp_cz[k] = (zmin[k] + zmax[k]) * 0.5 if zmax[k] > zmin[k] else zc
+	for i in vcount:
+		if part[i] != 0 or verts[i].y < tp_y0:
+			continue
+		var k := mini(int((verts[i].y - tp_y0) / TP_DY), tp_n - 1)
+		var dx := verts[i].x
+		var dz := verts[i].z - tp_cz[k]
+		var r := sqrt(dx * dx + dz * dz)
+		var b := int(floor((atan2(dz, dx) / TAU + 0.5) * TP_BINS + 0.5)) % TP_BINS
+		# Cada vértice cuenta también en los sectores vecinos: perfil sin huecos.
+		for o: int in [-1, 0, 1]:
+			var bb := (b + o + TP_BINS) % TP_BINS
+			var rr: float = r * (1.0 if o == 0 else 0.97)
+			tp_r[k * TP_BINS + bb] = maxf(tp_r[k * TP_BINS + bb], rr)
+
+
+## Cuánto hay que empujar un punto (espacio de la malla, en reposo) para que quede fuera
+## del tronco/cabeza con un margen. Vector cero si ya está fuera.
+func torso_push(p: Vector3, margin: float) -> Vector3:
+	if tp_n == 0:
+		return Vector3.ZERO
+	var fk := (p.y - tp_y0) / TP_DY - 0.5
+	if fk < -0.5 or fk > tp_n - 0.5:
+		return Vector3.ZERO
+	var k0 := clampi(int(floor(fk)), 0, tp_n - 1)
+	var k1 := mini(k0 + 1, tp_n - 1)
+	var wk := clampf(fk - k0, 0.0, 1.0)
+	var cz := lerpf(tp_cz[k0], tp_cz[k1], wk)
+	var dx := p.x
+	var dz := p.z - cz
+	var r := sqrt(dx * dx + dz * dz)
+	var fb := (atan2(dz, dx) / TAU + 0.5) * TP_BINS
+	var b0 := int(floorf(fb)) % TP_BINS
+	var b1 := (b0 + 1) % TP_BINS
+	var wb: float = fb - floorf(fb)
+	var r0 := lerpf(tp_r[k0 * TP_BINS + b0], tp_r[k0 * TP_BINS + b1], wb)
+	var r1 := lerpf(tp_r[k1 * TP_BINS + b0], tp_r[k1 * TP_BINS + b1], wb)
+	var limit := maxf(r0, r1) + margin
+	if r >= limit or limit <= margin:
+		return Vector3.ZERO
+	var out := Vector3(dx, 0.0, dz) / r if r > 1e-4 else Vector3(0, 0, 1)
+	return out * (limit - r)
 
 
 ## Máscaras faciales en metros alrededor de la boca: barba y cuero cabelludo.
