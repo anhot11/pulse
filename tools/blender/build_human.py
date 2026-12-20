@@ -261,14 +261,45 @@ def decimate_to(obj, max_tris):
 
 
 def remove_body_masks(body):
-    """Quita las máscaras de MPFB: el juego oculta la piel cubierta en el shader,
-    porque la ropa se cambia en tiempo real y el cuerpo debe estar completo."""
+    """Quita las máscaras de MPFB: el juego oculta la piel cubierta al cambiar de ropa,
+    porque la ropa se cambia en tiempo real y el cuerpo debe estar completo.
+
+    Antes de quitarlas, cada grupo "Delete.<prenda>" (los vértices que el autor de la
+    prenda marcó como cubiertos) se guarda como un bit en un segundo mapa UV
+    ("pulse_mask", TEXCOORD_1 -> UV2 en Godot): u = suma de 2^k de las prendas que
+    cubren el vértice, con k el índice de la prenda en orden alfabético."""
+    groups = {}
     for mod in list(body.modifiers):
         # La máscara "body" (oculta la geometría auxiliar) se conserva: si se quita, MPFB
         # borra los auxiliares reaplicando los macros y se pierden las expresiones.
         if mod.type == "MASK" and mod.vertex_group != "body":
+            vg = body.vertex_groups.get(mod.vertex_group)
+            if vg is not None and mod.vertex_group.startswith("Delete."):
+                groups[mod.vertex_group[len("Delete."):].lower()] = vg.index
             log(f"máscara quitada del cuerpo: {mod.name}")
             body.modifiers.remove(mod)
+    stems = sorted(groups)
+    if len(stems) > 20:
+        raise RuntimeError(f"demasiadas máscaras de ropa para UV2: {stems}")
+    bits = [0] * len(body.data.vertices)
+    for k, stem in enumerate(stems):
+        gi = groups[stem]
+        n = 0
+        for v in body.data.vertices:
+            for g in v.groups:
+                if g.group == gi and g.weight > 0.5:
+                    bits[v.index] |= 1 << k
+                    n += 1
+        log(f"máscara {k} {stem}: {n} vértices")
+    me = body.data
+    active = me.uv_layers.active
+    uv = me.uv_layers.new(name="pulse_mask")
+    if active is not None:
+        me.uv_layers.active = active
+        active.active_render = True
+    for loop in me.loops:
+        uv.data[loop.index].uv = (float(bits[loop.vertex_index]), 0.0)
+    body["pulse_masks"] = ",".join(stems)
 
 
 def downscale_images(objects, max_size, max_skin, max_hair=512):
@@ -531,6 +562,7 @@ def main():
         export_animations=False,
         export_yup=True,
         export_image_format="AUTO",
+        export_extras=True,
     )
     report(keep, args.out)
     if args.preview:
