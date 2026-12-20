@@ -57,8 +57,9 @@ void fragment() {
 	float redness = clamp((c.r - c.g) * 3.0, 0.0, 1.0);
 	c = mix(c, c * vec3(1.18, 0.86, 0.84), flush * (0.35 + 0.65 * redness));
 	float n = sin(UV.x * 61.0) * sin(UV.y * 47.0) + sin(UV.x * 23.0 + UV.y * 31.0);
-	float smudge = smoothstep(0.4, 1.4, n) * dirt;
-	c = mix(c, c * vec3(0.62, 0.54, 0.46), smudge);
+	// Suciedad: manchas suaves que se van con el agua (no moratones).
+	float smudge = smoothstep(0.7, 1.7, n) * dirt * 0.45 * (1.0 - wetness);
+	c = mix(c, c * vec3(0.82, 0.76, 0.7), smudge);
 	float rough = mix(roughness, 0.85, smudge);
 
 	// Barba y pelo rapado: grano fino en el espacio del cuerpo.

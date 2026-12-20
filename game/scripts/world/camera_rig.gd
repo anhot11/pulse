@@ -7,11 +7,12 @@ const SHOTS := {
 	# Cara algo por debajo del centro: la tarjeta de necesidades ocupa el tercio superior.
 	"face": {"pos": Vector3(0.28, 1.68, 1.25), "look": Vector3(0.0, 1.58, 0.0), "fov": 38.0},
 	"bath": {"pos": Vector3(0.0, 1.22, 2.55), "look": Vector3(0.0, 1.08, 0.0), "fov": 40.0},
-	"play": {"pos": Vector3(0.0, 1.62, 5.0), "look": Vector3(0.0, 1.55, 0.4), "fov": 42.0},
+	"play": {"pos": Vector3(0.0, 1.5, 5.1), "look": Vector3(0.0, 1.3, 0.4), "fov": 42.0},
 	# Relativo al centro del dormitorio: cama en (-0.2, 0.5, -1.1), cabeza hacia -X.
 	"sleep": {"pos": Vector3(-0.15, 2.2, 0.75), "look": Vector3(-0.72, 0.68, -1.1), "fov": 40.0},
 	# Cocina: torso, mostrador y plato.
-	"kitchen": {"pos": Vector3(0.3, 1.5, 1.95), "look": Vector3(-0.05, 1.12, 0.2), "fov": 40.0},
+	# Desde arriba para ver la comida sobre el plato.
+	"kitchen": {"pos": Vector3(0.2, 2.0, 2.45), "look": Vector3(-0.08, 1.08, 0.25), "fov": 40.0},
 }
 
 var shots: Dictionary = SHOTS.duplicate(true)

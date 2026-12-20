@@ -123,6 +123,11 @@ func _run() -> void:
 	_metrics["play_min_arm_deg"] = min_arm
 	if min_arm < 12.0:
 		_fail("A-pose al jugar (%.1f°)" % min_arm)
+	# La pelota en el aire, dentro del plano.
+	ball.start()
+	await _wait(0.2)
+	ball.kick(0.2)
+	await _wait(0.2)
 	await _shot("03_pelota")
 	main.do_action("done")
 	await _wait(1.2)

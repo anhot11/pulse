@@ -98,7 +98,8 @@ func _ready() -> void:
 	wardrobe_sheet = _build_wardrobe()
 	col.add_child(wardrobe_sheet)
 	fps_label = Label.new()
-	fps_label.position = Vector2(18, 4 + insets.x)
+	# Centrado arriba: no tapa el nombre ni las monedas.
+	fps_label.position = Vector2(240, 4 + insets.x)
 	fps_label.add_theme_font_size_override("font_size", 22)
 	fps_label.add_theme_color_override("font_color", Color.WHITE)
 	fps_label.add_theme_color_override("font_outline_color", Color("4a3a35"))
@@ -747,6 +748,20 @@ func _fill_wardrobe() -> void:
 			le.text = str(_wr.get("name", ""))
 			le.max_length = 14
 			le.add_theme_font_size_override("font_size", 28)
+			var lsb := StyleBoxFlat.new()
+			lsb.bg_color = Color("f1e6dd")
+			lsb.set_corner_radius_all(14)
+			lsb.content_margin_left = 16
+			lsb.content_margin_right = 16
+			lsb.content_margin_top = 6
+			lsb.content_margin_bottom = 6
+			le.add_theme_stylebox_override("normal", lsb)
+			var lfs := lsb.duplicate() as StyleBoxFlat
+			lfs.border_color = Color("ff7a59")
+			lfs.set_border_width_all(3)
+			le.add_theme_stylebox_override("focus", lfs)
+			le.add_theme_color_override("font_color", Color("4a3a35"))
+			le.add_theme_color_override("caret_color", Color("ff7a59"))
 			le.text_submitted.connect(func(t: String) -> void: wardrobe_event.emit("name", t))
 			le.focus_exited.connect(func() -> void: wardrobe_event.emit("name", le.text))
 			body.add_child(le)
