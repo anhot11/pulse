@@ -1,0 +1,23 @@
+{
+  "name": "lia",
+  "macro": {
+    "gender": 0.0,
+    "age": 0.5,
+    "muscle": 0.5,
+    "weight": 0.48,
+    "height": 0.45,
+    "proportions": 0.6,
+    "race": {"african": 0.25, "asian": 0.15, "caucasian": 0.6}
+  },
+  "skin": "young_caucasian_female.mhmat",
+  "expression_race": "caucasian",
+  "assets": [
+    ["eyes", "low-poly.mhclo", "Eyes"],
+    ["eyebrows", "eyebrow001.mhclo", "Eyebrows"],
+    ["eyelashes", "eyelashes01.mhclo", "Eyelashes"],
+    ["teeth", "teeth_base.mhclo", "Teeth"],
+    ["hair", "ponytail01.mhclo", "Hair"],
+    ["clothes", "female_casualsuit01.mhclo", "Clothes"],
+    ["clothes", "shoes01.mhclo", "Clothes"]
+  ]
+}

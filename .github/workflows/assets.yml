@@ -1,0 +1,61 @@
+name: Personajes (Blender + MPFB)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/blender/**'
+      - 'tools/ci/setup_blender.sh'
+      - 'tools/ci/fetch_mh_assets.sh'
+      - '.github/workflows/assets.yml'
+
+concurrency:
+  group: assets-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLENDER_VERSION: 5.2.6
+  MPFB_VERSION: 2.0.18
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        character: [lia, nico]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Dependencias de sistema para Blender
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxkbcommon0 libxrender1 libsm6 libgl1 libegl1 zip >/dev/null
+
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pulse-blender
+          key: blender-${{ env.BLENDER_VERSION }}-mh-system-assets-v1
+
+      - name: Instalar Blender y MPFB
+        run: bash tools/ci/setup_blender.sh
+
+      - name: Descargar assets CC0 de MakeHuman
+        run: bash tools/ci/fetch_mh_assets.sh ~/.cache/pulse-blender/makehuman_system_assets_cc0.zip
+
+      - name: Generar personaje
+        run: |
+          set -o pipefail
+          mkdir -p out
+          "$BLENDER" -b --python-exit-code 1 -P tools/blender/build_human.py -- \
+            --preset tools/blender/characters/${{ matrix.character }}.json \
+            --assets-zip ~/.cache/pulse-blender/makehuman_system_assets_cc0.zip \
+            --out out/${{ matrix.character }}.glb \
+            --preview out/${{ matrix.character }}_preview 2>&1 | tee out/${{ matrix.character }}.log
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: personaje-${{ matrix.character }}
+          path: out/
+          if-no-files-found: error
