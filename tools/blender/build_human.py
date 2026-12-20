@@ -257,6 +257,47 @@ def downscale_images(objects, max_size, max_skin):
                     s = limit / max(w, h)
                     img.scale(max(1, int(w * s)), max(1, int(h * s)))
                     log(f"textura {img.name}: {w}x{h} -> {img.size[0]}x{img.size[1]}")
+                if not is_body:
+                    bleed_alpha(img)
+
+
+def bleed_alpha(img, iterations=48):
+    """Rellena el color de los píxeles transparentes con el de sus vecinos opacos.
+
+    Los assets traen blanco bajo alfa 0 (pelo, deshilachados). Al generar mipmaps
+    ese blanco se mezcla con el color real y, a distancia, el recorte por alfa
+    deja mechones y bordes blancos.
+    """
+    import numpy as np
+
+    if img.channels != 4:
+        return
+    w, h = img.size
+    px = np.empty(w * h * 4, dtype=np.float32)
+    img.pixels.foreach_get(px)
+    px = px.reshape(h, w, 4)
+    solid = px[..., 3] > 0.5
+    if solid.all() or not solid.any():
+        return
+    rgb = px[..., :3].copy()
+    filled = solid.copy()
+    for _ in range(iterations):
+        if filled.all():
+            break
+        acc = np.zeros_like(rgb)
+        cnt = np.zeros((h, w), dtype=np.float32)
+        for shift in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nf = np.roll(filled, shift, (0, 1))
+            acc += np.roll(rgb, shift, (0, 1)) * nf[..., None]
+            cnt += nf
+        new = ~filled & (cnt > 0)
+        rgb[new] = acc[new] / cnt[new][:, None]
+        filled |= new
+    rgb[~filled] = px[..., :3][solid].mean(axis=0)
+    px[..., :3] = np.where(solid[..., None], px[..., :3], rgb)
+    img.pixels.foreach_set(px.ravel())
+    img.update()
+    log(f"alpha bleeding {img.name}: {int((~solid).sum())} px transparentes rellenados, dirty={img.is_dirty}")
 
 
 def report(objects, out_path):
