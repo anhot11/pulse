@@ -43,6 +43,9 @@ jobs:
 
       - name: Exportar APK
         run: tools/ci/export_android.sh
+        env:
+          PULSE_KEYSTORE_B64: ${{ secrets.PULSE_KEYSTORE_B64 }}
+          PULSE_KEYSTORE_PASS: ${{ secrets.PULSE_KEYSTORE_PASS }}
 
       - uses: actions/upload-artifact@v4
         if: always()
