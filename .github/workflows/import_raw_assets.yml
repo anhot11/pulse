@@ -6,7 +6,7 @@ on:
       release_tag:
         description: "Tag del GitHub Release con los archivos crudos"
         required: true
-        default: "raw-assets-v1"
+        default: "raw-assets-v2"
       target_tris:
         description: "Triángulos objetivo por modelo"
         required: false
@@ -28,8 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Dependencias del sistema (Blender + 7z)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxkbcommon0 libxrender1 libsm6 libgl1 libegl1 p7zip-full unzip >/dev/null
+      - name: Dependencias del sistema (Blender + 7z + unar)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxkbcommon0 libxrender1 libsm6 libgl1 libegl1 p7zip-full unar unzip >/dev/null
 
       - uses: actions/cache@v6
         with:
@@ -48,13 +48,20 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets_raw --clobber
           ls -lh assets_raw
 
-      - name: Listar contenido de archivos 7z/zip
+      - name: Listar contenido de archivos 7z/rar/zip
         run: |
+          shopt -s nullglob
           for f in assets_raw/*.7z; do
-            [ -f "$f" ] && echo "=== $f ===" && 7z l "$f" | tail -n 60
+            echo "=== $f ==="
+            7z l "$f" | tail -n 60
+          done
+          for f in assets_raw/*.rar; do
+            echo "=== $f ==="
+            lsar "$f" | tail -n 60
           done
           for f in assets_raw/*.zip; do
-            [ -f "$f" ] && echo "=== $f ===" && unzip -l "$f" | tail -n 40
+            echo "=== $f ==="
+            unzip -l "$f" | tail -n 40
           done
 
       - name: Convertir y optimizar en Blender headless

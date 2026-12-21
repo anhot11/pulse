@@ -58,7 +58,7 @@ def discover_inputs(in_dir: Path):
     for entry in sorted(in_dir.rglob("*")):
         if not entry.is_file() or entry.name.lower() == "readme.md":
             continue
-        if entry.suffix.lower() in SUPPORTED_EXTS or entry.suffix.lower() in {".zip", ".7z"}:
+        if entry.suffix.lower() in SUPPORTED_EXTS or entry.suffix.lower() in {".zip", ".7z", ".rar"}:
             found.append(entry)
     return found
 
@@ -235,6 +235,24 @@ def main():
                                     zf.extract(member, zdest)
                         expanded.extend(discover_inputs(zdest))
                     elif inner.suffix.lower() in SUPPORTED_EXTS:
+                        expanded.append(inner)
+            elif f.suffix.lower() == ".rar":
+                dest = Path(tmp) / f.stem
+                dest.mkdir(parents=True, exist_ok=True)
+                unar = shutil.which("unar")
+                unrar = shutil.which("unrar")
+                seven = shutil.which("7z") or shutil.which("7za")
+                if unar:
+                    subprocess.run([unar, "-f", "-o", str(dest), str(f)], check=True)
+                elif unrar:
+                    subprocess.run([unrar, "x", "-o+", str(f), str(dest) + "/"], check=True)
+                elif seven:
+                    subprocess.run([seven, "x", "-y", f"-o{dest}", str(f)], check=True)
+                else:
+                    report["warnings"].append(f"{f.name}: falta unar/unrar/7z para extraer")
+                    continue
+                for inner in discover_inputs(dest):
+                    if inner.suffix.lower() in SUPPORTED_EXTS:
                         expanded.append(inner)
             else:
                 expanded.append(f)
