@@ -15,6 +15,8 @@ signal intro_confirmed(identity: Dictionary)
 signal enter_pc
 signal enter_tv
 signal enter_dance
+signal enter_gym
+signal enter_stargaze
 signal dance_picked(style_id: String)
 signal shop_buy(item_id: String, price: int)
 signal pc_game(game_id: String)
@@ -62,6 +64,8 @@ var tv_overlay: TvOverlay
 var living_bar: PanelContainer
 var plant_bar: PanelContainer
 var dance_bar: PanelContainer
+var patio_exit_bar: PanelContainer
+var _patio_exit_lbl: Label
 var _dance_row: HBoxContainer
 var _dance_style := "pop"
 var _room := "living"
@@ -129,6 +133,8 @@ func _ready() -> void:
 	col.add_child(plant_bar)
 	dance_bar = _build_dance_bar()
 	col.add_child(dance_bar)
+	patio_exit_bar = _build_patio_exit_bar()
+	col.add_child(patio_exit_bar)
 	room_bar = _build_room_bar()
 	col.add_child(room_bar)
 	action_bar = _build_action_bar()
@@ -569,15 +575,20 @@ func update_state(sim: Biosim) -> void:
 	(buttons["sleep"] as RoundButton).set_highlight(sim.get_need("energy") < 0.3 or sim.get_need("sleep") < 0.3)
 
 
-## Modos: main, food, bath, play, sleep, wardrobe, intro, pc, tv, dance, busy.
+## Modos: main, food, bath, play, sleep, wardrobe, intro, pc, tv, dance, gym, stargaze, busy.
 func set_mode(mode: String) -> void:
 	_mode = mode
-	var immersive := mode in ["pc", "tv", "dance"]
+	var immersive := mode in ["pc", "tv", "dance", "gym", "stargaze"]
 	action_bar.visible = mode == "main" or mode == "food"
 	room_bar.visible = mode == "main"
 	living_bar.visible = mode == "main" and _room == "living"
 	plant_bar.visible = mode == "main" and _room == "patio"
 	dance_bar.visible = mode == "dance"
+	patio_exit_bar.visible = mode in ["gym", "stargaze"]
+	if mode == "gym":
+		_patio_exit_lbl.text = "Gym exterior · ¡A entrenar!"
+	elif mode == "stargaze":
+		_patio_exit_lbl.text = "Mirando las estrellas…"
 	food_tray.visible = mode == "food"
 	mode_bar.visible = mode in ["bath", "play", "sleep", "eat"]
 	wardrobe_panel.visible = mode == "wardrobe"
@@ -585,7 +596,7 @@ func set_mode(mode: String) -> void:
 	hospital_panel.visible = mode == "intro" and hospital_panel.visible
 	pc_overlay.visible = mode == "pc"
 	tv_overlay.visible = mode == "tv"
-	if mode in ["wardrobe", "intro", "pc", "tv", "dance"]:
+	if mode in ["wardrobe", "intro", "pc", "tv", "dance", "gym", "stargaze"]:
 		open_stats(false)
 		open_weather(false)
 	score_label.visible = mode == "play"
@@ -660,7 +671,7 @@ func top_ui_bottom() -> float:
 
 func bottom_ui_top() -> float:
 	var y := 1e9
-	for c: Control in [room_bar, action_bar, living_bar, plant_bar, dance_bar, food_tray, mode_bar, wardrobe_panel, hospital_panel]:
+	for c: Control in [room_bar, action_bar, living_bar, plant_bar, dance_bar, patio_exit_bar, food_tray, mode_bar, wardrobe_panel, hospital_panel]:
 		if c.visible:
 			y = minf(y, c.get_global_rect().position.y)
 	return y
@@ -725,6 +736,13 @@ func _build_plant_bar() -> PanelContainer:
 	var card := PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	card.add_theme_stylebox_override("panel", UiKit.glass(0.84, 28, 10))
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 6)
+	var act_row := HBoxContainer.new()
+	act_row.add_theme_constant_override("separation", 8)
+	act_row.add_child(UiKit.chip("Gym", true, func() -> void: enter_gym.emit(), Color("e07b5a")))
+	act_row.add_child(UiKit.chip("Ver estrellas", true, func() -> void: enter_stargaze.emit(), Color("4a5ba8")))
+	col.add_child(act_row)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
 	for i in 3:
@@ -738,6 +756,23 @@ func _build_plant_bar() -> PanelContainer:
 		vb.add_child(b_p)
 		vb.add_child(b_w)
 		row.add_child(vb)
+	col.add_child(row)
+	card.add_child(col)
+	card.visible = false
+	return card
+
+
+func _build_patio_exit_bar() -> PanelContainer:
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	card.add_theme_stylebox_override("panel", UiKit.glass(0.82, 28, 10))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	_patio_exit_lbl = UiKit.small("")
+	_patio_exit_lbl.add_theme_font_size_override("font_size", 24)
+	row.add_child(_patio_exit_lbl)
+	var out := UiKit.chip("Salir", true, func() -> void: immersive_closed.emit(), Color("d96b59"))
+	row.add_child(out)
 	card.add_child(row)
 	card.visible = false
 	return card

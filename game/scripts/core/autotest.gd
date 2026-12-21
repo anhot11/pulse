@@ -479,6 +479,22 @@ func _check_patio_and_living() -> void:
 	if puddles <= 0:
 		_fail("al entrar mojado no deja charcos en el suelo")
 	main.set_weather_state("day")
+	# Gym exterior y estrellas en el patio (con cohete y misil deterministas en el test).
+	await _go("patio")
+	main.open_gym()
+	await _wait(0.8)
+	if main.hud.top_row.visible or main.human.action != "workout":
+		_fail("el gym del patio no oculta el HUD o no anima workout")
+	await _shot("03b2_patio_gym")
+	main.close_immersive()
+	main.open_stargaze()
+	main.house.trigger_sky_event("rocket")
+	main.house.trigger_sky_event("missile")
+	await _wait(0.8)
+	if main.hud.top_row.visible or main.house.sky_event_count < 3:
+		_fail("el cielo del patio no lanza estrellas/cohete/misil")
+	await _shot("03b3_patio_estrellas")
+	main.close_immersive()
 	# Sala de PC/TV inmersiva: oculta todo el HUD superior e inferior.
 	await _go("living")
 	main.open_pc()

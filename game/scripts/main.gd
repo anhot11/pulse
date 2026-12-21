@@ -53,6 +53,8 @@ var plants: Array[Dictionary] = [
 var _puddle_t := 0.0
 var _dance_t := 0.0
 var _dance_coin_t := 0.0
+var _gym_coin_t := 0.0
+var _prev_time_of_day := "day"
 var settings := {"pajamas": true, "vol_fx": 0.8, "vol_amb": 0.5, "mute": false}
 var food: FoodModel
 var bath_step := ""
@@ -173,6 +175,8 @@ func _boot() -> void:
 	hud.enter_pc.connect(open_pc)
 	hud.enter_tv.connect(open_tv)
 	hud.enter_dance.connect(open_dance)
+	hud.enter_gym.connect(open_gym)
+	hud.enter_stargaze.connect(open_stargaze)
 	hud.dance_picked.connect(set_dance_style)
 	hud.shop_buy.connect(buy_shop_item)
 	hud.pc_game.connect(_on_pc_game)
@@ -311,6 +315,7 @@ func _process_main(delta: float) -> void:
 	_update_bath(delta)
 	_update_outdoors_and_plants(delta)
 	_update_dance(delta)
+	_update_gym(delta)
 	_update_look()
 	_update_weather(delta)
 	Sfx.ambient("amb_rain" if raining else ("amb_night" if house.get_night() > 0.5 else "amb_day"))
@@ -913,8 +918,84 @@ func close_immersive() -> void:
 	if mode == "dance":
 		close_dance()
 		return
+	if mode == "gym":
+		close_gym()
+		return
+	if mode == "stargaze":
+		close_stargaze()
+		return
 	if mode not in ["pc", "tv"]:
 		return
+	_set_mode("main")
+	_fit_camera()
+
+
+func open_gym() -> void:
+	if busy or mode != "main":
+		return
+	if room != "patio":
+		go_to_room("patio", open_gym)
+		return
+	_gym_coin_t = 0.0
+	_set_mode("gym")
+	human.position = Vector3(House.room_x("patio") + 1.48, 0.0, 0.55)
+	human.set_yaw(0.0)
+	human.set_pose(Human.Pose.IDLE)
+	human.set_action("workout")
+	cam.follow_x = House.room_x("patio")
+	cam.set_shot("gym")
+
+
+func _update_gym(delta: float) -> void:
+	if mode != "gym":
+		return
+	_gym_coin_t += delta
+	sim.add("fun", delta * 0.025)
+	sim.add("energy", -delta * 0.008)
+	sim.add("hygiene", -delta * 0.004)
+	if _gym_coin_t >= 8.0:
+		_gym_coin_t = 0.0
+		sim.coins += 1
+		fx.burst_sparkles(human.chest_global_position())
+		hud.say("¡Buen entreno! +1 moneda", 1.2)
+
+
+func close_gym() -> void:
+	if mode != "gym":
+		return
+	human.set_action("")
+	human.position = House.spot("patio")
+	_set_mode("main")
+	_fit_camera()
+
+
+func open_stargaze() -> void:
+	if busy or mode != "main":
+		return
+	if room != "patio":
+		go_to_room("patio", open_stargaze)
+		return
+	_prev_time_of_day = time_of_day
+	if time_of_day != "night" and precip == "clear":
+		set_weather_state("night")
+	_set_mode("stargaze")
+	# Acostado boca arriba sobre la manta del patio mirando hacia el cielo estrellado.
+	var bx := House.room_x("patio") - 0.85
+	human.set_pose(Human.Pose.IDLE)
+	human.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), Vector3(bx, 0.14, 0.3))
+	human.set_action("")
+	cam.follow_x = House.room_x("patio")
+	cam.set_shot("stargaze")
+	house.trigger_sky_event("shooting_star")
+
+
+func close_stargaze() -> void:
+	if mode != "stargaze":
+		return
+	human.transform = Transform3D(Basis.IDENTITY, House.spot("patio"))
+	human.set_yaw(0.0)
+	if _prev_time_of_day != time_of_day and precip == "clear":
+		set_weather_state(_prev_time_of_day)
 	_set_mode("main")
 	_fit_camera()
 

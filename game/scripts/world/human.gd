@@ -1380,6 +1380,11 @@ func _update_skeleton(delta: float) -> void:
 		_pelvis_off += _left * (sway * 0.35) - _up * bounce
 		_add(own, "pelvis", Quaternion(_fwd, sway * 0.6) * Quaternion(_up, twist * 0.7))
 		_add(own, "spine_03", Quaternion(_fwd, -sway * 0.55) * Quaternion(_up, -twist * 0.85))
+	elif action == "workout":
+		# Sentadilla rítmica y ligera inclinación de pecho al ejercitar.
+		var sq := absf(sin(_t * 2.8))
+		_pelvis_off -= _up * (sq * 0.08)
+		_add(own, "spine_03", Quaternion(_left, sq * 0.08))
 
 	# Mirada: la cabeza (y algo el cuello) se orienta hacia el objetivo, con límites.
 	_fk(own, _pelvis_off)
@@ -1670,6 +1675,10 @@ func _wrist_goal(side: String) -> Vector3:
 				_:
 					var lift := sin(db * 0.5 + ph)
 					return sh + _frame(side, Vector3(0.36 + sin(db) * 0.14, 0.25 + lift * 0.62, 0.24 + cos(db + ph) * 0.14) * L)
+		"workout":
+			# Press / curl alterno de brazos en el gym del patio.
+			var p := sin(_t * 4.4 + (0.0 if side == "l" else PI))
+			return sh + _frame(side, Vector3(0.3, 0.1 + p * 0.72, 0.34) * L)
 	match pose:
 		Pose.HAPPY:
 			if side == "r":

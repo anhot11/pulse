@@ -15,6 +15,10 @@ const SHOTS := {
 	"kitchen": {"pos": Vector3(0.2, 2.0, 2.45), "look": Vector3(-0.08, 1.08, 0.25), "fov": 40.0},
 	# Hospital (primera partida): mamá con bebé sobre el panel inferior.
 	"hospital": {"pos": Vector3(0.1, 1.25, 2.55), "look": Vector3(0.05, 0.85, 0.1), "fov": 42.0},
+	# Gym exterior del patio (relativo al centro del patio).
+	"gym": {"pos": Vector3(1.48, 1.32, 3.25), "look": Vector3(1.48, 0.96, 0.45), "fov": 42.0},
+	# Mirar estrellas acostado en la manta del patio (plano contrapicado al cielo).
+	"stargaze": {"pos": Vector3(-0.6, 0.65, 2.45), "look": Vector3(-0.15, 3.25, -2.0), "fov": 60.0},
 }
 
 var shots: Dictionary = SHOTS.duplicate(true)

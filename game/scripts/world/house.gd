@@ -73,6 +73,12 @@ var _planters: Array[Node3D] = []
 var _puddles: Array[Dictionary] = []
 var _puddle_mat: StandardMaterial3D
 const MAX_PUDDLES := 18
+var _stars_root: Node3D
+var _star_mats: Array[StandardMaterial3D] = []
+var _sky_events: Array[Dictionary] = []
+var _sky_event_t := 4.0
+var last_sky_event := ""
+var sky_event_count := 0
 ## Vidrio de cada ventana: muestra el cielo exterior (shader window_sky).
 var _windows: Array[ShaderMaterial] = []
 ## Todo lo que muestra el exterior: ventanas y fondo del porche.
@@ -274,6 +280,7 @@ func _process(delta: float) -> void:
 		for i in closet_doors.size():
 			closet_doors[i].rotation.y = (-1.0 if i == 0 else 1.0) * k * deg_to_rad(105.0)
 	_update_puddles(delta)
+	_update_sky_events(delta)
 
 
 func open_closet(on: bool) -> void:
@@ -979,6 +986,156 @@ func _build_patio(cx: float) -> void:
 	# Partículas de lluvia y granizo SOLO en el patio (nunca dentro de la casa).
 	_rain_fx = _build_precip_fx(cx, false)
 	_hail_fx = _build_precip_fx(cx, true)
+	# Rincón de gym exterior (barra, mancuernas y esterilla).
+	_build_patio_gym(cx + 1.48)
+	# Manta para acostarse a mirar estrellas (con cielo nocturno y eventos raros).
+	_build_patio_stargaze(cx - 0.85)
+	_build_sky_fx(cx)
+
+
+func _build_patio_gym(gx: float) -> void:
+	var steel := _mat(Color("3c434d"), 0.35, 0.75)
+	var rubber := _mat(Color("26292e"), 0.85)
+	var mat_c := _mat(Color("5d8fb8"), 0.9)
+	# Esterilla de ejercicio.
+	_box(Vector3(0.75, 0.02, 1.35), mat_c, Vector3(gx, 0.01, 0.55))
+	# Estructura de dominadas al fondo del rincón gym.
+	for sx: float in [-0.45, 0.45]:
+		_cyl(0.032, 0.036, 2.05, steel, Vector3(gx + sx, 1.025, -0.25))
+		_box(Vector3(0.14, 0.04, 0.42), rubber, Vector3(gx + sx, 0.02, -0.25))
+	_cyl(0.022, 0.022, 0.98, steel, Vector3(gx, 2.0, -0.25)).rotation.z = PI * 0.5
+	# Banco pequeño y par de mancuernas.
+	_box(Vector3(0.32, 0.06, 0.72), rubber, Vector3(gx - 0.48, 0.42, 0.6))
+	_box(Vector3(0.06, 0.4, 0.06), steel, Vector3(gx - 0.48, 0.2, 0.32))
+	_box(Vector3(0.06, 0.4, 0.06), steel, Vector3(gx - 0.48, 0.2, 0.88))
+	for dz: float in [-0.14, 0.14]:
+		_cyl(0.014, 0.014, 0.24, steel, Vector3(gx + 0.42, 0.055, 0.55 + dz)).rotation.z = PI * 0.5
+		for ex: float in [-0.1, 0.1]:
+			_cyl(0.055, 0.055, 0.05, rubber, Vector3(gx + 0.42 + ex, 0.055, 0.55 + dz)).rotation.z = PI * 0.5
+
+
+func _build_patio_stargaze(bx: float) -> void:
+	# Manta acolchada + almohada para acostarse a mirar las estrellas.
+	_box(Vector3(1.15, 0.028, 1.6), _pbr_mat(Color("d98ea4"), "fabric", 0.95, 0.4), Vector3(bx, 0.014, 0.85))
+	_box(Vector3(0.95, 0.032, 1.4), _pbr_mat(Color("f4dce4"), "cotton", 0.95, 0.45), Vector3(bx, 0.016, 0.85))
+	var pillow := MeshInstance3D.new()
+	pillow.mesh = _pillow_mesh(Vector3(0.5, 0.12, 0.3))
+	pillow.material_override = _pbr_mat(Color("fff8f2"), "cotton", 0.92, 0.3)
+	pillow.position = Vector3(bx, 0.075, 0.22)
+	add_child(pillow)
+
+
+func _build_sky_fx(cx: float) -> void:
+	_stars_root = Node3D.new()
+	_stars_root.name = "PatioStars"
+	add_child(_stars_root)
+	_star_mats.clear()
+	# Estrellas parpadeantes sobre el patio (solo visibles de noche).
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20261229
+	for i in 42:
+		var sm := StandardMaterial3D.new()
+		sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		sm.albedo_color = Color(1.0, 0.97, 0.88, rng.randf_range(0.55, 1.0))
+		sm.set_meta("phase", rng.randf_range(0.0, TAU))
+		sm.set_meta("spd", rng.randf_range(1.2, 3.4))
+		var r := rng.randf_range(0.014, 0.032)
+		var q := QuadMesh.new()
+		q.size = Vector2(r * 2.0, r * 2.0)
+		var mi := _add(q, sm, Vector3(cx + rng.randf_range(-2.6, 2.6), rng.randf_range(2.2, 4.9), BACK_Z - 0.24), _stars_root)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_star_mats.append(sm)
+	_stars_root.visible = false
+
+
+## Lanza un evento celeste en el cielo del patio: "shooting_star", "rocket" o "missile".
+func trigger_sky_event(kind: String) -> void:
+	var cx := room_x("patio")
+	var node := Node3D.new()
+	add_child(node)
+	var body_mat := StandardMaterial3D.new()
+	body_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	body_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var tail_mat := body_mat.duplicate() as StandardMaterial3D
+	var start := Vector3.ZERO
+	var vel := Vector3.ZERO
+	var life := 1.4
+	if kind == "rocket":
+		# Cohete espacial: sube despacio dejando estela cálida de propulsión.
+		body_mat.albedo_color = Color("f4f6f8")
+		tail_mat.albedo_color = Color(1.0, 0.68, 0.28, 0.85)
+		_cyl(0.035, 0.055, 0.22, body_mat, Vector3.ZERO, node)
+		_cyl(0.018, 0.05, 0.48, tail_mat, Vector3(0, -0.34, 0), node)
+		start = Vector3(cx + randf_range(-1.4, 1.4), 1.75, BACK_Z - 0.2)
+		vel = Vector3(randf_range(-0.18, 0.18), 1.15, 0.0)
+		life = 3.2
+	elif kind == "missile":
+		# Misil lejano (evento muy raro): cruza rápido el horizonte en arco con humo.
+		body_mat.albedo_color = Color("cfd4da")
+		tail_mat.albedo_color = Color(0.95, 0.45, 0.22, 0.8)
+		var b := _box(Vector3(0.24, 0.045, 0.045), body_mat, Vector3.ZERO, node)
+		b.rotation.z = 0.18
+		_box(Vector3(0.55, 0.032, 0.032), tail_mat, Vector3(-0.38, -0.06, 0), node).rotation.z = 0.18
+		start = Vector3(cx - 2.6, 2.55, BACK_Z - 0.2)
+		vel = Vector3(3.1, 0.55, 0.0)
+		life = 2.0
+	else:
+		# Estrella fugaz: destello fino cruzando el cielo en diagonal.
+		kind = "shooting_star"
+		body_mat.albedo_color = Color(1.0, 0.98, 0.86, 1.0)
+		tail_mat.albedo_color = Color(0.85, 0.93, 1.0, 0.65)
+		_sphere(0.036, body_mat, Vector3.ZERO, Vector3.ONE, node)
+		var trail := _box(Vector3(0.75, 0.02, 0.02), tail_mat, Vector3(-0.36, 0.12, 0), node)
+		trail.rotation.z = -0.32
+		start = Vector3(cx - 2.1, randf_range(3.6, 4.7), BACK_Z - 0.21)
+		vel = Vector3(3.4, -1.15, 0.0)
+		life = 1.6
+	node.position = start
+	_sky_events.append({"node": node, "vel": vel, "life": life, "max_life": life, "body": body_mat, "tail": tail_mat, "kind": kind})
+	last_sky_event = kind
+	sky_event_count += 1
+
+
+func _update_sky_events(delta: float) -> void:
+	var night_vis := _night > 0.35
+	if _stars_root:
+		_stars_root.visible = night_vis
+		if night_vis:
+			var now := Time.get_ticks_msec() * 0.001
+			var sky_fade := clampf((_night - 0.35) / 0.45, 0.0, 1.0) * (1.0 - 0.7 * _rain)
+			for sm in _star_mats:
+				var tw := 0.55 + 0.45 * sin(now * float(sm.get_meta("spd")) + float(sm.get_meta("phase")))
+				sm.albedo_color.a = sky_fade * tw
+	if night_vis and _rain < 0.3:
+		_sky_event_t -= delta
+		if _sky_event_t <= 0.0:
+			var r := randf()
+			# Probabilidades: misil 2%, cohete 4%, estrella fugaz 94%.
+			if r < 0.02:
+				trigger_sky_event("missile")
+			elif r < 0.06:
+				trigger_sky_event("rocket")
+			else:
+				trigger_sky_event("shooting_star")
+			_sky_event_t = randf_range(4.5, 9.0)
+	for i in range(_sky_events.size() - 1, -1, -1):
+		var ev: Dictionary = _sky_events[i]
+		ev["life"] = float(ev["life"]) - delta
+		var k := clampf(float(ev["life"]) / float(ev["max_life"]), 0.0, 1.0)
+		if k <= 0.0 or not is_instance_valid(ev["node"]):
+			if is_instance_valid(ev["node"]):
+				(ev["node"] as Node).queue_free()
+			_sky_events.remove_at(i)
+		else:
+			var n: Node3D = ev["node"]
+			n.position += (ev["vel"] as Vector3) * delta
+			if ev["kind"] == "missile":
+				var v: Vector3 = ev["vel"]
+				v.y -= delta * 0.45
+				ev["vel"] = v
+			(ev["body"] as StandardMaterial3D).albedo_color.a = minf(1.0, k * 2.2)
+			(ev["tail"] as StandardMaterial3D).albedo_color.a = minf(0.85, k * 1.6)
 
 
 func _build_precip_fx(cx: float, is_hail: bool) -> CPUParticles3D:
