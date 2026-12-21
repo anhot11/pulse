@@ -947,6 +947,7 @@ func _build_living(cx: float) -> void:
 	_box(Vector3(0.42, 0.38, 0.05), _mat(Color("52658f"), 0.7), Vector3(dx, 0.72, BACK_Z + 1.05))
 	# Luces suaves de baile (apagadas normalmente; en Ultra Bajo no se encienden).
 	_place_prop("res://assets/props/speaker.glb", Vector3(cx - 1.82, 0.0, BACK_Z + 0.36), 0.85, 18.0)
+	_place_prop("res://assets/props/potted_plant.glb", Vector3(cx + 1.88, 0.0, 0.45), 0.62, -15.0)
 	_dance_lights.clear()
 	for pair: Array in [[Vector3(cx - 1.1, 2.35, 0.35), Color("ff7eb6")], [Vector3(cx + 1.1, 2.35, 0.35), Color("7cb8ff")]]:
 		var dl := OmniLight3D.new()
@@ -994,6 +995,10 @@ func _build_kitchen(cx: float) -> void:
 	_cyl(0.14, 0.09, 0.07, _mat(Color("e07a5f"), 0.6), Vector3(cx + 0.55, COUNTER_H + 0.035, COUNTER_Z + 0.05))
 	for i in 3:
 		_sphere(0.045, _mat([Color("ff5a4a"), Color("ffd34a"), Color("8fd34a")][i], 0.5), Vector3(cx + 0.5 + i * 0.05, COUNTER_H + 0.09, COUNTER_Z + 0.03 + (i % 2) * 0.04))
+	# Alimentos y despensa 3D optimizados (Poly Haven CC0).
+	_place_prop("res://assets/props/apple_prop.glb", Vector3(cx + 0.38, COUNTER_H, COUNTER_Z + 0.08), 0.095, 25.0)
+	_place_prop("res://assets/props/bananas_prop.glb", Vector3(cx + 0.52, COUNTER_H, COUNTER_Z - 0.1), 0.11, -35.0)
+	_place_prop("res://assets/props/pantry_box.glb", Vector3(cx - 0.85, 0.9, BACK_Z + 0.32), 0.24, 10.0)
 
 
 # --- Patio exterior: juegos, macetas y clima real ---------------------------------
@@ -1050,6 +1055,7 @@ func _build_patio(cx: float) -> void:
 	_build_patio_stargaze(cx - 0.85)
 	_build_patio_firepit(cx + 0.32)
 	_cat_pet = _place_prop("res://assets/props/cat_pet.glb", Vector3(cx - 0.08, 0.0, 0.86), 0.3, -25.0)
+	_place_prop("res://assets/props/cat_statue.glb", Vector3(cx - 1.72, 0.0, 0.42), 0.42, 32.0)
 	# Matas de pasto real (BlenderKit: Grass Generic Small, gltf_godot) en bordes del patio.
 	for gp: Array in [
 		[Vector3(cx - 1.85, 0.0, -0.55), 0.22, 15.0],
