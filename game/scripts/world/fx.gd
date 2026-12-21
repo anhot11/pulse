@@ -51,14 +51,20 @@ func _ready() -> void:
 	zzz.pixel_size = 0.0011
 	zzz.visible = false
 	add_child(zzz)
+	# Toalla compacta doblada, de algodón suave terracota-durazno.
 	towel = MeshInstance3D.new()
 	var tm := BoxMesh.new()
-	tm.size = Vector3(0.32, 0.18, 0.022)
+	tm.size = Vector3(0.28, 0.085, 0.032)
 	towel.mesh = tm
 	var tmat := StandardMaterial3D.new()
-	tmat.albedo_color = Color("f6ede6")
-	tmat.roughness = 0.98
+	tmat.albedo_color = Color("e4937e")
+	tmat.roughness = 0.94
+	Pbr.apply_std(tmat, "cotton", 0.18, 0.6)
+	# La toalla se mueve con las manos: textura anclada al objeto, no al mundo.
+	tmat.uv1_world_triplanar = false
+	tmat.roughness = 0.94
 	towel.material_override = tmat
+	towel.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	towel.visible = false
 	add_child(towel)
 	_build_water()
@@ -112,7 +118,20 @@ func set_water(from: Vector3, to_y: float, on: bool) -> void:
 	splash.emitting = on
 	if steam:
 		steam.global_position = Vector3(from.x, maxf(0.9, to_y - 0.35), from.z)
-		steam.emitting = on
+		if on:
+			steam.visible = true
+			steam.emitting = true
+		else:
+			clear_steam()
+
+
+## Corta el vapor al instante y borra las partículas que quedaban (sin halo al secarse).
+func clear_steam() -> void:
+	if steam == null or not steam.emitting:
+		return
+	steam.restart()
+	steam.emitting = false
+	steam.visible = false
 
 
 func water_level() -> float:
@@ -143,7 +162,7 @@ func show_zzz(at: Vector3, on: bool) -> void:
 	zzz.set_meta("base_y", at.y)
 
 
-## Toalla suave sostenida por delante (bajo la cara, nunca atraviesa ojos ni cabeza).
+## Toalla doblada sostenida entre ambas manos frente al pecho (nunca tapa el rostro).
 func set_towel(on: bool, a := Vector3.ZERO, b := Vector3.ZERO) -> void:
 	towel.visible = on
 	if not on:
@@ -152,13 +171,13 @@ func set_towel(on: bool, a := Vector3.ZERO, b := Vector3.ZERO) -> void:
 	var x := (b - a)
 	if x.length() < 0.01:
 		x = Vector3.RIGHT
-	# Se mantiene ligeramente adelante y por debajo del rostro para que no lo corte.
-	towel.global_position = Vector3(mid.x, mid.y - 0.18, mid.z + 0.15)
+	# Justo entre ambas manos (a la altura del pecho), un poco por delante.
+	towel.global_position = mid + Vector3(0.0, 0.0, 0.025)
 	var xn := x.normalized()
 	var up := Vector3.UP - xn * Vector3.UP.dot(xn)
 	if up.length() < 0.01:
 		up = Vector3.UP
-	towel.global_basis = Basis(xn, up.normalized(), xn.cross(up.normalized())) * Basis.from_scale(Vector3(clampf(x.length() / 0.3, 0.75, 1.2), 1.0, 1.0))
+	towel.global_basis = Basis(xn, up.normalized(), xn.cross(up.normalized())) * Basis.from_scale(Vector3(clampf(x.length() / 0.28, 0.75, 1.2), 1.0, 1.0))
 
 
 func _make_splash() -> CPUParticles3D:
@@ -259,12 +278,14 @@ func burst_impact(at: Vector3, angry := false) -> void:
 func _make_steam() -> CPUParticles3D:
 	var p := CPUParticles3D.new()
 	var q := QuadMesh.new()
-	q.size = Vector2(0.45, 0.45)
+	q.size = Vector2(0.36, 0.36)
 	var m := StandardMaterial3D.new()
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.albedo_color = Color(0.95, 0.97, 1.0, 0.14)
+	# Bocanada radial suave: sin textura el quad se veía como un cuadrado gris.
+	m.albedo_texture = radial_texture(32, 2.2)
+	m.albedo_color = Color(0.96, 0.98, 1.0, 0.11)
 	q.material = m
 	p.mesh = q
 	p.amount = 10
@@ -279,3 +300,14 @@ func _make_steam() -> CPUParticles3D:
 	p.initial_velocity_max = 0.45
 	add_child(p)
 	return p
+
+
+## Textura blanca con caída radial (alpha = (1 - r)^power): vapor y estrellas redondas.
+static func radial_texture(px: int, power: float) -> ImageTexture:
+	var img := Image.create_empty(px, px, false, Image.FORMAT_RGBA8)
+	var half := float(px) * 0.5
+	for y in px:
+		for x in px:
+			var r := Vector2(float(x) + 0.5 - half, float(y) + 0.5 - half).length() / half
+			img.set_pixel(x, y, Color(1.0, 1.0, 1.0, pow(clampf(1.0 - r, 0.0, 1.0), power)))
+	return ImageTexture.create_from_image(img)

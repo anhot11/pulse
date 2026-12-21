@@ -27,10 +27,11 @@ float sky_noise(vec2 p) {
 	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-float clouds(vec2 p, float t, float freq) {
+float clouds(vec2 p, float t, float freq, out float raw_n) {
 	vec2 q = vec2(p.x * freq + t * 0.055, p.y * (freq * 1.15));
 	float n = sky_noise(q) * 0.58 + sky_noise(q * 2.2 + vec2(4.2, 1.7)) * 0.28 + sky_noise(q * 4.5) * 0.14;
-	return smoothstep(0.42, 0.72, n);
+	raw_n = n;
+	return smoothstep(0.36, 0.63, n);
 }
 
 float rain_layer(vec2 p, float t, float density) {
@@ -66,10 +67,13 @@ void fragment() {
 
 	// Nubes bien definidas (mayor frecuencia en ventanas interiores de ~1 m).
 	float cfreq = is_win ? 1.55 : 0.48;
-	float cl = clouds(p, TIME, cfreq) * smoothstep(is_win ? 0.16 : 0.05, is_win ? 0.36 : 0.22, k);
-	vec3 cl_col = mix(vec3(1.0, 0.99, 0.97), vec3(0.32, 0.37, 0.46), rain * 0.88);
+	float cl_n = 0.0;
+	float cl = clouds(p, TIME, cfreq, cl_n) * smoothstep(is_win ? 0.16 : 0.05, is_win ? 0.36 : 0.22, k);
+	float cl_lit = smoothstep(0.46, 0.72, cl_n);
+	vec3 cl_col = mix(vec3(0.84, 0.90, 0.98), vec3(1.0, 0.99, 0.97), cl_lit);
+	cl_col = mix(cl_col, vec3(0.32, 0.37, 0.46), rain * 0.88);
 	cl_col = mix(cl_col, vec3(0.18, 0.22, 0.34), night_amt * 0.82);
-	c = mix(c, cl_col, cl * (0.78 + 0.2 * rain));
+	c = mix(c, cl_col, cl * (0.86 + 0.14 * rain));
 
 	// Disco solar cálido de día o luna suave de noche.
 	if (rain < 0.45) {
@@ -86,12 +90,17 @@ void fragment() {
 		}
 	}
 
-	// Estrellas visibles de noche y sin lluvia.
+	// Estrellas circulares suaves visibles de noche y sin lluvia.
 	if (night_amt > 0.25 && rain < 0.4) {
-		vec2 sp = floor(p * (is_win ? 22.0 : 14.0));
+		float sfreq = is_win ? 18.0 : 11.0;
+		vec2 sg = p * sfreq;
+		vec2 sp = floor(sg);
 		float sh = sky_hash(sp);
+		vec2 off = vec2(sky_hash(sp + vec2(17.3, 4.1)), sky_hash(sp + vec2(3.7, 29.1))) * 0.5 - vec2(0.25);
+		float d_star = length(fract(sg) - vec2(0.5) - off);
 		float tw = 0.6 + 0.4 * sin(TIME * 2.5 + sh * 40.0);
-		float star = step(0.968, sh) * tw * smoothstep(0.28, 0.62, k);
+		float dot_s = smoothstep(0.22, 0.04, d_star);
+		float star = step(0.955, sh) * dot_s * tw * smoothstep(0.24, 0.56, k);
 		c += vec3(0.96, 0.97, 1.0) * star * night_amt * (1.0 - rain * 2.0);
 	}
 

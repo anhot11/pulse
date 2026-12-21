@@ -66,14 +66,14 @@ var _reflex_lbl: Label
 
 
 func _ready() -> void:
-	# Ocupa solo la MITAD SUPERIOR (58%) como monitor XP mientras abajo se ve el personaje sentado.
+	# Ocupa solo la MITAD SUPERIOR (50%) como monitor XP mientras abajo se ve el personaje sentado.
 	anchor_left = 0.0
 	anchor_right = 1.0
 	anchor_top = 0.0
-	anchor_bottom = 0.58
+	anchor_bottom = 0.50
 	offset_left = 10
 	offset_right = -10
-	offset_top = 18
+	offset_top = 12
 	offset_bottom = 0
 	mouse_filter = Control.MOUSE_FILTER_STOP
 
@@ -108,23 +108,23 @@ func _ready() -> void:
 	# Cuadrícula de iconos clásicos XP sobre Bliss.
 	var desk_margin := MarginContainer.new()
 	desk_margin.set_anchors_preset(Control.PRESET_FULL_RECT)
-	desk_margin.add_theme_constant_override("margin_left", 16)
-	desk_margin.add_theme_constant_override("margin_right", 16)
-	desk_margin.add_theme_constant_override("margin_top", 16)
+	desk_margin.add_theme_constant_override("margin_left", 12)
+	desk_margin.add_theme_constant_override("margin_right", 12)
+	desk_margin.add_theme_constant_override("margin_top", 12)
 	desk_margin.add_theme_constant_override("margin_bottom", 12)
 	screen.add_child(desk_margin)
 	_desktop = desk_margin
 
 	var grid := GridContainer.new()
 	grid.columns = 3
-	grid.add_theme_constant_override("h_separation", 18)
-	grid.add_theme_constant_override("v_separation", 16)
+	grid.add_theme_constant_override("h_separation", 12)
+	grid.add_theme_constant_override("v_separation", 10)
 	for app: Dictionary in APPS:
 		var aid: String = app["id"]
 		var btn := Button.new()
 		btn.flat = true
 		btn.focus_mode = Control.FOCUS_NONE
-		btn.custom_minimum_size = Vector2(120, 118)
+		btn.custom_minimum_size = Vector2(108, 96)
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var vb := VBoxContainer.new()
 		vb.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -133,7 +133,7 @@ func _ready() -> void:
 		vb.add_theme_constant_override("separation", 6)
 		var ic := TextureRect.new()
 		ic.texture = Catalog.icon(str(app["icon"]))
-		ic.custom_minimum_size = Vector2(58, 58)
+		ic.custom_minimum_size = Vector2(50, 50)
 		ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		ic.size_flags_horizontal = Control.SIZE_SHRINK_CENTER

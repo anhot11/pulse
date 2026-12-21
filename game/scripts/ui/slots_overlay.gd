@@ -67,14 +67,16 @@ func _ready() -> void:
 		},
 	}
 
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	# Anclas Y offsets a pantalla completa (solo las anclas dejaban el fondo sin cubrir).
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 
 	# Fondo oscuro de salón arcade para destacar el gabinete metálico.
 	var bg := ColorRect.new()
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	bg.color = Color(0.06, 0.04, 0.12, 0.92)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bg)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	var col := VBoxContainer.new()
 	col.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -90,12 +92,17 @@ func _ready() -> void:
 	_coins_lbl = Label.new()
 	_coins_lbl.add_theme_font_size_override("font_size", 32)
 	_coins_lbl.add_theme_color_override("font_color", Color("ffd447"))
+	_coins_lbl.add_theme_constant_override("outline_size", 5)
+	_coins_lbl.add_theme_color_override("font_outline_color", Color(0.05, 0.03, 0.12, 0.95))
 	_coins_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(_coins_lbl)
 	var out := UiKit.chip("Salir", true, func() -> void:
 		if not _spinning:
 			closed.emit(), Color("d94c4c"))
 	out.add_theme_font_size_override("font_size", 24)
+	# Compacto a la derecha (chip() expande por defecto e invadía el centro).
+	out.size_flags_horizontal = Control.SIZE_SHRINK_END
+	out.custom_minimum_size = Vector2(116, 48)
 	top.add_child(out)
 	col.add_child(top)
 
@@ -165,6 +172,8 @@ func _ready() -> void:
 	_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status_lbl.add_theme_font_size_override("font_size", 28)
 	_status_lbl.add_theme_color_override("font_color", Color("ffe788"))
+	_status_lbl.add_theme_constant_override("outline_size", 5)
+	_status_lbl.add_theme_color_override("font_outline_color", Color(0.05, 0.03, 0.12, 0.95))
 	_status_lbl.text = "¡Jala la palanca roja!"
 	col.add_child(_status_lbl)
 

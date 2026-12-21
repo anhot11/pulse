@@ -988,10 +988,11 @@ func open_pc() -> void:
 	if room == "living":
 		var dx := House.room_x("living") + 1.48
 		human.position = Vector3(dx, 0.0, House.BACK_Z + 0.86)
-		human.set_yaw(PI)
+		# Vista 3/4: el monitor XP ocupa la mitad superior y la chica sentada la inferior.
+		human.set_yaw(PI * 0.78)
 		human.sit_seat = 0.46
 		human.sit = 1.0
-		cam.define_shot("pc_sit", Vector3(1.15, 1.42, 1.25), Vector3(1.48, 0.72, -1.05), 42.0)
+		cam.define_shot("pc_sit", Vector3(1.1, 1.54, 1.8), Vector3(1.42, 1.54, -0.74), 46.0)
 		cam.set_shot("pc_sit")
 	hud.pc_overlay.open(sim.coins, owned_items)
 
@@ -1007,6 +1008,7 @@ func open_slots(pack := "") -> void:
 	if busy or mode != "main":
 		return
 	_set_mode("slots")
+	hud.hide_toast()
 	hud.slots_overlay.open(sim.coins, pack)
 
 
@@ -1341,6 +1343,9 @@ func _bath_dry() -> void:
 	if bath_step == "dry":
 		return
 	bath_step = "dry"
+	# Sin agua: el vapor se corta al instante (no queda halo gris tras la cabeza).
+	fx.set_water(house.shower_global(), human.head_global_position().y + 0.12, false)
+	fx.clear_steam()
 	human.clear_foam()
 	human.set_action("dry")
 	_wet_goal = 0.0

@@ -1577,7 +1577,6 @@ func _apply_clip_pose(clip_res: Dictionary) -> void:
 	if r_src.length_squared() > 0.5 and _has("upperarm_r") and _has("lowerarm_r"):
 		var tgt_r := (tgt_inv * (_ro("lowerarm_r") - _ro("upperarm_r")).normalized()).normalized()
 		align_r = Quaternion(tgt_r, r_src).normalized()
-	var pel: int = _bones.get("pelvis", -1)
 	for idx in _order:
 		var p := _parent[idx]
 		var bn := skeleton.get_bone_name(idx)
@@ -1594,6 +1593,41 @@ func _apply_clip_pose(clip_res: Dictionary) -> void:
 			_P[idx] = _rest_o[idx]
 		else:
 			_P[idx] = _P[p] + _T[p] * (_rest_o[idx] - _rest_o[p])
+	var arm_fix := false
+	for side: String in ["l", "r"]:
+		if not (_has("upperarm_" + side) and _has("lowerarm_" + side) and _has("hand_" + side)):
+			continue
+		var ub: int = _bones["upperarm_" + side]
+		var lb: int = _bones["lowerarm_" + side]
+		var hb: int = _bones["hand_" + side]
+		var sh := _P[ub]
+		var el := _P[lb]
+		var hd := _P[hb]
+		var worst := _torso_push(el, 0.045)
+		for k: float in [0.35, 0.7, 1.0]:
+			var pp := _torso_push(el.lerp(hd, k), 0.045)
+			if pp.length_squared() > worst.length_squared():
+				worst = pp
+		if worst.length_squared() > 1e-6:
+			var v0 := hd - sh
+			var v1 := (hd + worst * 1.25) - sh
+			if v0.length_squared() > 1e-5 and v1.length_squared() > 1e-5:
+				var dq := Quaternion(v0.normalized(), v1.normalized()).normalized()
+				# Propaga el giro mínimo a todo el subárbol del brazo (codo, mano y dedos).
+				var in_arm := {ub: true}
+				for idx in _order:
+					var p := _parent[idx]
+					if idx == ub or (p >= 0 and in_arm.has(p)):
+						in_arm[idx] = true
+						_T[idx] = (dq * _T[idx]).normalized()
+				arm_fix = true
+	if arm_fix:
+		for idx in _order:
+			var p := _parent[idx]
+			if p < 0:
+				_P[idx] = _rest_o[idx]
+			else:
+				_P[idx] = _P[p] + _T[p] * (_rest_o[idx] - _rest_o[p])
 	var poff := Vector3.ZERO
 	if _has("foot_l") and _has("foot_r"):
 		var min_fy := minf(_P[_bones["foot_l"]].y, _P[_bones["foot_r"]].y)
@@ -1602,8 +1636,6 @@ func _apply_clip_pose(clip_res: Dictionary) -> void:
 		poff = Vector3(0.0, -dy, 0.0)
 		for idx in _order:
 			_P[idx].y -= dy
-	if pel >= 0:
-		_P[pel] = _P[pel]
 	_write_pose(poff)
 	_measure_a_pose()
 
@@ -1803,8 +1835,7 @@ func _wrist_goal(side: String) -> Vector3:
 			var top := head + _up * 0.2 + _fwd * 0.03
 			return top + _left * s * (0.06 + sin(_t * 6.0 + s) * 0.03)
 		"dry":
-			var side_head := head + _up * 0.07 + _left * s * 0.12 + _fwd * 0.02
-			return side_head + _up * sin(_t * 9.0 + s * 1.3) * 0.05
+			return chest + _up * 0.06 + _left * s * 0.14 + _fwd * 0.16 + _left * sin(_t * 7.5) * 0.06 + _up * cos(_t * 7.5 + s) * 0.03
 		"cheer":
 			return sh + _frame(side, Vector3(0.16, 0.92, 0.12) * L)
 		"cradle":

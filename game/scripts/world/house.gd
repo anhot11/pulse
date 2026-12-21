@@ -76,7 +76,6 @@ var _puddles: Array[Dictionary] = []
 var _puddle_mat: StandardMaterial3D
 const MAX_PUDDLES := 18
 var _stars_root: Node3D
-var _space_skybox: Node3D
 var _cat_pet: Node3D
 var _fire_light: OmniLight3D
 var _patrol_car: Node3D
@@ -96,6 +95,8 @@ var _windows: Array[ShaderMaterial] = []
 ## Todo lo que muestra el exterior: ventanas y fondo del porche.
 var _skies: Array[ShaderMaterial] = []
 var _grass_mat: ShaderMaterial
+## Cielo del entorno (luz ambiental y reflejos): se oscurece de noche y al dormir.
+var _sky_mat: ProceduralSkyMaterial
 var _lamp_mats: Array[StandardMaterial3D] = []
 var _cover := 0.0
 var _blanket_x0 := -0.45
@@ -206,17 +207,25 @@ func refresh_quality() -> void:
 
 # --- Entorno y luces ---------------------------------------------------------------
 
+const SKY_ENV_TOP := Color("9cc8ff")
+const SKY_ENV_HORIZON := Color("ffe2c6")
+const SKY_ENV_GROUND_BOTTOM := Color("6b4a3a")
+const SKY_ENV_GROUND_HORIZON := Color("e8c2a4")
+const MIDNIGHT_DEEP := Color("060918")
+const MIDNIGHT_HORIZON := Color("0a0f24")
+
+
 func _build_environment() -> void:
 	env = Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color("fff6ec")
 	var sky := Sky.new()
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color("9cc8ff")
-	sky_mat.sky_horizon_color = Color("ffe2c6")
-	sky_mat.ground_bottom_color = Color("6b4a3a")
-	sky_mat.ground_horizon_color = Color("e8c2a4")
-	sky.sky_material = sky_mat
+	_sky_mat = ProceduralSkyMaterial.new()
+	_sky_mat.sky_top_color = SKY_ENV_TOP
+	_sky_mat.sky_horizon_color = SKY_ENV_HORIZON
+	_sky_mat.ground_bottom_color = SKY_ENV_GROUND_BOTTOM
+	_sky_mat.ground_horizon_color = SKY_ENV_GROUND_HORIZON
+	sky.sky_material = _sky_mat
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 0.55
@@ -1043,31 +1052,30 @@ func _build_patio(cx: float) -> void:
 	sky_mat.set_shader_parameter("sky_top", 12.0)
 	_skies.append(sky_mat)
 	_add(sky, sky_mat, Vector3(cx, 9.5, BACK_Z - 4.4))
-	# Fondo escénico lejano sin repetición: colinas mate suaves + siluetas variadas.
-	_sphere(3.1, _mat(Color("4c7f47"), 0.96), Vector3(cx - 2.2, -1.25, BACK_Z - 2.9), Vector3(1.5, 0.75, 0.65))
-	_sphere(2.8, _mat(Color("5b8e53"), 0.96), Vector3(cx + 2.3, -1.15, BACK_Z - 3.1), Vector3(1.45, 0.78, 0.65))
-	_sphere(4.2, _mat(Color("5a8a74"), 0.97), Vector3(cx + 0.15, -1.1, BACK_Z - 3.9), Vector3(1.7, 0.82, 0.5))
-	# Árboles lejanos (z = -2.6..-3.8) con 3 siluetas distintas: ciprés, roble y arbolito.
+	# Fondo escénico lejano sin repetición: colinas mate DETRÁS de la arboleda (no tapan troncos).
+	_sphere(3.0, _mat(Color("4c7f47"), 0.96), Vector3(cx - 2.2, -1.35, BACK_Z - 4.15), Vector3(1.5, 0.72, 0.22))
+	_sphere(2.7, _mat(Color("5b8e53"), 0.96), Vector3(cx + 2.3, -1.25, BACK_Z - 4.2), Vector3(1.45, 0.74, 0.22))
+	_sphere(4.0, _mat(Color("5a8a74"), 0.97), Vector3(cx + 0.15, -1.2, BACK_Z - 4.3), Vector3(1.65, 0.78, 0.2))
+	# Árboles lejanos delante de las colinas (z = -2.55..-3.15): ciprés, roble y arbolito.
 	var trunk_m := _mat(Color("6c4c34"), 0.94)
 	# Ciprés alto a la izquierda-atrás.
-	var c1 := Vector3(cx - 2.6, 0.0, BACK_Z - 2.8)
+	var c1 := Vector3(cx - 2.55, 0.0, BACK_Z - 2.65)
 	_cyl(0.06, 0.1, 1.2, trunk_m, c1 + Vector3(0, 0.6, 0))
 	_cyl(0.18, 0.58, 1.5, _mat(Color("2f6038"), 0.95), c1 + Vector3(0, 1.85, 0), null, 10)
 	_cyl(0.04, 0.42, 1.4, _mat(Color("3b7444"), 0.95), c1 + Vector3(0, 2.95, 0), null, 10)
-	# Roble irregular al centro-atrás, lejos de la valla.
-	var o1 := Vector3(cx - 0.8, 0.0, BACK_Z - 3.55)
-	_cyl(0.09, 0.13, 2.1, trunk_m, o1 + Vector3(0, 1.05, 0))
-	_sphere(0.68, _mat(Color("3c7640"), 0.94), o1 + Vector3(0.0, 2.45, 0.0), Vector3(1.3, 0.85, 0.95))
-	_sphere(0.46, _mat(Color("4e8f4b"), 0.94), o1 + Vector3(0.55, 2.15, 0.2), Vector3(1.05, 0.8, 0.9))
-	_sphere(0.42, _mat(Color("36693a"), 0.94), o1 + Vector3(-0.5, 2.25, -0.1), Vector3(1.1, 0.78, 0.85))
-	# Arbolito lejano con copa ligera a la derecha-atrás.
-	var s1 := Vector3(cx + 1.15, 0.0, BACK_Z - 3.25)
-	_cyl(0.05, 0.08, 1.4, trunk_m, s1 + Vector3(0, 0.7, 0))
-	_sphere(0.5, _mat(Color("5d9a54"), 0.93), s1 + Vector3(0.0, 1.65, 0.0), Vector3(1.05, 0.92, 0.95))
-	_sphere(0.14, _mat(Color("f598b5"), 0.8), s1 + Vector3(0.28, 1.82, 0.3))
-	_sphere(0.11, _mat(Color("ffd9e4"), 0.8), s1 + Vector3(-0.22, 1.68, 0.35))
+	# Roble irregular al centro-atrás, tronco firme en el suelo.
+	var o1 := Vector3(cx - 0.85, 0.0, BACK_Z - 3.1)
+	_cyl(0.09, 0.13, 1.9, trunk_m, o1 + Vector3(0, 0.95, 0))
+	_sphere(0.62, _mat(Color("3c7640"), 0.94), o1 + Vector3(0.0, 2.25, 0.0), Vector3(1.25, 0.85, 0.9))
+	_sphere(0.42, _mat(Color("4e8f4b"), 0.94), o1 + Vector3(0.48, 2.0, 0.18), Vector3(1.05, 0.8, 0.88))
+	_sphere(0.4, _mat(Color("36693a"), 0.94), o1 + Vector3(-0.45, 2.08, -0.08), Vector3(1.08, 0.78, 0.85))
+	# Arbolito lejano con copa cohesiva a la derecha-atrás (sin puntos sueltos).
+	var s1 := Vector3(cx + 1.15, 0.0, BACK_Z - 2.95)
+	_cyl(0.06, 0.09, 1.45, trunk_m, s1 + Vector3(0, 0.72, 0))
+	_sphere(0.48, _mat(Color("5d9a54"), 0.93), s1 + Vector3(0.0, 1.72, 0.0), Vector3(1.05, 0.92, 0.92))
+	_sphere(0.32, _mat(Color("6eb062"), 0.93), s1 + Vector3(0.24, 1.92, 0.08), Vector3(0.95, 0.85, 0.88))
 	# Pino / ciprés lejano extremo derecho.
-	var c2 := Vector3(cx + 2.75, 0.0, BACK_Z - 2.95)
+	var c2 := Vector3(cx + 2.7, 0.0, BACK_Z - 2.75)
 	_cyl(0.07, 0.11, 1.3, trunk_m, c2 + Vector3(0, 0.65, 0))
 	_cyl(0.14, 0.56, 1.65, _mat(Color("33633c"), 0.95), c2 + Vector3(0, 2.0, 0), null, 10)
 	_cyl(0.04, 0.38, 1.25, _mat(Color("41794a"), 0.95), c2 + Vector3(0, 3.05, 0), null, 10)
@@ -1232,34 +1240,31 @@ func _build_patio_firepit(fx: float) -> void:
 
 
 func _build_patrol_car() -> void:
-	# Patrulla de policía rara que pasa por la calle detrás de la valla del patio.
-	_patrol_car = _place_prop("res://assets/props/police_car.glb", Vector3(room_x("patio") - 7.0, 0.0, BACK_Z - 1.25), 1.48, 90.0)
-	if _patrol_car == null:
-		# Patrulla estilizada low-poly (ligera, sin inflar el APK).
-		_patrol_car = Node3D.new()
-		_patrol_car.position = Vector3(room_x("patio") - 7.0, 0.0, BACK_Z - 1.25)
-		add_child(_patrol_car)
-		var navy := _mat(Color("1e2c44"), 0.35, 0.4)
-		var white := _mat(Color("f0f3f7"), 0.3, 0.2)
-		var glass := _mat(Color("6c91b5"), 0.15, 0.7)
-		var tire := _mat(Color("1e1f22"), 0.9)
-		_box(Vector3(3.1, 0.56, 1.42), navy, Vector3(0, 0.48, 0), _patrol_car)
-		_box(Vector3(1.15, 0.58, 1.44), white, Vector3(-0.05, 0.48, 0), _patrol_car)
-		_box(Vector3(1.55, 0.5, 1.26), white, Vector3(-0.1, 0.98, 0), _patrol_car)
-		_box(Vector3(1.4, 0.34, 1.28), glass, Vector3(-0.1, 0.99, 0), _patrol_car)
-		for wx: float in [-0.95, 0.95]:
-			for wz: float in [-0.72, 0.72]:
-				_cyl(0.28, 0.28, 0.2, tire, Vector3(wx, 0.28, wz), _patrol_car).rotation.x = PI * 0.5
-		var red_b := _mat(Color("ff2e3a"), 0.3)
-		red_b.emission_enabled = true
-		red_b.emission = Color("ff2e3a")
-		red_b.emission_energy_multiplier = 2.0
-		var blue_b := _mat(Color("2e7dff"), 0.3)
-		blue_b.emission_enabled = true
-		blue_b.emission = Color("2e7dff")
-		blue_b.emission_energy_multiplier = 2.0
-		_box(Vector3(0.22, 0.1, 0.28), red_b, Vector3(-0.1, 1.28, -0.22), _patrol_car)
-		_box(Vector3(0.22, 0.1, 0.28), blue_b, Vector3(-0.1, 1.28, 0.22), _patrol_car)
+	# Patrulla estilizada low-poly (ligera, sin inflar el APK).
+	_patrol_car = Node3D.new()
+	_patrol_car.position = Vector3(room_x("patio") - 7.0, 0.0, BACK_Z - 1.25)
+	add_child(_patrol_car)
+	var navy := _mat(Color("1e2c44"), 0.35, 0.4)
+	var white := _mat(Color("f0f3f7"), 0.3, 0.2)
+	var glass := _mat(Color("6c91b5"), 0.15, 0.7)
+	var tire := _mat(Color("1e1f22"), 0.9)
+	_box(Vector3(3.1, 0.56, 1.42), navy, Vector3(0, 0.48, 0), _patrol_car)
+	_box(Vector3(1.15, 0.58, 1.44), white, Vector3(-0.05, 0.48, 0), _patrol_car)
+	_box(Vector3(1.55, 0.5, 1.26), white, Vector3(-0.1, 0.98, 0), _patrol_car)
+	_box(Vector3(1.4, 0.34, 1.28), glass, Vector3(-0.1, 0.99, 0), _patrol_car)
+	for wx: float in [-0.95, 0.95]:
+		for wz: float in [-0.72, 0.72]:
+			_cyl(0.28, 0.28, 0.2, tire, Vector3(wx, 0.28, wz), _patrol_car).rotation.x = PI * 0.5
+	var red_b := _mat(Color("ff2e3a"), 0.3)
+	red_b.emission_enabled = true
+	red_b.emission = Color("ff2e3a")
+	red_b.emission_energy_multiplier = 2.0
+	var blue_b := _mat(Color("2e7dff"), 0.3)
+	blue_b.emission_enabled = true
+	blue_b.emission = Color("2e7dff")
+	blue_b.emission_energy_multiplier = 2.0
+	_box(Vector3(0.22, 0.1, 0.28), red_b, Vector3(-0.1, 1.28, -0.22), _patrol_car)
+	_box(Vector3(0.22, 0.1, 0.28), blue_b, Vector3(-0.1, 1.28, 0.22), _patrol_car)
 	_patrol_car.visible = false
 	_siren_red = OmniLight3D.new()
 	_siren_red.position = Vector3(-0.22, 1.55, 0.0)
@@ -1291,33 +1296,27 @@ func _build_sky_fx(cx: float) -> void:
 	_stars_root.name = "PatioStars"
 	add_child(_stars_root)
 	_star_mats.clear()
-	# Estrellas parpadeantes sobre el patio (solo visibles de noche).
+	# Estrellas parpadeantes sobre el patio (solo visibles de noche): puntos redondos
+	# brillantes con caída suave, nunca cuadrados.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 20261229
+	var star_tex := Fx.radial_texture(32, 2.5)
 	for i in 42:
 		var sm := StandardMaterial3D.new()
 		sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		sm.albedo_texture = star_tex
 		sm.albedo_color = Color(1.0, 0.97, 0.88, rng.randf_range(0.55, 1.0))
 		sm.set_meta("phase", rng.randf_range(0.0, TAU))
 		sm.set_meta("spd", rng.randf_range(1.2, 3.4))
 		var r := rng.randf_range(0.014, 0.032)
 		var q := QuadMesh.new()
-		q.size = Vector2(r * 2.0, r * 2.0)
+		# Más grande que el núcleo visible: la caída radial deja un punto redondo con halo.
+		q.size = Vector2(r * 3.2, r * 3.2)
 		var mi := _add(q, sm, Vector3(cx + rng.randf_range(-2.6, 2.6), rng.randf_range(2.2, 4.9), BACK_Z - 0.24), _stars_root)
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_star_mats.append(sm)
 	_stars_root.visible = false
-	# Skybox espacial real (Sketchfab) montado en el fondo del patio para las noches.
-	if ResourceLoader.exists("res://assets/props/deep_space_skybox.glb"):
-		var sp := load("res://assets/props/deep_space_skybox.glb") as PackedScene
-		if sp != null:
-			_space_skybox = sp.instantiate() as Node3D
-			if _space_skybox != null:
-				_space_skybox.position = Vector3(cx, 2.4, -0.5)
-				_space_skybox.scale = Vector3.ONE * 14.0
-				_space_skybox.visible = false
-				add_child(_space_skybox)
 
 
 ## Lanza un evento celeste en el cielo del patio: "shooting_star", "rocket" o "missile".
@@ -1333,23 +1332,30 @@ func trigger_sky_event(kind: String) -> void:
 	var vel := Vector3.ZERO
 	var life := 1.4
 	if kind == "rocket":
-		# Cohete espacial: sube despacio dejando estela cálida de propulsión.
+		# Cohete espacial esbelto con nariz cónica, aletas y llama cónica a la derecha.
+		var red_mat := body_mat.duplicate() as StandardMaterial3D
+		red_mat.albedo_color = Color("e84a3c")
 		body_mat.albedo_color = Color("f4f6f8")
 		tail_mat.albedo_color = Color(1.0, 0.68, 0.28, 0.85)
-		_cyl(0.035, 0.055, 0.22, body_mat, Vector3.ZERO, node)
-		_cyl(0.018, 0.05, 0.48, tail_mat, Vector3(0, -0.34, 0), node)
-		start = Vector3(cx + randf_range(-1.4, 1.4), 1.75, BACK_Z - 0.2)
-		vel = Vector3(randf_range(-0.18, 0.18), 1.15, 0.0)
+		_cyl(0.002, 0.036, 0.1, red_mat, Vector3(0, 0.16, 0), node)
+		_cyl(0.036, 0.042, 0.22, body_mat, Vector3.ZERO, node)
+		_box(Vector3(0.14, 0.06, 0.012), red_mat, Vector3(0, -0.08, 0), node)
+		_cyl(0.03, 0.004, 0.42, tail_mat, Vector3(0, -0.32, 0), node)
+		start = Vector3(cx + randf_range(0.55, 1.2), 1.85, BACK_Z - 0.2)
+		vel = Vector3(randf_range(-0.12, 0.12), 1.15, 0.0)
 		life = 3.2
 	elif kind == "missile":
-		# Misil lejano (evento muy raro): cruza rápido el horizonte en arco con humo.
+		# Misil lejano esbelto arriba a la izquierda (sin cruzarse con el cohete).
 		body_mat.albedo_color = Color("cfd4da")
 		tail_mat.albedo_color = Color(0.95, 0.45, 0.22, 0.8)
-		var b := _box(Vector3(0.24, 0.045, 0.045), body_mat, Vector3.ZERO, node)
-		b.rotation.z = 0.18
-		_box(Vector3(0.55, 0.032, 0.032), tail_mat, Vector3(-0.38, -0.06, 0), node).rotation.z = 0.18
-		start = Vector3(cx - 2.6, 2.55, BACK_Z - 0.2)
-		vel = Vector3(3.1, 0.55, 0.0)
+		var b := _cyl(0.014, 0.022, 0.26, body_mat, Vector3.ZERO, node)
+		b.rotation.z = -PI * 0.5 + 0.18
+		var fin := _box(Vector3(0.05, 0.06, 0.012), body_mat, Vector3(-0.11, -0.02, 0), node)
+		fin.rotation.z = 0.18
+		var tr := _cyl(0.004, 0.018, 0.48, tail_mat, Vector3(-0.36, -0.065, 0), node)
+		tr.rotation.z = -PI * 0.5 + 0.18
+		start = Vector3(cx - 2.25, 3.15, BACK_Z - 0.2)
+		vel = Vector3(2.9, 0.48, 0.0)
 		life = 2.0
 	else:
 		# Estrella fugaz: destello fino cruzando el cielo en diagonal.
@@ -1416,8 +1422,6 @@ func _update_sky_events(delta: float) -> void:
 		# El gato se resguarda adentro cuando llueve o graniza.
 		_cat_pet.visible = _rain < 0.15
 	var night_vis := _night > 0.35
-	if _space_skybox:
-		_space_skybox.visible = false
 	if _stars_root:
 		_stars_root.visible = night_vis
 		if night_vis:
@@ -1697,22 +1701,32 @@ func _apply_light() -> void:
 	var dusk := _dusk * (1.0 - _night)
 	var fl := _flash
 	var overcast := (1.0 - 0.3 * wet) * (1.0 - 0.3 * dark)
-	key_light.light_energy = lerpf(lerpf(0.88, 0.1, _night) * overcast * (1.0 - 0.25 * dusk), 0.02, _sleep_dim) + fl * 1.4
+	key_light.light_energy = lerpf(lerpf(0.88, 0.1, _night) * overcast * (1.0 - 0.25 * dusk), 0.0, _sleep_dim) + fl * 1.4
 	key_light.light_color = Color("ffe1c2").lerp(Color("ff9a5a"), dusk * 0.75).lerp(Color("c9d3e6"), wet * 0.6) \
 			.lerp(Color("8fa8ff"), _night).lerp(Color("eef2ff"), fl)
-	fill_light.light_energy = lerpf(lerpf(0.48, 0.22, _night) * (1.0 - 0.15 * dark), 0.05, _sleep_dim)
+	fill_light.light_energy = lerpf(lerpf(0.48, 0.22, _night) * (1.0 - 0.15 * dark), 0.02, _sleep_dim)
 	fill_light.light_color = Color("b9d4ff").lerp(Color("ffc7a8"), dusk * 0.5).lerp(Color("5a6fd6"), _night)
-	rim_light.light_energy = lerpf(lerpf(0.48, 0.28, _night), 0.07, _sleep_dim)
+	rim_light.light_energy = lerpf(lerpf(0.48, 0.28, _night), 0.03, _sleep_dim)
 	rim_light.light_color = Color("fff1dd").lerp(Color("ffb27a"), dusk * 0.6).lerp(Color("7f9cff"), _night)
 	# Las lámparas se encienden de noche, pero al DORMIR se apagan (solo lamparita tenue).
 	var lamps := maxf(_night, maxf(dusk * 0.45, dark * 0.35))
-	lamp_light.light_energy = lerpf(lerpf(0.0, 1.3, lamps), 0.12, _sleep_dim)
-	env.ambient_light_energy = lerpf(lerpf(0.38, 0.15, _night) * (1.0 - 0.15 * dark), 0.06, _sleep_dim) + fl * 0.25
+	lamp_light.light_energy = lerpf(lerpf(0.0, 1.3, lamps), 0.07, _sleep_dim)
+	env.ambient_light_energy = lerpf(lerpf(0.38, 0.15, _night) * (1.0 - 0.15 * dark), 0.03, _sleep_dim) + fl * 0.25
+	# Dormitorio inequívocamente oscuro con las luces apagadas (la cara sigue apenas legible).
+	env.adjustment_brightness = lerpf(1.0, 0.38, _sleep_dim)
+	# El cielo del entorno (luz ambiental y reflejos) baja a medianoche profunda: sin
+	# esto el cuarto seguía iluminado como de día aunque las luces estuvieran apagadas.
+	if _sky_mat:
+		var midnight := maxf(_night, _sleep_dim)
+		_sky_mat.sky_top_color = SKY_ENV_TOP.lerp(MIDNIGHT_DEEP, midnight)
+		_sky_mat.sky_horizon_color = SKY_ENV_HORIZON.lerp(MIDNIGHT_HORIZON, midnight)
+		_sky_mat.ground_horizon_color = SKY_ENV_GROUND_HORIZON.lerp(MIDNIGHT_HORIZON, midnight)
+		_sky_mat.ground_bottom_color = SKY_ENV_GROUND_BOTTOM.lerp(MIDNIGHT_DEEP, midnight)
 	env.background_color = Color("fff6ec").lerp(Color("ffe0c8"), dusk * 0.5).lerp(Color("1d2340"), _night).lerp(Color("070a16"), _sleep_dim)
 	# Cielo exterior: día → atardecer → nublado → tormenta → noche.
-	var top := Color("9cc8ff").lerp(Color("8f86d6"), dusk).lerp(Color("8d9aab"), wet * 0.85) \
+	var top := Color("4b94ee").lerp(Color("8f86d6"), dusk).lerp(Color("8d9aab"), wet * 0.85) \
 			.lerp(Color("4c5566"), dark).lerp(Color("0f1736"), _night)
-	var bottom := Color("eaf4ff").lerp(Color("ffb07a"), dusk).lerp(Color("c3ccd6"), wet * 0.85) \
+	var bottom := Color("b2dbff").lerp(Color("ffb07a"), dusk).lerp(Color("c3ccd6"), wet * 0.85) \
 			.lerp(Color("7b8494"), dark).lerp(Color("2a3a6e"), _night)
 	for m in _skies:
 		m.set_shader_parameter("top_color", top)
@@ -1726,6 +1740,8 @@ func _apply_light() -> void:
 	var warm := maxf(smoothstep(0.0, 0.55, _night), dusk)
 	var c := Color("ffdcab").lerp(Color("ff9a5a"), warm).lerp(Color("b8c4d6"), wet * 0.7).lerp(Color("dfe6ff"), fl)
 	var e := 0.58 * (1.0 - smoothstep(0.45, 0.95, _night)) * (1.0 - 0.55 * wet) * (1.0 - 0.4 * dark) + fl * 2.0
+	# Al dormir, los focos de ventana también se apagan.
+	e *= 1.0 - _sleep_dim
 	for l in _window_lights:
 		l.light_color = c
 		l.light_energy = e

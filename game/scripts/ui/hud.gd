@@ -776,6 +776,15 @@ func say(text: String, seconds := 2.2) -> void:
 	_toast_tween.tween_property(toast, "modulate:a", 0.0, 0.3)
 
 
+## Oculta al instante cualquier aviso activo (al abrir overlays a pantalla completa).
+func hide_toast() -> void:
+	if _toast_tween:
+		_toast_tween.kill()
+		_toast_tween = null
+	toast.modulate.a = 0.0
+	toast.scale = Vector2.ONE
+
+
 func top_ui_bottom() -> float:
 	if not top_row.visible:
 		return 0.0
