@@ -490,11 +490,20 @@ func _check_patio_and_living() -> void:
 	main.open_stargaze()
 	main.house.trigger_sky_event("rocket")
 	main.house.trigger_sky_event("missile")
+	main.house.trigger_patrol_car()
 	await _wait(0.8)
 	if main.hud.top_row.visible or main.house.sky_event_count < 3:
 		_fail("el cielo del patio no lanza estrellas/cohete/misil")
 	await _shot("03b3_patio_estrellas")
 	main.close_immersive()
+	# Gestos Mixamo y efecto opcional Pantalla LED.
+	main.play_gesture("yawn")
+	await _wait(0.4)
+	if main.human.action != "gesture":
+		_fail("el gesto Mixamo yawn no se activa")
+	main._on_setting("led_fx", true)
+	await _wait(0.15)
+	main._on_setting("led_fx", false)
 	# Sala de PC/TV inmersiva: oculta todo el HUD superior e inferior.
 	await _go("living")
 	main.open_pc()

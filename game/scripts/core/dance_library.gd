@@ -59,6 +59,15 @@ static func list_gym() -> Array[Dictionary]:
 	return out
 
 
+## Devuelve los gestos/reacciones/movimientos extra convertidos desde Mixamo.
+static func list_gestures() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for c: Dictionary in _manifest_clips():
+		if c["category"] in ["gesture", "rest", "move"]:
+			out.append(c)
+	return out
+
+
 static func list_all() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	for d: Dictionary in BUILTIN:

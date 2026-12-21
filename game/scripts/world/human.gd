@@ -660,14 +660,29 @@ var dance_bpm := 120.0
 var dance_t := 0.0
 var _active_clip_path := ""
 var _clip_active := false
+var _gesture_left := 0.0
 
 func set_action(a: String) -> void:
 	action = a
 	if a == "dance":
 		dance_t = 0.0
-	elif a != "workout":
+	elif a != "workout" and a != "gesture":
 		_active_clip_path = ""
 		_clip_active = false
+		_gesture_left = 0.0
+
+
+func play_gesture(id: String) -> float:
+	var d := DanceLibrary.find(id)
+	if str(d.get("kind", "proc")) != "clip":
+		return 0.0
+	action = "gesture"
+	dance_style = str(d["id"])
+	dance_t = 0.0
+	_active_clip_path = str(d.get("path", ""))
+	_clip_active = _active_clip_path != ""
+	_gesture_left = clampf(float(d.get("duration", 2.5)), 0.8, 8.5)
+	return _gesture_left
 
 
 func set_dance_style(id: String) -> void:
@@ -1399,6 +1414,11 @@ func _update_skeleton(delta: float) -> void:
 			var sq := absf(sin(_t * 2.8))
 			_pelvis_off -= _up * (sq * 0.08)
 			_add(own, "spine_03", Quaternion(_left, sq * 0.08))
+	elif action == "gesture":
+		dance_t += delta
+		_gesture_left -= delta
+		if _gesture_left <= 0.0:
+			set_action("")
 
 	# Mirada: la cabeza (y algo el cuello) se orienta hacia el objetivo, con límites.
 	_fk(own, _pelvis_off)
@@ -1463,8 +1483,8 @@ func _update_skeleton(delta: float) -> void:
 	_update_arms(own, delta)
 	if not sleeping or sit > 0.001:
 		_update_legs(own)
-	# Si hay un clip externo de Mixamo activo (baile o gym), aplica sus rotaciones retargeteadas.
-	if action in ["dance", "workout"] and _clip_active and _active_clip_path != "":
+	# Si hay un clip externo de Mixamo activo (baile, gym o gesto), aplica sus rotaciones retargeteadas.
+	if action in ["dance", "workout", "gesture"] and _clip_active and _active_clip_path != "":
 		var deltas := ClipPlayer.sample(_active_clip_path, dance_t)
 		for bn: String in deltas:
 			_add(own, bn, deltas[bn])
@@ -1702,6 +1722,8 @@ func _wrist_goal(side: String) -> Vector3:
 			# Press / curl alterno de brazos en el gym del patio.
 			var p := sin(_t * 4.4 + (0.0 if side == "l" else PI))
 			return sh + _frame(side, Vector3(0.3, 0.1 + p * 0.72, 0.34) * L)
+		"gesture":
+			return sh + _frame(side, Vector3(0.24, -0.82, 0.1) * L)
 	match pose:
 		Pose.HAPPY:
 			if side == "r":

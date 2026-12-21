@@ -19,6 +19,7 @@ signal enter_gym
 signal enter_stargaze
 signal dance_picked(style_id: String)
 signal gym_picked(style_id: String)
+signal gesture_picked(id: String)
 signal shop_buy(item_id: String, price: int)
 signal pc_game(game_id: String)
 signal plant_action(slot: int, op: String)
@@ -51,6 +52,8 @@ var stats_button: Button
 var stats_panel: PanelContainer
 var weather_button: Button
 var weather_panel: PanelContainer
+var gestures_panel: PanelContainer
+var _led_rect: ColorRect
 var _weather_chips := {}
 var _weather_kind := "day"
 var gear_button: Button
@@ -115,6 +118,8 @@ func _ready() -> void:
 	col.add_child(stats_panel)
 	weather_panel = _build_weather_panel()
 	col.add_child(weather_panel)
+	gestures_panel = _build_gestures_panel()
+	col.add_child(gestures_panel)
 	score_label = Label.new()
 	score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	score_label.add_theme_font_size_override("font_size", 84)
@@ -175,6 +180,8 @@ func _ready() -> void:
 	root.add_child(tv_overlay)
 	_transition = _build_transition()
 	root.add_child(_transition)
+	_led_rect = _build_led_overlay()
+	root.add_child(_led_rect)
 	set_weather(_weather_kind)
 	set_mode("main")
 
@@ -278,6 +285,10 @@ func _build_top_row() -> Control:
 	stats_button.tooltip_text = "Estados"
 	stats_button.pressed.connect(func() -> void: open_stats(not stats_panel.visible))
 	row.add_child(stats_button)
+	var gest_btn := UiKit.icon_button(Catalog.icon("star"), 60)
+	gest_btn.tooltip_text = "Gestos"
+	gest_btn.pressed.connect(func() -> void: open_gestures(not gestures_panel.visible))
+	row.add_child(gest_btn)
 	gear_button = UiKit.icon_button(Catalog.icon("gear"), 60)
 	gear_button.tooltip_text = "Ajustes"
 	gear_button.pressed.connect(func() -> void: open_settings(not settings_panel.visible))
@@ -351,6 +362,7 @@ func open_stats(on: bool) -> void:
 	UiKit.set_icon_button_on(stats_button, on)
 	if on:
 		open_weather(false)
+		open_gestures(false)
 		settings_panel.visible = false
 
 
@@ -359,7 +371,63 @@ func open_weather(on: bool) -> void:
 	UiKit.set_icon_button_on(weather_button, on)
 	if on:
 		open_stats(false)
+		open_gestures(false)
 		settings_panel.visible = false
+
+
+func open_gestures(on: bool) -> void:
+	if gestures_panel:
+		gestures_panel.visible = on
+	if on:
+		open_stats(false)
+		open_weather(false)
+		settings_panel.visible = false
+
+
+func _build_gestures_panel() -> PanelContainer:
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", UiKit.glass(0.86, 30, 14))
+	card.visible = false
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 8)
+	var head := HBoxContainer.new()
+	var t := UiKit.small("Gestos (Mixamo)")
+	t.add_theme_font_size_override("font_size", 26)
+	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(t)
+	var x := UiKit.icon_button(Catalog.icon("close"), 44)
+	x.pressed.connect(func() -> void: open_gestures(false))
+	head.add_child(x)
+	col.add_child(head)
+	var gr := UiKit.grid(3)
+	for g: Dictionary in DanceLibrary.list_gestures():
+		var gid := str(g["id"])
+		var b := UiKit.chip(str(g["name"]), false, func() -> void:
+			gesture_picked.emit(gid)
+			open_gestures(false), Color("8c78d4"))
+		b.add_theme_font_size_override("font_size", 19)
+		gr.add_child(b)
+	col.add_child(gr)
+	card.add_child(col)
+	return card
+
+
+func _build_led_overlay() -> ColorRect:
+	var r := ColorRect.new()
+	r.set_anchors_preset(Control.PRESET_FULL_RECT)
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sh := load("res://shaders/led_screen.gdshader") as Shader
+	if sh:
+		var m := ShaderMaterial.new()
+		m.shader = sh
+		r.material = m
+	r.visible = false
+	return r
+
+
+func set_led_fx(on: bool) -> void:
+	if _led_rect:
+		_led_rect.visible = on
 
 
 func set_weather(kind: String) -> void:
@@ -607,6 +675,7 @@ func set_mode(mode: String) -> void:
 	if mode in ["wardrobe", "intro", "pc", "tv", "dance", "gym", "stargaze"]:
 		open_stats(false)
 		open_weather(false)
+		open_gestures(false)
 	score_label.visible = mode == "play"
 	match mode:
 		"bath":
@@ -946,6 +1015,13 @@ func _fill_settings() -> void:
 		setting.emit("pajamas", not pj)
 		_fill_settings.call_deferred()))
 	_settings_box.add_child(tr)
+	var led := bool(_settings.get("led_fx", false))
+	var lr := UiKit.grid(1)
+	lr.add_child(UiKit.chip("Efecto pantalla LED: " + ("sí" if led else "no"), led, func() -> void:
+		_settings["led_fx"] = not led
+		setting.emit("led_fx", not led)
+		_fill_settings.call_deferred(), Color("6d78c9")))
+	_settings_box.add_child(lr)
 	var muted := bool(_settings.get("mute", false))
 	for pair in [["vol_fx", "Efectos", 0.8], ["vol_amb", "Ambiente", 0.5]]:
 		var key: String = pair[0]

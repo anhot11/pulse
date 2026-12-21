@@ -77,6 +77,13 @@ var _stars_root: Node3D
 var _space_skybox: Node3D
 var _cat_pet: Node3D
 var _fire_light: OmniLight3D
+var _patrol_car: Node3D
+var _patrol_x := 0.0
+var _patrol_active := false
+var _patrol_t := 22.0
+var _siren_red: OmniLight3D
+var _siren_blue: OmniLight3D
+var patrol_count := 0
 var _star_mats: Array[StandardMaterial3D] = []
 var _sky_events: Array[Dictionary] = []
 var _sky_event_t := 4.0
@@ -948,6 +955,7 @@ func _build_living(cx: float) -> void:
 	# Luces suaves de baile (apagadas normalmente; en Ultra Bajo no se encienden).
 	_place_prop("res://assets/props/speaker.glb", Vector3(cx - 1.82, 0.0, BACK_Z + 0.36), 0.85, 18.0)
 	_place_prop("res://assets/props/potted_plant.glb", Vector3(cx + 1.88, 0.0, 0.45), 0.62, -15.0)
+	_place_prop("res://assets/props/monstera.glb", Vector3(cx - 1.92, 0.0, 0.82), 0.92, 20.0)
 	_dance_lights.clear()
 	for pair: Array in [[Vector3(cx - 1.1, 2.35, 0.35), Color("ff7eb6")], [Vector3(cx + 1.1, 2.35, 0.35), Color("7cb8ff")]]:
 		var dl := OmniLight3D.new()
@@ -1054,6 +1062,7 @@ func _build_patio(cx: float) -> void:
 	# Manta para acostarse a mirar estrellas (con cielo nocturno y eventos raros).
 	_build_patio_stargaze(cx - 0.85)
 	_build_patio_firepit(cx + 0.32)
+	_build_patrol_car()
 	_cat_pet = _place_prop("res://assets/props/cat_pet.glb", Vector3(cx - 0.08, 0.0, 0.86), 0.3, -25.0)
 	_place_prop("res://assets/props/cat_statue.glb", Vector3(cx - 1.72, 0.0, 0.42), 0.42, 32.0)
 	# Matas de pasto real (BlenderKit: Grass Generic Small, gltf_godot) en bordes del patio.
@@ -1121,6 +1130,61 @@ func _build_patio_firepit(fx: float) -> void:
 	_fire_light.light_energy = 0.0
 	_fire_light.omni_range = 3.2
 	add_child(_fire_light)
+
+
+func _build_patrol_car() -> void:
+	# Patrulla de policía rara que pasa por la calle detrás de la valla del patio.
+	_patrol_car = _place_prop("res://assets/props/police_car.glb", Vector3(room_x("patio") - 7.0, 0.0, BACK_Z - 1.25), 1.48, 90.0)
+	if _patrol_car == null:
+		# Patrulla estilizada low-poly (ligera, sin inflar el APK).
+		_patrol_car = Node3D.new()
+		_patrol_car.position = Vector3(room_x("patio") - 7.0, 0.0, BACK_Z - 1.25)
+		add_child(_patrol_car)
+		var navy := _mat(Color("1e2c44"), 0.35, 0.4)
+		var white := _mat(Color("f0f3f7"), 0.3, 0.2)
+		var glass := _mat(Color("6c91b5"), 0.15, 0.7)
+		var tire := _mat(Color("1e1f22"), 0.9)
+		_box(Vector3(3.1, 0.56, 1.42), navy, Vector3(0, 0.48, 0), _patrol_car)
+		_box(Vector3(1.15, 0.58, 1.44), white, Vector3(-0.05, 0.48, 0), _patrol_car)
+		_box(Vector3(1.55, 0.5, 1.26), white, Vector3(-0.1, 0.98, 0), _patrol_car)
+		_box(Vector3(1.4, 0.34, 1.28), glass, Vector3(-0.1, 0.99, 0), _patrol_car)
+		for wx: float in [-0.95, 0.95]:
+			for wz: float in [-0.72, 0.72]:
+				_cyl(0.28, 0.28, 0.2, tire, Vector3(wx, 0.28, wz), _patrol_car).rotation.x = PI * 0.5
+		var red_b := _mat(Color("ff2e3a"), 0.3)
+		red_b.emission_enabled = true
+		red_b.emission = Color("ff2e3a")
+		red_b.emission_energy_multiplier = 2.0
+		var blue_b := _mat(Color("2e7dff"), 0.3)
+		blue_b.emission_enabled = true
+		blue_b.emission = Color("2e7dff")
+		blue_b.emission_energy_multiplier = 2.0
+		_box(Vector3(0.22, 0.1, 0.28), red_b, Vector3(-0.1, 1.28, -0.22), _patrol_car)
+		_box(Vector3(0.22, 0.1, 0.28), blue_b, Vector3(-0.1, 1.28, 0.22), _patrol_car)
+	_patrol_car.visible = false
+	_siren_red = OmniLight3D.new()
+	_siren_red.position = Vector3(-0.22, 1.55, 0.0)
+	_siren_red.light_color = Color("ff2e3a")
+	_siren_red.omni_range = 5.5
+	_siren_red.light_energy = 0.0
+	_patrol_car.add_child(_siren_red)
+	_siren_blue = OmniLight3D.new()
+	_siren_blue.position = Vector3(0.22, 1.55, 0.0)
+	_siren_blue.light_color = Color("2e7dff")
+	_siren_blue.omni_range = 5.5
+	_siren_blue.light_energy = 0.0
+	_patrol_car.add_child(_siren_blue)
+
+
+## Hace pasar la patrulla detrás de la valla del patio con luces roja/azul.
+func trigger_patrol_car() -> void:
+	if _patrol_car == null:
+		return
+	_patrol_active = true
+	_patrol_x = room_x("patio") - 6.5
+	_patrol_car.position.x = _patrol_x
+	_patrol_car.visible = true
+	patrol_count += 1
 
 
 func _build_sky_fx(cx: float) -> void:
@@ -1216,6 +1280,28 @@ func _update_sky_events(delta: float) -> void:
 		if use_fl:
 			var flicker := 0.82 + 0.18 * sin(now * 11.0) + 0.08 * cos(now * 17.0)
 			_fire_light.light_energy = lerpf(0.25, 1.1, _night) * flicker
+	# Patrulla de policía ocasional detrás de la valla del patio.
+	if _patrol_car:
+		if not _patrol_active:
+			_patrol_t -= delta
+			if _patrol_t <= 0.0:
+				if randf() < 0.04:
+					trigger_patrol_car()
+				_patrol_t = randf_range(28.0, 55.0)
+		else:
+			_patrol_x += delta * 2.8
+			_patrol_car.position.x = _patrol_x
+			var flash_on := fmod(now * 5.0, 1.0) < 0.5
+			var use_siren := int(Graphics.q()["shadow"]) > 0
+			if _siren_red:
+				_siren_red.visible = use_siren
+				_siren_red.light_energy = 2.2 if flash_on else 0.05
+			if _siren_blue:
+				_siren_blue.visible = use_siren
+				_siren_blue.light_energy = 0.05 if flash_on else 2.2
+			if _patrol_x > room_x("patio") + 7.0:
+				_patrol_active = false
+				_patrol_car.visible = false
 	var night_vis := _night > 0.35
 	if _space_skybox:
 		_space_skybox.visible = night_vis and _rain < 0.35

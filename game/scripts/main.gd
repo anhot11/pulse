@@ -55,7 +55,7 @@ var _dance_t := 0.0
 var _dance_coin_t := 0.0
 var _gym_coin_t := 0.0
 var _prev_time_of_day := "day"
-var settings := {"pajamas": true, "vol_fx": 0.8, "vol_amb": 0.5, "mute": false}
+var settings := {"pajamas": true, "led_fx": false, "vol_fx": 0.8, "vol_amb": 0.5, "mute": false}
 var food: FoodModel
 var bath_step := ""
 var wr_set := "daily"
@@ -179,6 +179,8 @@ func _boot() -> void:
 	hud.enter_stargaze.connect(open_stargaze)
 	hud.dance_picked.connect(set_dance_style)
 	hud.gym_picked.connect(set_gym_style)
+	hud.gesture_picked.connect(play_gesture)
+	hud.set_led_fx(bool(settings.get("led_fx", false)))
 	hud.shop_buy.connect(buy_shop_item)
 	hud.pc_game.connect(_on_pc_game)
 	hud.plant_action.connect(on_plant_action)
@@ -549,6 +551,10 @@ func _on_setting(key: String, value: Variant) -> void:
 			gfx.set_show_fps(bool(value))
 		"pajamas":
 			settings["pajamas"] = bool(value)
+			hud.set_settings(settings)
+		"led_fx":
+			settings["led_fx"] = bool(value)
+			hud.set_led_fx(bool(value))
 			hud.set_settings(settings)
 		"vol_fx", "vol_amb", "mute":
 			settings[key] = value
@@ -952,6 +958,15 @@ func set_gym_style(id: String) -> void:
 	human.set_action("workout")
 	human.set_dance_style(id)
 	hud.set_gym_style(human.dance_style)
+
+
+func play_gesture(id: String) -> void:
+	if busy or mode != "main":
+		return
+	var dur := human.play_gesture(id)
+	if dur > 0.0:
+		sim.add("fun", 0.025)
+		hud.say(DanceLibrary.find(id).get("name", "Gesto"), 1.2)
 
 
 func _update_gym(delta: float) -> void:
