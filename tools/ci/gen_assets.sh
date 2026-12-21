@@ -25,5 +25,5 @@ for f in "$WAV"/*.wav; do
 done
 ls -la "$GEN/sfx"
 n=$(ls "$GEN/sfx"/*.ogg | wc -l)
-[ "$n" -ge 18 ] || { echo "::error::solo $n sonidos generados"; exit 1; }
+[ "$n" -ge 19 ] || { echo "::error::solo $n sonidos generados"; exit 1; }
 echo "::endgroup::"

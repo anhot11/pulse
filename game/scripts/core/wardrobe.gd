@@ -203,6 +203,13 @@ static func default_style(g: String, hair := "") -> Dictionary:
 		"sets": sets}
 
 
+## Color aproximado de la piel con el tono i (muestras del hospital y cabeza del bebé).
+static func skin_preview(i: int) -> Color:
+	var tint: Color = SKIN_TONES[clampi(i, 0, SKIN_TONES.size() - 1)]["tint"]
+	var base := Color("eebfa0")
+	return Color(minf(base.r * tint.r, 1.0), minf(base.g * tint.g, 1.0), minf(base.b * tint.b, 1.0))
+
+
 ## Equipar una prenda respetando la exclusividad de slots. Devuelve el conjunto nuevo.
 static func equip(set_state: Dictionary, id: String) -> Dictionary:
 	var s := set_state.duplicate(true)

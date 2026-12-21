@@ -131,7 +131,7 @@ static func _is_blank(img: Image) -> bool:
 
 func _run() -> void:
 	var sim: Biosim = main.sim
-	sim.needs = {"hunger": 0.38, "energy": 0.72, "hygiene": 0.3, "fun": 0.55}
+	sim.needs = {"hunger": 0.38, "sleep": 0.72, "energy": 0.72, "hygiene": 0.3, "fun": 0.55}
 	sim.coins = 60
 	await _intro()
 	main._place_in("living")
@@ -139,6 +139,7 @@ func _run() -> void:
 	_check_outfit("inicio")
 	_check_feet("inicio")
 	await _shot("01_sala")
+	await _check_hud_and_weather()
 
 	# Toques por zona: cada región del cuerpo responde distinto y los brazos nunca
 	# atraviesan el torso.
@@ -277,6 +278,9 @@ func _run() -> void:
 	await _wait(1.0)
 	await _shot("10b_armario_pies")
 	main.hud.select_wardrobe_tab("hair")
+	for locked_k: String in WardrobePanel.LOCKED:
+		if main.hud.wardrobe_panel.offered.has(locked_k):
+			_fail("el armario ofrece un rasgo permanente: %s" % locked_k)
 	var hair_tris := {}
 	var styles: Array = Wardrobe.HAIR[g]
 	for i in styles.size():
@@ -512,7 +516,7 @@ func _check_sound() -> void:
 	var res := {"loaded": Sfx.loaded(), "counts": c.duplicate(), "steps": steps, "ambient": Sfx.ambient_name()}
 	if Sfx.loaded() != Sfx.NAMES.size():
 		_fail("sonidos cargados: %d de %d" % [Sfx.loaded(), Sfx.NAMES.size()])
-	var need := ["key", "door_open", "door_close", "shower", "scrub", "dry", "chew", "ball", "click"]
+	var need := ["shower", "scrub", "dry", "chew", "ball", "click"]
 	var miss: Array[String] = []
 	for n: String in need:
 		if int(c.get(n, 0)) == 0:
@@ -709,52 +713,60 @@ func _bath_zones() -> void:
 			_fail("ducha: pose estática al frotar %s" % k)
 
 
-## Primera partida: selección de personaje con nombre y bienvenida (buzón, llave,
-## cerradura, puerta, entrar y cerrar) antes de dar el control.
+## HUD compacto (sin barra gigante de anillos) y sistema de clima con relámpagos.
+func _check_hud_and_weather() -> void:
+	if main.hud.stats_panel.visible:
+		_fail("el panel de Estados empieza abierto")
+	main.hud.open_stats(true)
+	await _wait(0.25)
+	await _shot("01b_estados")
+	if main.hud.rings.size() != Biosim.NEEDS.size():
+		_fail("faltan anillos en el panel de Estados: %d" % main.hud.rings.size())
+	main.hud.open_stats(false)
+	main.hud.open_weather(true)
+	await _wait(0.2)
+	await _shot("01c_clima")
+	main.hud.open_weather(false)
+	var f0: int = main.house.flash_count
+	for wk: String in Catalog.WEATHER_KINDS:
+		main.set_weather_state(wk)
+		if main.weather_kind() != wk:
+			_fail("el clima no cambia a %s" % wk)
+	main.set_weather_state("storm")
+	await _wait(1.3)
+	_metrics["storm_flashes"] = main.house.flash_count - f0
+	if main.house.flash_count <= f0:
+		_fail("no hay destellos de relámpago durante la tormenta")
+	main.set_weather_state("day")
+
+
+## Primera partida en el hospital: mamá con bebé, elección de rasgos permanentes y
+## transición de crecimiento hasta la casa.
 func _intro() -> void:
 	main.show_intro()
-	await _wait(1.5)
-	await _shot("00_intro_seleccion")
-	if not main.hud.intro_panel.visible:
-		_fail("no se ve la selección de personaje")
-	# Probar otra tarjeta y volver: el modelo del porche cambia de personaje.
-	var mine: String = main.character_id
-	var other := "maya" if mine != "maya" else "lia"
-	main.hud.intro_pick.emit(other)
 	await _wait(1.2)
-	if main.character_id != other:
-		_fail("la selección no cambia de personaje")
-	await _shot("00a_intro_otra")
-	main.hud.intro_pick.emit(mine)
-	await _wait(1.0)
-	main.intro_begin("Alex")
-	_clip_phase = "intro"
-	var want := {"mailbox": "00b_intro_buzon", "unlock": "00c_intro_llave", "enter": "00d_intro_entra"}
-	var seen := {}
-	var door_open := 0.0
-	var t0 := _t
-	while main.intro_step != "done" and _t - t0 < 45.0:
-		var st: String = main.intro_step
-		door_open = maxf(door_open, main.house.front_door_amount())
-		if want.has(st) and not seen.has(st):
-			seen[st] = true
-			await _wait(0.45 if st != "enter" else 0.9)
-			await _shot(want[st])
-		else:
-			await get_tree().process_frame
-	_clip_phase = ""
-	_check_jump("intro")
-	_metrics["intro"] = {"steps": seen.keys(), "door_open_max": door_open,
-		"door_end": main.house.front_door_amount(), "room": main.room, "name": main._name()}
+	await _shot("00_hospital")
+	if not main.hud.hospital_panel.visible:
+		_fail("no se ve el panel del hospital")
+	if main.hospital == null or main.hospital.mom == null or main.hospital.baby == null:
+		_fail("falta la mamá o el bebé en el hospital")
+	var hp: HospitalPanel = main.hud.hospital_panel
+	var base := str(main.character_id)
+	hp.pick("skin", 2)
+	hp.pick("eyes", "4a78a8")
+	hp.pick("name", "Alex")
+	await _wait(0.4)
+	main.hospital_confirm(hp.identity)
+	await _until(func() -> bool: return main.intro_step == "done", 10.0)
+	_metrics["intro"] = {"name": main._name(), "base": main.character_id, "locked": main.identity_locked,
+		"room": main.room, "orig_base": base}
 	if main.intro_step != "done":
-		_fail("la bienvenida no termina (paso %s)" % main.intro_step)
-	if seen.size() < want.size():
-		_fail("la bienvenida se salta pasos: %s" % str(seen.keys()))
-	if door_open < 0.95 or main.house.front_door_amount() > 0.02:
-		_fail("la puerta no se abre y se cierra en la bienvenida")
+		_fail("la transición del hospital no termina (paso %s)" % main.intro_step)
+	if not main.identity_locked:
+		_fail("la identidad no queda bloqueada tras confirmar")
 	if main._name() != "Alex":
 		_fail("no se guarda el nombre elegido")
 	if main.mode != "main":
-		_fail("tras la bienvenida no se da el control")
-	await _wait(1.0)
+		_fail("tras el hospital no se da el control")
+	await _wait(0.8)
 	await _shot("00e_intro_hola")

@@ -1603,6 +1603,13 @@ func _wrist_goal(side: String) -> Vector3:
 			return side_head + _up * sin(_t * 9.0 + s * 1.3) * 0.05
 		"cheer":
 			return sh + _frame(side, Vector3(0.16, 0.92, 0.12) * L)
+		"cradle":
+			# Bebé en brazos: el antebrazo izquierdo sostiene la cabeza y el derecho el
+			# cuerpo, por delante del pecho, con un balanceo lento.
+			var rock := _left * sin(_t * 1.6) * 0.025 + _up * sin(_t * 3.2) * 0.008
+			if side == "l":
+				return sh + _frame(side, Vector3(-0.06, -0.46, 0.64) * L) + rock
+			return sh + _frame(side, Vector3(-0.2, -0.6, 0.56) * L) + rock
 	match pose:
 		Pose.HAPPY:
 			if side == "r":

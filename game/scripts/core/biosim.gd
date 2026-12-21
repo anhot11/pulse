@@ -4,26 +4,28 @@ extends RefCounted
 ## linealmente con el tiempo. Sin nodos ni dependencias de escena, para poder
 ## portarlo a Rust (GDExtension) sin cambiar su API.
 
-const NEEDS := ["hunger", "energy", "hygiene", "fun"]
+const NEEDS := ["hunger", "sleep", "energy", "hygiene", "fun"]
 
-## Cambio por hora. "hunger" es saciedad: 1 = lleno, 0 = hambriento.
-const RATES_AWAKE := {"hunger": -0.12, "energy": -0.07, "hygiene": -0.04, "fun": -0.15}
-const RATES_ASLEEP := {"hunger": -0.05, "energy": 0.18, "hygiene": -0.02, "fun": -0.02}
+## Cambio por hora. "hunger" es saciedad: 1 = lleno, 0 = hambriento. "sleep" es lo
+## descansado que está (solo se recupera durmiendo); "energy" es la energía para
+## actividades (jugar la gasta) y marca cuándo se despierta.
+const RATES_AWAKE := {"hunger": -0.12, "sleep": -0.06, "energy": -0.07, "hygiene": -0.04, "fun": -0.15}
+const RATES_ASLEEP := {"hunger": -0.05, "sleep": 0.25, "energy": 0.18, "hygiene": -0.02, "fun": -0.02}
 
 ## Tope de tiempo simulado al volver a abrir la app (horas).
 const MAX_OFFLINE_HOURS := 72.0
 
-var needs := {"hunger": 0.8, "energy": 0.85, "hygiene": 0.9, "fun": 0.7}
+var needs := {"hunger": 0.8, "sleep": 0.85, "energy": 0.85, "hygiene": 0.9, "fun": 0.7}
 var asleep := false
 var coins := 30
 
 
 func get_need(need: String) -> float:
-	return needs[need]
+	return float(needs.get(need, 0.85))
 
 
 func add(need: String, amount: float) -> void:
-	needs[need] = clampf(needs[need] + amount, 0.0, 1.0)
+	needs[need] = clampf(float(needs.get(need, 0.0)) + amount, 0.0, 1.0)
 
 
 ## Avanza la simulación `hours` horas. Si duerme y la energía se llena,
@@ -48,13 +50,23 @@ func catch_up(seconds_elapsed: float) -> void:
 
 
 func _integrate(rates: Dictionary, hours: float) -> void:
+	_fill_missing()
 	for need in NEEDS:
 		needs[need] = clampf(needs[need] + rates[need] * hours, 0.0, 1.0)
 
 
+## Diccionarios antiguos (o asignados a mano) sin alguna necesidad: la completa con
+## el valor por defecto para que nada falle al iterar NEEDS.
+func _fill_missing() -> void:
+	for need in NEEDS:
+		if not needs.has(need):
+			needs[need] = 0.85
+
+
 ## Ánimo en [-1, 1]: media ponderada, penalizada por cualquier necesidad crítica.
 func mood() -> float:
-	var avg: float = (needs["hunger"] * 1.2 + needs["energy"] + needs["hygiene"] * 0.8 + needs["fun"]) / 4.0
+	_fill_missing()
+	var avg: float = (needs["hunger"] * 1.2 + needs["sleep"] * 0.6 + needs["energy"] * 0.6 + needs["hygiene"] * 0.8 + needs["fun"]) / 4.2
 	var worst: float = needs.values().min()
 	var m := avg * 2.0 - 1.0
 	if worst < 0.2:
@@ -63,6 +75,7 @@ func mood() -> float:
 
 
 func lowest_need() -> String:
+	_fill_missing()
 	var best: String = NEEDS[0]
 	for need in NEEDS:
 		if needs[need] < needs[best]:

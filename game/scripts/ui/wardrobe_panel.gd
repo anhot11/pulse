@@ -1,0 +1,167 @@
+class_name WardrobePanel
+extends PanelContainer
+## Armario inmersivo: panel inferior compacto y translúcido sobre la escena, con
+## categorías de icono, conjuntos y prendas como fichas; los cambios se ven en vivo en el
+## personaje (main encuadra la zona de cada categoría). Sin rasgos permanentes: sexo,
+## piel, ojos y modelo base se eligen al nacer en el hospital.
+
+signal event(kind: String, value: Variant)
+
+## Categorías: [id, icono, nombre].
+const TABS := [["hair", "hair", "Peinado"], ["top", "shirt", "Arriba"], ["bottom", "pants", "Abajo"],
+	["full_body", "dress", "Completo"], ["underwear", "underwear", "Interior"], ["socks", "socks", "Medias"],
+	["footwear", "shoe", "Calzado"], ["accessories", "glasses", "Accesorios"], ["colors", "palette", "Colores"]]
+## Eventos que nunca ofrece el armario (identidad fijada en el hospital).
+const LOCKED := ["skin", "eyes", "gender", "base"]
+const HEIGHT := 470.0
+
+var _tab := "hair"
+var _st := {}  # estado preparado por main (_wr_state)
+var _tabs_row: HBoxContainer
+var _head: HBoxContainer
+var _body: VBoxContainer
+var _scroll: ScrollContainer
+## Tipos de evento que ofrece la vista actual (lo comprueba el autotest).
+var offered := {}
+
+
+func _ready() -> void:
+	add_theme_stylebox_override("panel", UiKit.glass(0.78, 32, 12))
+	custom_minimum_size.y = HEIGHT
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 8)
+	add_child(col)
+	# Fila de categorías (desplazable) y botón de cerrar.
+	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 6)
+	var ts := ScrollContainer.new()
+	ts.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	ts.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	ts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ts.custom_minimum_size.y = 72
+	_tabs_row = HBoxContainer.new()
+	_tabs_row.add_theme_constant_override("separation", 6)
+	ts.add_child(_tabs_row)
+	top.add_child(ts)
+	var close := UiKit.icon_button(Catalog.icon("close"), 64)
+	close.pressed.connect(func() -> void: event.emit("close", null))
+	close.set_meta("kind", "close")
+	top.add_child(close)
+	col.add_child(top)
+	# Nombre de la categoría y conjuntos (Diario, Baño, Dormir).
+	_head = HBoxContainer.new()
+	_head.add_theme_constant_override("separation", 6)
+	col.add_child(_head)
+	_scroll = ScrollContainer.new()
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_body = VBoxContainer.new()
+	_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_body.add_theme_constant_override("separation", 8)
+	_scroll.add_child(_body)
+	col.add_child(_scroll)
+	var hint := UiKit.small("Desliza sobre el personaje para girarlo")
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint.add_theme_font_size_override("font_size", 20)
+	col.add_child(hint)
+	visible = false
+
+
+func tab() -> String:
+	return _tab
+
+
+func show_state(st: Dictionary) -> void:
+	_st = st.duplicate(true)
+	_fill()
+
+
+func select_tab(id: String) -> void:
+	_tab = id
+	event.emit("tab", id)
+	if not _st.is_empty():
+		_fill()
+		_scroll.scroll_vertical = 0
+
+
+func _emit(kind: String, value: Variant) -> Callable:
+	offered[kind] = true
+	return func() -> void: event.emit(kind, value)
+
+
+func _fill() -> void:
+	offered = {}
+	UiKit.clear(_tabs_row)
+	for t: Array in TABS:
+		var id: String = t[0]
+		var b := UiKit.icon_button(Catalog.icon(t[1]), 64, id == _tab)
+		b.tooltip_text = t[2]
+		b.pressed.connect(func() -> void: select_tab(id))
+		_tabs_row.add_child(b)
+	UiKit.clear(_head)
+	var name_l := Label.new()
+	for t: Array in TABS:
+		if t[0] == _tab:
+			name_l.text = t[2]
+	name_l.add_theme_font_size_override("font_size", 28)
+	name_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_head.add_child(name_l)
+	for sn: String in Wardrobe.SETS:
+		var c := UiKit.chip(Wardrobe.SET_NAMES[sn], _st.get("set", "daily") == sn, _emit("set", sn), Color("7b8fe0"))
+		c.size_flags_horizontal = Control.SIZE_FILL
+		c.add_theme_font_size_override("font_size", 21)
+		_head.add_child(c)
+	UiKit.clear(_body)
+	var style: Dictionary = _st.get("style", {})
+	var g: String = _st.get("gender", "f")
+	match _tab:
+		"hair":
+			var hr := UiKit.grid(3)
+			for h: String in Wardrobe.HAIR[g]:
+				hr.add_child(_tile(Wardrobe.HAIR_NAMES.get(h, h), str(style.get("hair", "")) == h, _emit("hair", h)))
+			_body.add_child(hr)
+			_body.add_child(_swatches(Wardrobe.HAIR_COLORS, str(style.get("hair_color", "natural")), "hair_color"))
+			if g == "m":
+				var br := UiKit.grid(3)
+				for i in Wardrobe.BEARDS.size():
+					br.add_child(_tile(Wardrobe.BEARDS[i], int(style.get("beard", 0)) == i, _emit("beard", i)))
+				_body.add_child(br)
+		"colors":
+			var worn: Array = _st.get("worn", [])
+			var any := false
+			for id: String in worn:
+				var it := Wardrobe.item(id)
+				if it.is_empty() or it.get("kind", "") == "mh":
+					continue
+				any = true
+				var cols: Array = _st.get("colors", {}).get(id, it["colors"])
+				_body.add_child(UiKit.small(str(it["name"])))
+				_body.add_child(_swatches(Wardrobe.PALETTE, str(cols[0]), "color_a:" + id))
+				_body.add_child(_swatches(Wardrobe.PALETTE, str(cols[1] if cols.size() > 1 else cols[0]), "color_b:" + id))
+			if not any:
+				_body.add_child(UiKit.small("No hay prendas con color editable."))
+		_:
+			var slot := _tab
+			var worn2: Array = _st.get("worn_slot", {}).get(slot, [])
+			var gr := UiKit.grid(3)
+			if slot != "underwear":
+				gr.add_child(_tile("Nada", worn2.is_empty(), _emit("clear_slot", slot), Color("b9a79f")))
+			for id: String in Wardrobe.for_slot(slot, g):
+				gr.add_child(_tile(str(Wardrobe.item(id)["name"]), id in worn2, _emit("equip", id)))
+			_body.add_child(gr)
+
+
+## Ficha de prenda: chip compacto de dos líneas como máximo.
+func _tile(text: String, on: bool, cb: Callable, color := UiKit.CORAL) -> Button:
+	var b := UiKit.chip(text, on, cb, color)
+	b.add_theme_font_size_override("font_size", 21)
+	b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	b.custom_minimum_size = Vector2(0, 64)
+	return b
+
+
+func _swatches(list: Array, current: String, kind: String) -> GridContainer:
+	var gr := UiKit.grid(8)
+	for c: String in list:
+		gr.add_child(UiKit.swatch(c, c == current, _emit(kind, c), Vector2(60, 48)))
+	return gr

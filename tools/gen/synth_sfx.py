@@ -445,6 +445,34 @@ def ambient_rain(rng):
     return finish_ambient(out[:n], 0.3, 3600)
 
 
+def thunder(rng):
+    """Trueno lejano y suave: chasquido amortiguado y retumbo grave que se apaga."""
+    dur = 4.2
+    n = int(dur * SR)
+    # Retumbo: ruido grave con el corte bajando (de lejos llegan solo los graves).
+    cut = [700.0 * math.exp(-i / (0.35 * SR)) + 110.0 for i in range(n)]
+    rumble = lowpass(lowpass(noise(n, rng), cut), cut)
+    # Dos o tres oleadas: el sonido rebota en las nubes.
+    swell = [0.0] * n
+    t = 0.0
+    for k in range(rng.randint(2, 3)):
+        e = env_ad(n - int(t * SR), 0.06 + 0.1 * k, 0.55 + 0.35 * k)
+        g = 1.0 / (1.0 + 0.6 * k)
+        for i, v in enumerate(e):
+            swell[int(t * SR) + i] += v * g
+        t += rng.uniform(0.35, 0.8)
+    out = [v * s for v, s in zip(rumble, swell)]
+    rms = math.sqrt(sum(v * v for v in out) / n)
+    # Chasquido inicial muy apagado.
+    crack = bandpass(noise(int(0.25 * SR), rng), 420, 380)
+    ce = env_ad(len(crack), 0.004, 0.06)
+    crack = [c * e for c, e in zip(crack, ce)]
+    crms = max(1e-9, math.sqrt(sum(v * v for v in crack) / len(crack)))
+    place(out, crack, 0.0, rms * 1.2 / crms)
+    out = highpass(out, 30)
+    return fade(normalize(out, 0.6), 0.01, 0.6)
+
+
 def main():
     out_dir = sys.argv[1]
     os.makedirs(out_dir, exist_ok=True)
@@ -469,6 +497,7 @@ def main():
     sounds["amb_day"] = ambient_day(random.Random(20261221))
     sounds["amb_night"] = ambient_night(random.Random(20261222))
     sounds["amb_rain"] = ambient_rain(random.Random(20261223))
+    sounds["thunder"] = thunder(random.Random(20261224))
     for name, x in sounds.items():
         write_wav(os.path.join(out_dir, name + ".wav"), x)
         print("%-12s %.2f s" % (name, len(x) / SR))

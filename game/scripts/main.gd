@@ -17,14 +17,17 @@ const TOUCH_SAY := {
 }
 ## Dónde está cada actividad.
 const ACTIVITY_ROOM := {"eat": "kitchen", "play": "living", "bath": "bath", "sleep": "bedroom"}
-## Encuadre del armario por pestaña.
+## Encuadre del armario por pestaña (cada zona se encuadra en la mitad superior).
 const WR_SHOT := {"hair": "wr_face", "underwear": "wr_torso", "top": "wr_torso",
-	"accessories": "wr_torso", "colors": "wr_torso", "bottom": "wr_body", "full_body": "wr_body",
-	"socks": "wr_body", "footwear": "wr_body"}
+	"accessories": "wr_torso", "colors": "wr_torso", "bottom": "wr_legs", "full_body": "wr_body",
+	"socks": "wr_feet", "footwear": "wr_feet"}
+const HOSPITAL_X := 40.0
 
 var sim := Biosim.new()
 var house: House
 var human: Human
+var hospital: Hospital
+var loading: LoadingScreen
 var fx: Fx
 var cam: CameraRig
 var hud: Hud
@@ -38,12 +41,18 @@ var character_id := "lia"
 var autotest_cfg := {}
 var styles := {}  # personaje -> estilo guardado
 var names := {}  # personaje -> nombre
+var identity := {}  # rasgos permanentes fijados en el hospital
+var identity_locked := false
+var onboarding_done := false
 var settings := {"pajamas": true, "vol_fx": 0.8, "vol_amb": 0.5, "mute": false}
 var food: FoodModel
 var bath_step := ""
 var wr_set := "daily"
-## Lluvia (solo cambia el ambiente sonoro y la luz de las ventanas).
+## Clima exterior: hora del día (day/sunset/night) + precipitación (clear/rain/storm/hail).
+var time_of_day := "day"
+var precip := "clear"
 var raining := false
+var loading_done := false
 
 var _stand_head_y := 1.6
 var _save_t := 0.0
@@ -71,9 +80,9 @@ var _path_yaw := 0.0
 var _path_done: Callable
 var _skip_save := false
 var _weather_t := 150.0
+var _thunder_t := 6.0
 var _awake_set := "daily"  # conjunto que llevaba antes de ponerse el pijama
-## Bienvenida (primera partida): "" fuera de ella; si no, el paso en curso
-## (pick, walk, mailbox, door, unlock, open, enter, close, greet, done).
+## Inicio (primera partida): "" fuera de él; "pick", "grow", "done" en el hospital.
 var intro_step := ""
 
 signal _walked
@@ -82,12 +91,23 @@ signal _walked
 func _ready() -> void:
 	randomize()
 	autotest_cfg = Autotest.read_config()
+	loading = LoadingScreen.new()
+	add_child(loading)
+	loading.set_progress(0.08, "Preparando…")
+	_boot.call_deferred()
+
+
+func _boot() -> void:
+	await get_tree().process_frame
 	var data := {} if not autotest_cfg.is_empty() else SaveStore.load_data()
 	character_id = str(autotest_cfg.get("character", data.get("character", "lia")))
 	if not Catalog.CHARACTERS.has(character_id):
 		character_id = "lia"
 	styles = data.get("styles", {})
 	names = data.get("names", {})
+	identity = data.get("identity", {})
+	onboarding_done = bool(data.get("onboarding_done", not data.is_empty()))
+	identity_locked = bool(data.get("identity_locked", not data.is_empty()))
 	settings.merge(data.get("settings", {}), true)
 	sim.from_dict(data.get("sim", {}))
 	if data.has("saved_at"):
@@ -105,6 +125,9 @@ func _ready() -> void:
 	Sfx.load_settings(settings)
 	print("PULSE user_dir=%s renderer=%s preset=%s" % [OS.get_user_data_dir(),
 		RenderingServer.get_current_rendering_method(), Graphics.preset])
+	loading.set_progress(0.28, "Cargando texturas…")
+	await get_tree().process_frame
+	Pbr.loaded()
 
 	house = House.new()
 	add_child(house)
@@ -116,6 +139,9 @@ func _ready() -> void:
 	cam = CameraRig.new()
 	add_child(cam)
 	cam.make_current()
+	loading.set_progress(0.55, "Construyendo la casa…")
+	await get_tree().process_frame
+
 	hud = Hud.new()
 	add_child(hud)
 	hud.action.connect(do_action)
@@ -123,17 +149,24 @@ func _ready() -> void:
 	hud.room_step.connect(step_room)
 	hud.setting.connect(_on_setting)
 	hud.wardrobe_event.connect(_on_wardrobe)
-	hud.intro_pick.connect(intro_pick)
-	hud.intro_start.connect(intro_begin)
+	hud.weather_picked.connect(set_weather_state)
+	hud.intro_changed.connect(hospital_preview)
+	hud.intro_confirmed.connect(hospital_confirm)
 	hud.set_settings(settings)
+	hud.set_weather(weather_kind())
 	ball.hit.connect(_on_ball_hit)
 	ball.ended.connect(_on_ball_ended)
 	gfx.changed.connect(_on_graphics_changed)
+	loading.set_progress(0.78, "Preparando personaje…")
+	await get_tree().process_frame
+
 	_spawn_human(character_id)
 	hud.update_state(sim)
+	loading.set_progress(0.95, "¡Listo!")
+	await get_tree().process_frame
 
-	if data.is_empty() and autotest_cfg.is_empty():
-		show_intro.call_deferred()
+	if not onboarding_done and autotest_cfg.is_empty():
+		show_intro()
 	elif sim.asleep:
 		_enter_sleep(true)
 	else:
@@ -141,6 +174,9 @@ func _ready() -> void:
 		hud.say("¡Hola! Soy %s" % _name())
 	get_viewport().size_changed.connect(_fit_camera)
 	_fit_camera.call_deferred()
+	loading_done = true
+	if loading and is_instance_valid(loading):
+		loading.finish(0.35 if autotest_cfg.is_empty() else 0.1)
 	if not autotest_cfg.is_empty():
 		var at := Autotest.new()
 		at.main = self
@@ -188,13 +224,13 @@ func _spawn_human(id: String) -> void:
 func _define_shots() -> void:
 	var h := human.height()
 	var eye := _stand_head_y
-	# El armario ocupa la mitad inferior: el personaje se encuadra en la mitad superior.
-	cam.define_shot("wr_face", Vector3(0.0, eye + 0.05, 1.7), Vector3(0.0, eye - 0.2, 0.0), 40.0)
-	cam.define_shot("wr_torso", Vector3(0.0, h * 0.8, 2.9), Vector3(0.0, h * 0.56, 0.0), 40.0)
-	cam.define_shot("wr_body", Vector3(0.0, h * 0.62, 5.6), Vector3(0.0, h * 0.1, 0.0), 40.0)
+	# El armario ocupa la zona inferior: el personaje se encuadra centrado en la parte libre.
+	cam.define_shot("wr_face", Vector3(0.0, eye + 0.04, 1.55), Vector3(0.0, eye - 0.16, 0.0), 38.0)
+	cam.define_shot("wr_torso", Vector3(0.0, h * 0.78, 2.55), Vector3(0.0, h * 0.56, 0.0), 40.0)
+	cam.define_shot("wr_legs", Vector3(0.0, h * 0.44, 2.6), Vector3(0.0, h * 0.24, 0.0), 40.0)
+	cam.define_shot("wr_feet", Vector3(0.0, 0.34, 1.7), Vector3(0.0, 0.06, 0.0), 38.0)
+	cam.define_shot("wr_body", Vector3(0.0, h * 0.62, 5.2), Vector3(0.0, h * 0.18, 0.0), 40.0)
 	cam.define_shot("face", Vector3(0.28, eye + 0.12, 1.25), Vector3(0.0, eye + 0.02, 0.0), 38.0)
-	# Bienvenida: la selección ocupa la mitad inferior, el porche se ve arriba.
-	cam.define_shot("intro", Vector3(0.0, h * 0.8, 4.9), Vector3(0.0, h * 0.2, 0.0), 40.0)
 
 
 func _place_in(id: String) -> void:
@@ -236,7 +272,7 @@ func _process_main(delta: float) -> void:
 
 	# La cámara acompaña al personaje al cruzar de un cuarto a otro.
 	if mode == "intro":
-		cam.follow_x = lerpf(cam.follow_x, clampf(human.global_position.x - 0.35, 4.6, 7.65), clampf(delta * 2.5, 0.0, 1.0))
+		cam.follow_x = HOSPITAL_X
 	elif human.is_walking() and mode in ["main", "busy"]:
 		cam.follow_x = lerpf(cam.follow_x, human.global_position.x, clampf(delta * 3.0, 0.0, 1.0))
 	elif not human.is_walking():
@@ -267,25 +303,55 @@ func _process_main(delta: float) -> void:
 		save()
 
 
-## Tiempo: cada pocos minutos puede empezar o parar de llover.
-## En el autotest el tiempo no cambia solo (capturas reproducibles): lo fuerza el test.
+## Clima exterior: hora del día (day/sunset/night) + precipitación (clear/rain/storm/hail).
+## Nunca llueve dentro de la casa; en tormenta hay relámpagos y trueno sutil.
+func weather_kind() -> String:
+	return precip if precip != "clear" else time_of_day
+
+
+func set_weather_state(kind: String) -> void:
+	match kind:
+		"day", "sunset", "night":
+			time_of_day = kind
+			precip = "clear"
+		"rain", "storm", "hail":
+			precip = kind
+		_:
+			return
+	raining = precip != "clear"
+	house.set_weather(precip)
+	if mode != "sleep":
+		house.set_dusk(1.0 if time_of_day == "sunset" else 0.0)
+		house.set_night(1.0 if time_of_day == "night" else 0.0)
+	if kind == "storm":
+		_thunder_t = 0.8
+	if hud:
+		hud.set_weather(weather_kind())
+
+
 func _update_weather(delta: float) -> void:
+	if precip == "storm":
+		_thunder_t -= delta
+		if _thunder_t <= 0.0:
+			house.flash(randf_range(0.75, 1.0))
+			var dist := randf_range(0.25, 0.85)
+			get_tree().create_timer(dist * 0.6).timeout.connect(func() -> void: Sfx.thunder(dist))
+			_thunder_t = randf_range(5.0, 11.0)
 	_weather_t -= delta
 	if _weather_t > 0.0 or not autotest_cfg.is_empty():
 		return
-	if raining:
-		set_rain(false)
+	if precip != "clear":
+		set_weather_state(time_of_day)
 		_weather_t = randf_range(240.0, 480.0)
 	elif randf() < 0.3:
-		set_rain(true)
+		set_weather_state(["rain", "storm", "hail"].pick_random())
 		_weather_t = randf_range(70.0, 180.0)
 	else:
 		_weather_t = randf_range(120.0, 300.0)
 
 
 func set_rain(on: bool) -> void:
-	raining = on
-	house.set_rain(on)
+	set_weather_state("rain" if on else time_of_day)
 
 
 func _update_look() -> void:
@@ -419,7 +485,8 @@ func save() -> void:
 		return
 	styles[character_id] = human.style.duplicate(true)
 	SaveStore.save_data({"sim": sim.to_dict(), "saved_at": SaveStore.now_utc(), "character": character_id,
-		"styles": styles, "names": names, "settings": settings, "graphics": gfx.to_dict()})
+		"styles": styles, "names": names, "identity": identity, "identity_locked": identity_locked,
+		"onboarding_done": onboarding_done, "settings": settings, "graphics": gfx.to_dict()})
 
 
 func _notification(what: int) -> void:
@@ -465,139 +532,82 @@ func new_game() -> void:
 	get_tree().reload_current_scene()
 
 
-# --- Bienvenida: elegir personaje, coger la llave, abrir la puerta y entrar ---------
+# --- Inicio en el hospital: mamá con el bebé y rasgos permanentes ------------------
 
-const PORCH_START := Vector3(8.0, 0.0, 0.6)
+func _default_identity() -> Dictionary:
+	return {
+		"gender": Catalog.gender_of(character_id),
+		"skin": 1,
+		"base": character_id,
+		"eyes": "natural",
+		"name": _name(),
+	}
 
 
 func show_intro() -> void:
 	mode = "intro"
 	intro_step = "pick"
-	room = "kitchen"
-	house.set_front_door(0.0)
-	house.set_mailbox(0.0)
-	_reset_key()
-	human.position = PORCH_START
-	human.set_yaw(0.0)
-	cam.follow_x = PORCH_START.x - 0.35
-	cam.set_shot("intro", true)
-	hud.show_intro(character_id, _name())
+	if hospital == null or not is_instance_valid(hospital):
+		hospital = Hospital.new()
+		hospital.name = "Hospital"
+		hospital.position = Vector3(HOSPITAL_X, 0.0, 0.0)
+		add_child(hospital)
+		hospital.build(house)
+	if identity.is_empty():
+		identity = _default_identity()
+	hospital.preview(identity)
+	cam.follow_x = HOSPITAL_X
+	cam.set_shot("hospital", true)
+	hud.show_hospital(identity)
 
 
-## Cambia el personaje en la selección (con su modelo 3D en el porche).
-func intro_pick(id: String) -> void:
-	if intro_step != "pick" or id == character_id or not Catalog.CHARACTERS.has(id):
-		return
-	_spawn_human(id)
-	human.position = PORCH_START
-	human.set_yaw(0.0)
-	human.cheer()
-	cam.set_shot("intro")
-
-
-func intro_begin(player_name: String) -> void:
+func hospital_preview(id: Dictionary) -> void:
 	if intro_step != "pick":
 		return
-	if player_name != "":
-		names[character_id] = player_name
-	hud.set_character_name(_name())
-	hud.hide_intro()
-	_intro_sequence()
+	identity = id.duplicate()
+	if hospital and is_instance_valid(hospital):
+		hospital.preview(identity)
 
 
-func _walk(pts: Array[Vector3], end_yaw: float) -> void:
-	walk_path(pts, end_yaw, func() -> void: _walked.emit())
-	await _walked
-
-
-func _reset_key() -> void:
-	var k := house.key
-	if k.get_parent() != house:
-		k.reparent(house, false)
-	k.visible = true
-	k.position = House.MAILBOX + Vector3(0.0, -0.06, 0.06)
-	k.rotation = Vector3(0, 0.3, PI * 0.5)
-
-
-## Animación de bienvenida: va al buzón, saca la llave, la mete en la cerradura y la
-## gira, empuja la puerta, entra en la cocina, cierra y saluda. Sin teletransportes.
-func _intro_sequence() -> void:
+func hospital_confirm(id: Dictionary) -> void:
+	if intro_step != "pick":
+		return
+	intro_step = "grow"
 	busy = true
-	intro_step = "walk"
-	# De cara al buzón, con él un poco a la derecha (la llave va a la mano derecha).
-	await _walk(_pts(Vector3(House.MAILBOX.x - 0.12, 0.0, House.MAILBOX.z + 0.42)), PI)
-	intro_step = "mailbox"
-	var tw := create_tween()
-	tw.tween_method(house.set_mailbox, 0.0, 1.0, 0.45)
-	await tw.finished
-	var key_at := house.key.global_position
-	human.set_look(key_at)
-	human.reach(key_at, 1.0)
-	await get_tree().create_timer(0.75).timeout
-	Sfx.play("key", -8.0, 1.1)
-	# Coge la llave: pasa a la mano derecha.
-	var k := house.key
-	k.reparent(human.food_attachment(), false)
-	k.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), Vector3(0.0, 0.0, 0.01))
-	await get_tree().create_timer(0.3).timeout
-	tw = create_tween()
-	tw.tween_method(house.set_mailbox, 1.0, 0.0, 0.4)
-	intro_step = "door"
-	# Delante de la puerta, con la cerradura a la derecha (mira hacia -X).
-	await _walk(_pts(Vector3(House.ENTRY_X + 0.42, 0.0, 0.72)), -PI * 0.5)
-	var lock := house.lock_global()
-	human.set_look(lock)
-	human.reach(lock + Vector3(0.09, 0.0, 0.0), 1.9)
-	await get_tree().create_timer(0.6).timeout
-	intro_step = "unlock"
-	# Mete la llave en el bombín y la gira (con la mano todavía en ella).
-	k.reparent(house, false)
-	var base := Basis(Vector3.BACK, PI * 0.5)
-	k.transform = Transform3D(base, lock + Vector3(0.075, 0.0, 0.0))
-	Sfx.play("key")
-	tw = create_tween()
-	tw.tween_method(func(a: float) -> void: k.basis = Basis(Vector3.RIGHT, a) * base, 0.0, PI * 0.5, 0.45)
-	await tw.finished
-	await get_tree().create_timer(0.2).timeout
-	k.reparent(human.food_attachment(), false)
-	k.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), Vector3(0.0, 0.0, 0.01))
-	intro_step = "open"
-	Sfx.play("door_open")
-	# Empuja la puerta hacia dentro con la mano, que acompaña a la hoja un tramo.
-	tw = create_tween()
-	tw.tween_method(func(a: float) -> void:
-		house.set_front_door(a)
-		human.reach(house.front_door.global_transform * Vector3(0.0, 1.0, 0.85), 0.2), 0.0, 1.0, 1.1)
-	await get_tree().create_timer(0.45).timeout
-	human.clear_look()
-	await tw.finished
-	intro_step = "enter"
-	# Entra y se queda fuera del barrido de la hoja (1,1 m alrededor de la bisagra).
-	await _walk([Vector3(House.ENTRY_X + 0.55, 0.0, 0.0), Vector3(House.ENTRY_X - 1.3, 0.0, 0.0)], PI * 0.5)
-	intro_step = "close"
-	# Se da la vuelta, empuja el canto de la puerta y esta se cierra sola.
-	k.visible = false  # se guarda la llave
-	human.set_look(house.front_door.global_transform * Vector3(0.0, 1.0, 0.9))
-	tw = create_tween()
-	tw.tween_method(func(a: float) -> void:
-		house.set_front_door(a)
-		if a > 0.62:
-			human.reach(house.front_door.global_transform * Vector3(0.0, 1.0, 0.98), 0.2), 1.0, 0.0, 1.2)
-	await tw.finished
-	Sfx.play("door_close")
-	human.clear_look()
-	intro_step = "greet"
-	await _walk(_pts(House.spot("kitchen")), 0.0)
-	room = "kitchen"
-	_update_room_bar()
-	busy = false
-	intro_step = ""
+	identity = id.duplicate()
+	identity_locked = true
+	onboarding_done = true
+	var cid := str(identity.get("base", character_id))
+	if not Catalog.CHARACTERS.has(cid):
+		cid = "lia"
+	var chosen_name := str(identity.get("name", Catalog.CHARACTERS[cid])).strip_edges()
+	if chosen_name == "":
+		chosen_name = str(Catalog.CHARACTERS[cid])
+	names[cid] = chosen_name
+	hud.hide_hospital()
+	await hud.fade_transition(true, "Años después…", 0.45 if autotest_cfg.is_empty() else 0.15)
+	if hospital and is_instance_valid(hospital):
+		hospital.queue_free()
+		hospital = null
+	# Crea al personaje ya como joven adulto con los rasgos permanentes fijados.
+	var st: Dictionary = Wardrobe.default_style(Catalog.gender_of(cid), Catalog.default_hair(cid))
+	st["skin"] = int(identity.get("skin", 1))
+	st["eyes"] = str(identity.get("eyes", "natural"))
+	styles[cid] = st
+	_spawn_human(cid)
+	_place_in("living")
+	hud.set_character_name(_name())
 	_set_mode("main")
 	_fit_camera()
+	await get_tree().create_timer(0.5 if autotest_cfg.is_empty() else 0.15).timeout
+	await hud.fade_transition(false, "", 0.45 if autotest_cfg.is_empty() else 0.15)
+	busy = false
 	human.cheer()
 	hud.say("¡Hola! Soy %s. ¡Ya estoy en casa!" % _name(), 3.0)
+	intro_step = ""
 	save()
-	intro_step = "done" if not autotest_cfg.is_empty() else ""
+	if not autotest_cfg.is_empty():
+		intro_step = "done"
 
 
 # --- Caminar entre cuartos ---------------------------------------------------------
@@ -1127,12 +1137,15 @@ func _on_wardrobe(kind: String, value: Variant) -> void:
 			_edit_set(func(st: Dictionary) -> Dictionary:
 				st[slot] = [] if slot == "accessories" else ""
 				return st)
-		"hair", "hair_color", "eyes":
+		"hair", "hair_color":
 			style[kind] = str(value)
 			human.apply_style(style, wr_set)
-		"skin", "beard":
+		"beard":
 			style[kind] = int(value)
 			human.apply_style(style, wr_set)
+		"skin", "eyes", "gender", "base":
+			# Rasgos permanentes fijados en el hospital: el armario no los cambia.
+			return
 		_:
 			if kind.begins_with("color_a:") or kind.begins_with("color_b:"):
 				var id2 := kind.substr(8)

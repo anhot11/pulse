@@ -2,13 +2,13 @@ class_name Sfx
 extends Node
 ## Sonido del juego. Los .ogg se sintetizan en la CI (tools/gen/synth_sfx.py) y se
 ## reproducen por dos buses: "Efectos" (pasos, puerta, ducha, risas, clics…) y
-## "Ambiente" (brisa y pájaros de día, grillos de noche, lluvia). Los ambientes se
+## "Ambiente" (brisa y pájaros de día, grillos de noche, lluvia y truenos). Los ambientes se
 ## cambian con un fundido cruzado. Volúmenes y silencio desde Ajustes.
 
 const DIR := "res://assets/gen/sfx/"
 const NAMES := ["step_1", "step_2", "step_3", "key", "door_open", "door_close", "shower", "scrub",
 	"dry", "chew", "ball", "click", "click_soft", "giggle_hi", "giggle_lo", "amb_day", "amb_night",
-	"amb_rain"]
+	"amb_rain", "thunder"]
 const LOOPS := ["shower", "dry", "amb_day", "amb_night", "amb_rain"]
 const BUS_FX := "Efectos"
 const BUS_AMB := "Ambiente"
@@ -30,6 +30,7 @@ var _loops := {}
 var _amb: AudioStreamPlayer  # ambiente que entra (o suena)
 var _amb_out: AudioStreamPlayer  # ambiente que se va apagando
 var _amb_name := ""
+var _thunder: AudioStreamPlayer  # trueno de la tormenta (bus de ambiente)
 var _last := {}
 var _step_i := 0
 
@@ -59,6 +60,9 @@ func _enter_tree() -> void:
 	_amb_out = AudioStreamPlayer.new()
 	_amb_out.bus = BUS_AMB
 	add_child(_amb_out)
+	_thunder = AudioStreamPlayer.new()
+	_thunder.bus = BUS_AMB
+	add_child(_thunder)
 	# Clic en todos los botones de la interfaz, también en los que se creen después.
 	get_tree().node_added.connect(_on_node_added)
 	apply()
@@ -128,6 +132,19 @@ static func play(sound: String, volume_db := 0.0, pitch := 1.0, gap_ms := 60) ->
 	p.stream = _inst.streams[sound]
 	p.volume_db = volume_db
 	p.pitch_scale = pitch
+	p.play()
+
+
+## Trueno sutil tras un relámpago (por el bus de ambiente, con variación de tono:
+## cuanto más lejos, más grave y flojo).
+static func thunder(distance := 0.5) -> void:
+	if _inst == null or not _inst.streams.has("thunder"):
+		return
+	_inst.counts["thunder"] = int(_inst.counts.get("thunder", 0)) + 1
+	var p := _inst._thunder
+	p.stream = _inst.streams["thunder"]
+	p.volume_db = lerpf(-3.0, -12.0, clampf(distance, 0.0, 1.0))
+	p.pitch_scale = lerpf(1.05, 0.8, clampf(distance, 0.0, 1.0)) * randf_range(0.95, 1.05)
 	p.play()
 
 

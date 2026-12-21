@@ -30,9 +30,25 @@ static func default_hair(id: String) -> String:
 
 const NEED_INFO := {
 	"hunger": {"label": "Hambre", "icon": "apple", "color": Color("ff8a5b")},
+	"sleep": {"label": "Sueño", "icon": "moon", "color": Color("7f8cff")},
 	"energy": {"label": "Energía", "icon": "bolt", "color": Color("ffc145")},
 	"hygiene": {"label": "Higiene", "icon": "drop", "color": Color("3fb8f5")},
 	"fun": {"label": "Diversión", "icon": "star", "color": Color("b07cff")},
+}
+
+
+## Clima visible: hora del día (day/sunset/night) o precipitación (rain/storm/hail).
+## Con precipitación el icono muestra la precipitación; si no, la hora del día.
+const TIMES_OF_DAY := ["day", "sunset", "night"]
+const PRECIPS := ["clear", "rain", "storm", "hail"]
+const WEATHER_KINDS := ["day", "sunset", "night", "rain", "storm", "hail"]
+const WEATHER_INFO := {
+	"day": {"label": "Día", "icon": "sun"},
+	"sunset": {"label": "Atardecer", "icon": "sunset"},
+	"night": {"label": "Noche", "icon": "night"},
+	"rain": {"label": "Lluvia", "icon": "rain"},
+	"storm": {"label": "Tormenta", "icon": "storm"},
+	"hail": {"label": "Granizo", "icon": "hail"},
 }
 
 
@@ -53,6 +69,7 @@ static func mood_text(mood: float, asleep: bool, lowest: String, lowest_value: f
 	if lowest_value < 0.25:
 		match lowest:
 			"hunger": return "Hambriento"
+			"sleep": return "Con sueño"
 			"energy": return "Agotado"
 			"hygiene": return "Sucio"
 			"fun": return "Aburrido"

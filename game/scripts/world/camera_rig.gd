@@ -13,6 +13,8 @@ const SHOTS := {
 	# Cocina: torso, mostrador y plato.
 	# Desde arriba para ver la comida sobre el plato.
 	"kitchen": {"pos": Vector3(0.2, 2.0, 2.45), "look": Vector3(-0.08, 1.08, 0.25), "fov": 40.0},
+	# Hospital (primera partida): mamá con bebé sobre el panel inferior.
+	"hospital": {"pos": Vector3(0.1, 1.25, 2.55), "look": Vector3(0.05, 0.85, 0.1), "fov": 42.0},
 }
 
 var shots: Dictionary = SHOTS.duplicate(true)

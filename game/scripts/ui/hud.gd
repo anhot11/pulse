@@ -1,18 +1,20 @@
 class_name Hud
 extends CanvasLayer
-## Interfaz principal construida por código: estado, necesidades, acciones,
-## bandeja de comida, barra de modo (baño, pelota, dormir) y bocadillo de texto.
+## Interfaz principal construida por código: cabecera compacta con nombre/estado, botones
+## de Clima, Estados y Ajustes (con paneles desplegables translúcidos), acciones, bandeja
+## de comida, barra de modo, armario inmersivo e inicio en el hospital.
 
 signal action(name: String)
 signal food_chosen(id: String)
 signal room_step(dir: int)
 signal setting(key: String, value: Variant)
 signal wardrobe_event(kind: String, value: Variant)
-signal intro_pick(id: String)
-signal intro_start(player_name: String)
+signal weather_picked(kind: String)
+signal intro_changed(identity: Dictionary)
+signal intro_confirmed(identity: Dictionary)
 
-const INK := Color("4a3a35")
-const CARD := Color(1.0, 0.985, 0.965, 0.92)
+const INK := UiKit.INK
+const CARD := UiKit.CARD
 
 var theme_res: Theme
 var root: Control
@@ -22,7 +24,6 @@ var coins_label: Label
 var rings := {}
 var buttons := {}
 var action_bar: PanelContainer
-var needs_card: Control
 var mode_bar: PanelContainer
 var mode_hint: Label
 var mode_button: Button
@@ -35,24 +36,29 @@ var _toast_tween: Tween
 var _coins_shown := -1
 var room_bar: PanelContainer
 var room_label: Label
+var stats_button: Button
+var stats_panel: PanelContainer
+var weather_button: Button
+var weather_panel: PanelContainer
+var _weather_chips := {}
+var _weather_kind := "day"
 var gear_button: Button
 var fps_label: Label
 var settings_panel: Control
+var wardrobe_panel: WardrobePanel
 var wardrobe_sheet: PanelContainer
+var hospital_panel: HospitalPanel
+var intro_panel: PanelContainer
 var _settings_box: VBoxContainer
 var _settings_scroll: ScrollContainer
-var _wr_box: VBoxContainer
-var _wr := {}  # estado mostrado en el armario
-var _wr_tab := "hair"
-var _wr_slot := "top"
 var _settings := {}
 var _mode := "main"
+var _name_text := ""
+var _mood_text := ""
 var top_row: Control
-var intro_panel: PanelContainer
-var _intro_box: VBoxContainer
-var _intro_sel := ""
-var _intro_name: LineEdit
 var _confirm_new := false
+var _transition: Control
+var _transition_label: Label
 
 
 func _ready() -> void:
@@ -76,13 +82,15 @@ func _ready() -> void:
 
 	var col := VBoxContainer.new()
 	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	col.add_theme_constant_override("separation", 12)
+	col.add_theme_constant_override("separation", 10)
 	margin.add_child(col)
 
 	top_row = _build_top_row()
 	col.add_child(top_row)
-	needs_card = _build_needs()
-	col.add_child(needs_card)
+	stats_panel = _build_stats_panel()
+	col.add_child(stats_panel)
+	weather_panel = _build_weather_panel()
+	col.add_child(weather_panel)
 	score_label = Label.new()
 	score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	score_label.add_theme_font_size_override("font_size", 84)
@@ -105,13 +113,18 @@ func _ready() -> void:
 	col.add_child(action_bar)
 	mode_bar = _build_mode_bar()
 	col.add_child(mode_bar)
-	wardrobe_sheet = _build_wardrobe()
-	col.add_child(wardrobe_sheet)
-	intro_panel = _build_intro()
-	col.add_child(intro_panel)
+	wardrobe_panel = WardrobePanel.new()
+	wardrobe_panel.event.connect(func(kind: String, value: Variant) -> void: wardrobe_event.emit(kind, value))
+	wardrobe_sheet = wardrobe_panel
+	col.add_child(wardrobe_panel)
+	hospital_panel = HospitalPanel.new()
+	hospital_panel.changed.connect(func(id: Dictionary) -> void: intro_changed.emit(id))
+	hospital_panel.confirmed.connect(func(id: Dictionary) -> void: intro_confirmed.emit(id))
+	intro_panel = hospital_panel
+	col.add_child(hospital_panel)
+
 	fps_label = Label.new()
-	# Centrado arriba: no tapa el nombre ni las monedas.
-	fps_label.position = Vector2(240, 4 + insets.x)
+	fps_label.position = Vector2(20, 4 + insets.x)
 	fps_label.add_theme_font_size_override("font_size", 22)
 	fps_label.add_theme_color_override("font_color", Color.WHITE)
 	fps_label.add_theme_color_override("font_outline_color", Color("4a3a35"))
@@ -120,6 +133,9 @@ func _ready() -> void:
 	root.add_child(fps_label)
 	settings_panel = _build_settings()
 	root.add_child(settings_panel)
+	_transition = _build_transition()
+	root.add_child(_transition)
+	set_weather(_weather_kind)
 	set_mode("main")
 
 
@@ -130,7 +146,6 @@ func _process(_delta: float) -> void:
 
 
 func _safe_insets() -> Vector2:
-	# Márgenes superior/inferior del área segura, convertidos a unidades del viewport.
 	var screen := DisplayServer.screen_get_size()
 	var safe := DisplayServer.get_display_safe_area()
 	if screen.y <= 0 or safe.size.y <= 0:
@@ -143,11 +158,7 @@ func _safe_insets() -> Vector2:
 
 func _make_theme() -> Theme:
 	var t := Theme.new()
-	var font := FontVariation.new()
-	font.base_font = load("res://fonts/Nunito.ttf")
-	var ts := TextServerManager.get_primary_interface()
-	font.variation_opentype = {ts.name_to_tag("wght"): 800}
-	t.default_font = font
+	t.default_font = UiKit.font()
 	t.default_font_size = 28
 	t.set_color("font_color", "Label", INK)
 	var card := StyleBoxFlat.new()
@@ -159,7 +170,7 @@ func _make_theme() -> Theme:
 	card.set_content_margin_all(14)
 	t.set_stylebox("panel", "PanelContainer", card)
 	var btn := StyleBoxFlat.new()
-	btn.bg_color = Color("ff7a59")
+	btn.bg_color = UiKit.CORAL
 	btn.set_corner_radius_all(40)
 	btn.set_content_margin_all(18)
 	btn.content_margin_left = 44
@@ -184,81 +195,155 @@ func _make_theme() -> Theme:
 func _build_top_row() -> Control:
 	var row := HBoxContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var names := VBoxContainer.new()
-	names.add_theme_constant_override("separation", -6)
+	row.add_theme_constant_override("separation", 8)
+	# Texto único limpio: "Lía · Feliz" (sin la barra gigante de anillos).
 	name_label = Label.new()
-	name_label.add_theme_font_size_override("font_size", 46)
+	name_label.add_theme_font_size_override("font_size", 36)
 	name_label.add_theme_color_override("font_color", Color.WHITE)
-	name_label.add_theme_color_override("font_outline_color", Color("e0705a"))
-	name_label.add_theme_constant_override("outline_size", 14)
+	name_label.add_theme_color_override("font_outline_color", Color("d46b56"))
+	name_label.add_theme_constant_override("outline_size", 12)
+	name_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(name_label)
 	mood_label = Label.new()
-	mood_label.add_theme_font_size_override("font_size", 26)
-	mood_label.add_theme_color_override("font_color", Color("fff4ea"))
-	mood_label.add_theme_color_override("font_outline_color", Color("c96b55"))
-	mood_label.add_theme_constant_override("outline_size", 10)
-	names.add_child(name_label)
-	names.add_child(mood_label)
-	row.add_child(names)
+	mood_label.visible = false
+	row.add_child(mood_label)
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(spacer)
 	var pill := PanelContainer.new()
+	pill.add_theme_stylebox_override("panel", UiKit.glass(0.86, 26, 8))
 	var pill_box := HBoxContainer.new()
-	pill_box.add_theme_constant_override("separation", 8)
+	pill_box.add_theme_constant_override("separation", 6)
 	var coin := TextureRect.new()
 	coin.texture = Catalog.icon("coin")
 	coin.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	coin.custom_minimum_size = Vector2(42, 42)
+	coin.custom_minimum_size = Vector2(34, 34)
 	coin.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	coins_label = Label.new()
-	coins_label.add_theme_font_size_override("font_size", 34)
-	coins_label.custom_minimum_size.x = 56
+	coins_label.add_theme_font_size_override("font_size", 28)
+	coins_label.custom_minimum_size.x = 42
 	pill_box.add_child(coin)
 	pill_box.add_child(coins_label)
 	pill.add_child(pill_box)
 	pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(pill)
-	gear_button = _icon_button(Catalog.icon("gear"), 64)
+	# Botón de Clima (icono dinámico: día, atardecer, noche, lluvia, tormenta, granizo).
+	weather_button = UiKit.icon_button(Catalog.icon("sun"), 60)
+	weather_button.tooltip_text = "Clima"
+	weather_button.pressed.connect(func() -> void: open_weather(not weather_panel.visible))
+	row.add_child(weather_button)
+	# Botón compacto de Estados (abre el panel con los 5 anillos).
+	stats_button = UiKit.icon_button(Catalog.icon("stats"), 60)
+	stats_button.tooltip_text = "Estados"
+	stats_button.pressed.connect(func() -> void: open_stats(not stats_panel.visible))
+	row.add_child(stats_button)
+	gear_button = UiKit.icon_button(Catalog.icon("gear"), 60)
+	gear_button.tooltip_text = "Ajustes"
 	gear_button.pressed.connect(func() -> void: open_settings(not settings_panel.visible))
 	row.add_child(gear_button)
 	return row
 
 
-func _icon_button(tex: Texture2D, sz: int) -> Button:
-	var b := Button.new()
-	b.icon = tex
-	b.expand_icon = true
-	b.custom_minimum_size = Vector2(sz, sz)
-	b.focus_mode = Control.FOCUS_NONE
-	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = CARD
-	sb.set_corner_radius_all(sz / 2)
-	sb.set_content_margin_all(10)
-	sb.shadow_color = Color(0.35, 0.2, 0.12, 0.16)
-	sb.shadow_size = 8
-	var sb_p := sb.duplicate() as StyleBoxFlat
-	sb_p.bg_color = Color("ffe1cf")
-	for st in ["normal", "hover", "focus"]:
-		b.add_theme_stylebox_override(st, sb)
-	b.add_theme_stylebox_override("pressed", sb_p)
-	return b
-
-
-func _build_needs() -> Control:
+func _build_stats_panel() -> PanelContainer:
 	var card := PanelContainer.new()
-	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.add_theme_stylebox_override("panel", UiKit.glass(0.86, 30, 14))
+	card.visible = false
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 8)
+	var head := HBoxContainer.new()
+	var t := UiKit.small("Estados")
+	t.add_theme_font_size_override("font_size", 26)
+	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(t)
+	var x := UiKit.icon_button(Catalog.icon("close"), 44)
+	x.pressed.connect(func() -> void: open_stats(false))
+	head.add_child(x)
+	col.add_child(head)
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 8)
+	row.add_theme_constant_override("separation", 6)
 	for need: String in Biosim.NEEDS:
 		var info: Dictionary = Catalog.NEED_INFO[need]
 		var ring := NeedRing.new(Catalog.icon(info["icon"]), info["color"], info["label"])
 		ring.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		rings[need] = ring
 		row.add_child(ring)
-	card.add_child(row)
+	col.add_child(row)
+	card.add_child(col)
 	return card
+
+
+func _build_weather_panel() -> PanelContainer:
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", UiKit.glass(0.86, 30, 14))
+	card.visible = false
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 8)
+	var head := HBoxContainer.new()
+	var t := UiKit.small("Clima")
+	t.add_theme_font_size_override("font_size", 26)
+	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(t)
+	var x := UiKit.icon_button(Catalog.icon("close"), 44)
+	x.pressed.connect(func() -> void: open_weather(false))
+	head.add_child(x)
+	col.add_child(head)
+	var gr := UiKit.grid(3)
+	for kind: String in Catalog.WEATHER_KINDS:
+		var info: Dictionary = Catalog.WEATHER_INFO[kind]
+		var b := UiKit.chip(str(info["label"]), kind == _weather_kind, func() -> void:
+			weather_picked.emit(kind)
+			open_weather(false), Color("6da8e0"))
+		b.icon = Catalog.icon(str(info["icon"]))
+		b.expand_icon = true
+		b.custom_minimum_size = Vector2(0, 56)
+		b.add_theme_font_size_override("font_size", 22)
+		_weather_chips[kind] = b
+		gr.add_child(b)
+	col.add_child(gr)
+	card.add_child(col)
+	return card
+
+
+func open_stats(on: bool) -> void:
+	stats_panel.visible = on
+	UiKit.set_icon_button_on(stats_button, on)
+	if on:
+		open_weather(false)
+		settings_panel.visible = false
+
+
+func open_weather(on: bool) -> void:
+	weather_panel.visible = on
+	UiKit.set_icon_button_on(weather_button, on)
+	if on:
+		open_stats(false)
+		settings_panel.visible = false
+
+
+func set_weather(kind: String) -> void:
+	if not Catalog.WEATHER_INFO.has(kind):
+		return
+	_weather_kind = kind
+	var info: Dictionary = Catalog.WEATHER_INFO[kind]
+	weather_button.icon = Catalog.icon(str(info["icon"]))
+	weather_button.tooltip_text = "Clima: %s" % info["label"]
+	for k: String in _weather_chips:
+		var b: Button = _weather_chips[k]
+		var on := k == kind
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color("6da8e0") if on else UiKit.CHIP_OFF
+		sb.set_corner_radius_all(24)
+		sb.set_content_margin_all(10)
+		if on:
+			sb.border_color = Color("4a84bc")
+			sb.set_border_width_all(3)
+		for st in ["normal", "hover", "focus"]:
+			b.add_theme_stylebox_override(st, sb)
+		var fc := Color.WHITE if on else INK
+		for ck in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+			b.add_theme_color_override(ck, fc)
 
 
 func _build_toast() -> PanelContainer:
@@ -382,17 +467,61 @@ func _food_card(f: Dictionary) -> Button:
 	return b
 
 
-# --- API -----------------------------------------------------------------------
+# --- Transición de crecimiento (hospital -> casa) ----------------------------------
+
+func _build_transition() -> Control:
+	var shade := ColorRect.new()
+	shade.color = Color(1.0, 0.96, 0.92, 0.0)
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	shade.visible = false
+	var c := CenterContainer.new()
+	c.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.add_child(c)
+	_transition_label = Label.new()
+	_transition_label.add_theme_font_size_override("font_size", 52)
+	_transition_label.add_theme_color_override("font_color", INK)
+	_transition_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	c.add_child(_transition_label)
+	return shade
+
+
+func fade_transition(show_fade: bool, text := "", duration := 0.55) -> void:
+	_transition.visible = true
+	_transition.mouse_filter = Control.MOUSE_FILTER_STOP if show_fade else Control.MOUSE_FILTER_IGNORE
+	if text != "":
+		_transition_label.text = text
+	var goal_a := 1.0 if show_fade else 0.0
+	var tw := create_tween()
+	tw.tween_property(_transition, "color:a", goal_a, duration).set_trans(Tween.TRANS_SINE)
+	tw.parallel().tween_property(_transition_label, "modulate:a", goal_a, duration)
+	await tw.finished
+	if not show_fade:
+		_transition.visible = false
+
+
+# --- API ---------------------------------------------------------------------------
+
+func _update_header_text() -> void:
+	if _mood_text != "":
+		name_label.text = "%s · %s" % [_name_text, _mood_text]
+	else:
+		name_label.text = _name_text
+	mood_label.text = _mood_text
+
 
 func set_character_name(text: String) -> void:
-	name_label.text = text
+	_name_text = text
+	_update_header_text()
 
 
 func update_state(sim: Biosim) -> void:
 	for need: String in Biosim.NEEDS:
-		(rings[need] as NeedRing).value = sim.get_need(need)
+		if rings.has(need):
+			(rings[need] as NeedRing).value = sim.get_need(need)
 	var low := sim.lowest_need()
-	mood_label.text = Catalog.mood_text(sim.mood(), sim.asleep, low, sim.get_need(low))
+	_mood_text = Catalog.mood_text(sim.mood(), sim.asleep, low, sim.get_need(low))
+	_update_header_text()
 	if sim.coins != _coins_shown:
 		if _coins_shown >= 0:
 			var tw := create_tween()
@@ -407,20 +536,22 @@ func update_state(sim: Biosim) -> void:
 	(buttons["eat"] as RoundButton).set_highlight(sim.get_need("hunger") < 0.3)
 	(buttons["play"] as RoundButton).set_highlight(sim.get_need("fun") < 0.3)
 	(buttons["bath"] as RoundButton).set_highlight(sim.get_need("hygiene") < 0.3)
-	(buttons["sleep"] as RoundButton).set_highlight(sim.get_need("energy") < 0.3)
+	(buttons["sleep"] as RoundButton).set_highlight(sim.get_need("energy") < 0.3 or sim.get_need("sleep") < 0.3)
 
 
-## Modos: main, food, bath, play, sleep, wardrobe, busy (caminando o en transición).
+## Modos: main, food, bath, play, sleep, wardrobe, intro, busy.
 func set_mode(mode: String) -> void:
 	_mode = mode
 	action_bar.visible = mode == "main" or mode == "food"
 	room_bar.visible = mode == "main"
 	food_tray.visible = mode == "food"
 	mode_bar.visible = mode in ["bath", "play", "sleep", "eat"]
-	wardrobe_sheet.visible = mode == "wardrobe"
-	needs_card.visible = mode != "wardrobe" and mode != "intro"
+	wardrobe_panel.visible = mode == "wardrobe"
 	top_row.visible = mode != "intro"
-	intro_panel.visible = mode == "intro" and _intro_sel != ""
+	hospital_panel.visible = mode == "intro" and hospital_panel.visible
+	if mode in ["wardrobe", "intro"]:
+		open_stats(false)
+		open_weather(false)
 	score_label.visible = mode == "play"
 	match mode:
 		"bath":
@@ -476,20 +607,26 @@ func say(text: String, seconds := 2.2) -> void:
 	_toast_tween.tween_property(toast, "modulate:a", 0.0, 0.3)
 
 
-## Rectángulo de pantalla ocupado por la UI inferior (para no capturar toques del juego).
 func top_ui_bottom() -> float:
-	return needs_card.get_global_rect().end.y
+	if not top_row.visible:
+		return 0.0
+	var y := top_row.get_global_rect().end.y
+	if stats_panel.visible:
+		y = maxf(y, stats_panel.get_global_rect().end.y)
+	if weather_panel.visible:
+		y = maxf(y, weather_panel.get_global_rect().end.y)
+	return y
 
 
 func bottom_ui_top() -> float:
 	var y := 1e9
-	for c: Control in [room_bar, action_bar, food_tray, mode_bar, wardrobe_sheet, intro_panel]:
+	for c: Control in [room_bar, action_bar, food_tray, mode_bar, wardrobe_panel, hospital_panel]:
 		if c.visible:
 			y = minf(y, c.get_global_rect().position.y)
 	return y
 
 
-# --- Barra de cuartos ------------------------------------------------------------
+# --- Barra de cuartos --------------------------------------------------------------
 
 func _build_room_bar() -> PanelContainer:
 	var card := PanelContainer.new()
@@ -568,8 +705,6 @@ func _build_settings() -> Control:
 	return shade
 
 
-## El panel de ajustes crece con su contenido hasta el 88 % del alto de la pantalla;
-## a partir de ahí se desplaza.
 func _fit_settings() -> void:
 	if _settings_scroll == null:
 		return
@@ -581,134 +716,81 @@ func open_settings(on: bool) -> void:
 	settings_panel.visible = on
 	_confirm_new = false
 	if on:
+		open_stats(false)
+		open_weather(false)
 		_fill_settings()
 
 
-## Opciones no gráficas que muestra el panel (p. ej. pijama al dormir).
 func set_settings(d: Dictionary) -> void:
 	_settings = d.duplicate()
 	if settings_panel and settings_panel.visible:
 		_fill_settings()
 
 
-func _title(text: String, size := 36) -> Label:
-	var l := Label.new()
-	l.text = text
-	l.add_theme_font_size_override("font_size", size)
-	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	return l
-
-
-func _small(text: String) -> Label:
-	var l := Label.new()
-	l.text = text
-	l.add_theme_font_size_override("font_size", 24)
-	l.add_theme_color_override("font_color", Color("8a7670"))
-	return l
-
-
-func _chip(text: String, on: bool, cb: Callable, color := Color("ff7a59")) -> Button:
-	var b := Button.new()
-	b.text = text
-	b.focus_mode = Control.FOCUS_NONE
-	b.add_theme_font_size_override("font_size", 24)
-	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = color if on else Color("f3e6dc")
-	sb.set_corner_radius_all(24)
-	sb.set_content_margin_all(10)
-	sb.content_margin_left = 14
-	sb.content_margin_right = 14
-	if on:
-		sb.border_color = color.darkened(0.25)
-		sb.set_border_width_all(3)
-	var sb_p := sb.duplicate() as StyleBoxFlat
-	sb_p.bg_color = sb.bg_color.darkened(0.1)
-	for st in ["normal", "hover", "focus"]:
-		b.add_theme_stylebox_override(st, sb)
-	b.add_theme_stylebox_override("pressed", sb_p)
-	var fc := Color.WHITE if on else INK
-	for k in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
-		b.add_theme_color_override(k, fc)
-	b.pressed.connect(cb)
-	return b
-
-
-func _row(cols := 4) -> GridContainer:
-	var g := GridContainer.new()
-	g.columns = cols
-	g.add_theme_constant_override("h_separation", 8)
-	g.add_theme_constant_override("v_separation", 8)
-	return g
-
-
 func _fill_settings() -> void:
-	for c in _settings_box.get_children():
-		_settings_box.remove_child(c)
-		c.queue_free()
-	_settings_box.add_child(_title("Ajustes"))
-	_settings_box.add_child(_small("Calidad gráfica"))
-	var pr := _row(2)
+	UiKit.clear(_settings_box)
+	_settings_box.add_child(UiKit.title("Ajustes"))
+	_settings_box.add_child(UiKit.small("Calidad gráfica"))
+	var pr := UiKit.grid(2)
 	for p: String in Graphics.ORDER:
 		var pd: Dictionary = Graphics.PRESETS[p]
 		var label := "%s · %d FPS" % [pd["name"], pd["fps"]]
-		pr.add_child(_chip(label, Graphics.preset == p, func() -> void:
+		pr.add_child(UiKit.chip(label, Graphics.preset == p, func() -> void:
 			setting.emit("preset", p)
 			_fill_settings.call_deferred()))
 	_settings_box.add_child(pr)
 	var d := Graphics.q()
-	_settings_box.add_child(_small("Escala 3D %d%% · MSAA %s · Sombras %s · Piel %s" % [
+	_settings_box.add_child(UiKit.small("Escala 3D %d%% · MSAA %s · Sombras %s · Piel %s" % [
 		int(float(d["scale"]) * 100), ("%dx" % d["msaa"]) if int(d["msaa"]) > 0 else "no",
 		str(d["shadow"]) if int(d["shadow"]) > 0 else "blob", d["skin"]]))
-	_settings_box.add_child(_small("Límite de FPS"))
-	var fr := _row(3)
+	_settings_box.add_child(UiKit.small("Límite de FPS"))
+	var fr := UiKit.grid(3)
 	for f: int in Graphics.FPS_CHOICES:
-		fr.add_child(_chip(str(f), Graphics.max_fps == f, func() -> void:
+		fr.add_child(UiKit.chip(str(f), Graphics.max_fps == f, func() -> void:
 			setting.emit("max_fps", f)
 			_fill_settings.call_deferred()))
 	_settings_box.add_child(fr)
-	var tr := _row(2)
-	tr.add_child(_chip("Contador de FPS: " + ("sí" if Graphics.show_fps else "no"), Graphics.show_fps, func() -> void:
+	var tr := UiKit.grid(2)
+	tr.add_child(UiKit.chip("Contador de FPS: " + ("sí" if Graphics.show_fps else "no"), Graphics.show_fps, func() -> void:
 		setting.emit("show_fps", not Graphics.show_fps)
 		_fill_settings.call_deferred()))
 	var pj := bool(_settings.get("pajamas", true))
-	tr.add_child(_chip("Pijama al dormir: " + ("sí" if pj else "no"), pj, func() -> void:
+	tr.add_child(UiKit.chip("Pijama al dormir: " + ("sí" if pj else "no"), pj, func() -> void:
 		_settings["pajamas"] = not pj
 		setting.emit("pajamas", not pj)
 		_fill_settings.call_deferred()))
 	_settings_box.add_child(tr)
-	# Sonido: volumen de efectos y de ambiente por pasos, y silencio total.
 	var muted := bool(_settings.get("mute", false))
 	for pair in [["vol_fx", "Efectos", 0.8], ["vol_amb", "Ambiente", 0.5]]:
 		var key: String = pair[0]
 		var cur := float(_settings.get(key, pair[2]))
-		_settings_box.add_child(_small("%s: %d%%" % [pair[1], roundi(cur * 100.0)]))
-		var vr := _row(5)
+		_settings_box.add_child(UiKit.small("%s: %d%%" % [pair[1], roundi(cur * 100.0)]))
+		var vr := UiKit.grid(5)
 		for lvl: float in [0.0, 0.25, 0.5, 0.75, 1.0]:
-			vr.add_child(_chip("%d" % roundi(lvl * 100.0), absf(cur - lvl) < 0.01 and not muted, func() -> void:
+			vr.add_child(UiKit.chip("%d" % roundi(lvl * 100.0), absf(cur - lvl) < 0.01 and not muted, func() -> void:
 				_settings[key] = lvl
 				setting.emit(key, lvl)
 				_fill_settings.call_deferred()))
 		_settings_box.add_child(vr)
-	var mr := _row(1)
-	mr.add_child(_chip("Silenciar todo: " + ("sí" if muted else "no"), muted, func() -> void:
+	var mr := UiKit.grid(1)
+	mr.add_child(UiKit.chip("Silenciar todo: " + ("sí" if muted else "no"), muted, func() -> void:
 		_settings["mute"] = not muted
 		setting.emit("mute", not muted)
 		_fill_settings.call_deferred()))
 	_settings_box.add_child(mr)
 	if _confirm_new:
-		_settings_box.add_child(_small("Se borrará la partida guardada y podrás elegir otro personaje."))
-		var cr := _row(2)
-		cr.add_child(_chip("Cancelar", false, func() -> void:
+		_settings_box.add_child(UiKit.small("Se borrará la partida guardada y podrás empezar de nuevo."))
+		var cr := UiKit.grid(2)
+		cr.add_child(UiKit.chip("Cancelar", false, func() -> void:
 			_confirm_new = false
 			_fill_settings.call_deferred()))
-		cr.add_child(_chip("Sí, empezar de nuevo", true, func() -> void:
+		cr.add_child(UiKit.chip("Sí, empezar de nuevo", true, func() -> void:
 			_confirm_new = false
 			setting.emit("new_game", true), Color("d9534f")))
 		_settings_box.add_child(cr)
 	else:
-		var nr := _row(1)
-		nr.add_child(_chip("Nueva partida (cambiar de personaje)", false, func() -> void:
+		var nr := UiKit.grid(1)
+		nr.add_child(UiKit.chip("Nueva partida (volver al hospital)", false, func() -> void:
 			_confirm_new = true
 			_fill_settings.call_deferred()))
 		_settings_box.add_child(nr)
@@ -721,256 +803,26 @@ func _fill_settings() -> void:
 	_fit_settings.call_deferred()
 
 
-# --- Armario -----------------------------------------------------------------------
+# --- Armario (delegado a WardrobePanel) --------------------------------------------
 
-const WR_TABS := [["hair", "Pelo y cara"], ["underwear", "Interior"], ["top", "Arriba"],
-	["bottom", "Abajo"], ["full_body", "Completo"], ["socks", "Medias"], ["footwear", "Calzado"], ["accessories", "Accesorios"],
-	["colors", "Colores"]]
-
-
-func _build_wardrobe() -> PanelContainer:
-	var card := PanelContainer.new()
-	card.custom_minimum_size.y = 560
-	_wr_box = VBoxContainer.new()
-	_wr_box.add_theme_constant_override("separation", 10)
-	card.add_child(_wr_box)
-	card.visible = false
-	return card
-
-
-## st: {gender, name, character, set, style, worn:[ids]} preparado por main.
 func show_wardrobe(st: Dictionary) -> void:
-	_wr = st.duplicate(true)
-	_fill_wardrobe()
+	wardrobe_panel.show_state(st)
 
 
 func wardrobe_tab() -> String:
-	return _wr_tab
+	return wardrobe_panel.tab()
 
 
 func select_wardrobe_tab(tab: String) -> void:
-	_wr_tab = tab
-	wardrobe_event.emit("tab", tab)
-	if not _wr.is_empty():
-		_fill_wardrobe()
+	wardrobe_panel.select_tab(tab)
 
 
-func _fill_wardrobe() -> void:
-	for c in _wr_box.get_children():
-		c.queue_free()
-	var head := HBoxContainer.new()
-	head.add_theme_constant_override("separation", 8)
-	var title := _title("Armario de %s" % _wr.get("name", ""), 32)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	head.add_child(title)
-	var done := Button.new()
-	done.text = "Listo"
-	done.focus_mode = Control.FOCUS_NONE
-	done.add_theme_font_size_override("font_size", 26)
-	done.pressed.connect(func() -> void: wardrobe_event.emit("close", null))
-	head.add_child(done)
-	_wr_box.add_child(head)
-	# Conjuntos guardados.
-	var sets := _row(3)
-	for sn: String in Wardrobe.SETS:
-		sets.add_child(_chip(Wardrobe.SET_NAMES[sn], _wr.get("set", "daily") == sn, func() -> void:
-			wardrobe_event.emit("set", sn), Color("7b8fe0")))
-	_wr_box.add_child(sets)
-	# Pestañas (desplazables en horizontal).
-	var tabs_scroll := ScrollContainer.new()
-	tabs_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	tabs_scroll.custom_minimum_size.y = 62
-	var tabs := HBoxContainer.new()
-	tabs.add_theme_constant_override("separation", 6)
-	for t: Array in WR_TABS:
-		var id: String = t[0]
-		var b := _chip(t[1], _wr_tab == id, func() -> void: select_wardrobe_tab(id))
-		b.size_flags_horizontal = Control.SIZE_FILL
-		tabs.add_child(b)
-	tabs_scroll.add_child(tabs)
-	_wr_box.add_child(tabs_scroll)
-	var scroll := ScrollContainer.new()
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	var body := VBoxContainer.new()
-	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 8)
-	scroll.add_child(body)
-	_wr_box.add_child(scroll)
-	var style: Dictionary = _wr.get("style", {})
-	var g: String = _wr.get("gender", "f")
-	match _wr_tab:
-		"hair":
-			body.add_child(_small("Peinado"))
-			var hr := _row(2)
-			for h: String in Wardrobe.HAIR[g]:
-				hr.add_child(_chip(Wardrobe.HAIR_NAMES.get(h, h), str(style.get("hair", "")) == h, func() -> void:
-					wardrobe_event.emit("hair", h)))
-			body.add_child(hr)
-			body.add_child(_small("Color de pelo"))
-			body.add_child(_swatches(Wardrobe.HAIR_COLORS, str(style.get("hair_color", "natural")), "hair_color"))
-			body.add_child(_small("Tono de piel"))
-			var sk := _row(3)
-			for i in Wardrobe.SKIN_TONES.size():
-				sk.add_child(_chip(Wardrobe.SKIN_TONES[i]["name"], int(style.get("skin", 1)) == i, func() -> void:
-					wardrobe_event.emit("skin", i), Color("d9a27e")))
-			body.add_child(sk)
-			body.add_child(_small("Ojos"))
-			body.add_child(_swatches(Wardrobe.EYE_COLORS, str(style.get("eyes", "natural")), "eyes"))
-			if g == "m":
-				body.add_child(_small("Barba"))
-				var br := _row(3)
-				for i in Wardrobe.BEARDS.size():
-					br.add_child(_chip(Wardrobe.BEARDS[i], int(style.get("beard", 0)) == i, func() -> void:
-						wardrobe_event.emit("beard", i)))
-				body.add_child(br)
-		"colors":
-			var worn: Array = _wr.get("worn", [])
-			if worn.is_empty():
-				body.add_child(_small("No hay prendas con color editable."))
-			for id: String in worn:
-				var it := Wardrobe.item(id)
-				if it.is_empty() or it.get("kind", "") == "mh":
-					continue
-				var cols: Array = _wr.get("colors", {}).get(id, it["colors"])
-				body.add_child(_small("%s · primario" % it["name"]))
-				body.add_child(_swatches(Wardrobe.PALETTE, str(cols[0]), "color_a:" + id))
-				body.add_child(_small("%s · secundario" % it["name"]))
-				body.add_child(_swatches(Wardrobe.PALETTE, str(cols[1] if cols.size() > 1 else cols[0]), "color_b:" + id))
-		_:
-			var slot := _wr_tab
-			var worn2: Array = _wr.get("worn_slot", {}).get(slot, [])
-			var gr := _row(2)
-			if slot != "underwear":
-				gr.add_child(_chip("Nada", worn2.is_empty(), func() -> void: wardrobe_event.emit("clear_slot", slot),
-					Color("b9a79f")))
-			for id: String in Wardrobe.for_slot(slot, g):
-				var it2 := Wardrobe.item(id)
-				gr.add_child(_chip(it2["name"], id in worn2, func() -> void: wardrobe_event.emit("equip", id)))
-			body.add_child(gr)
-	var hint := _small("Desliza sobre el personaje para girarlo 360°")
-	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_wr_box.add_child(hint)
+# --- Inicio en el hospital (delegado a HospitalPanel) ------------------------------
 
-
-func _swatches(list: Array, current: String, kind: String) -> GridContainer:
-	var g := _row(8)
-	for c: String in list:
-		var b := Button.new()
-		b.custom_minimum_size = Vector2(66, 54)
-		b.focus_mode = Control.FOCUS_NONE
-		var sb := StyleBoxFlat.new()
-		sb.bg_color = Color("e8d9cf") if c == "natural" else Color(c)
-		sb.set_corner_radius_all(20)
-		if c == current:
-			sb.border_color = Color("ff7a59")
-			sb.set_border_width_all(5)
-		for st in ["normal", "hover", "focus", "pressed"]:
-			b.add_theme_stylebox_override(st, sb)
-		if c == "natural":
-			b.text = "N"
-			b.add_theme_font_size_override("font_size", 22)
-			b.add_theme_color_override("font_color", INK)
-		b.pressed.connect(func() -> void: wardrobe_event.emit(kind, c))
-		g.add_child(b)
-	return g
-
-
-# --- Primera partida: elegir personaje y nombre -------------------------------------
-
-func _build_intro() -> PanelContainer:
-	var card := PanelContainer.new()
-	_intro_box = VBoxContainer.new()
-	_intro_box.add_theme_constant_override("separation", 12)
-	card.add_child(_intro_box)
-	card.visible = false
-	return card
-
-
-## Muestra la selección (selected = personaje en escena, player_name = nombre propuesto).
-func show_intro(selected: String, player_name: String) -> void:
-	_intro_sel = selected
-	for c in _intro_box.get_children():
-		c.queue_free()
-	_intro_box.add_child(_title("¿Quién vive en esta casa?", 34))
-	var cards := HBoxContainer.new()
-	cards.add_theme_constant_override("separation", 8)
-	for cid: String in Catalog.CHARACTERS:
-		cards.add_child(_intro_card(cid, cid == selected))
-	_intro_box.add_child(cards)
-	_intro_box.add_child(_small("Nombre"))
-	_intro_name = _line_edit(player_name)
-	_intro_box.add_child(_intro_name)
-	var go := _chip("Empezar", true, func() -> void:
-		intro_start.emit(_intro_name.text.strip_edges()), Color("4caf7a"))
-	go.add_theme_font_size_override("font_size", 32)
-	_intro_box.add_child(go)
+func show_hospital(identity: Dictionary) -> void:
 	set_mode("intro")
+	hospital_panel.open(identity)
 
 
-func intro_name() -> String:
-	return _intro_name.text.strip_edges() if _intro_name else ""
-
-
-func hide_intro() -> void:
-	_intro_sel = ""
-	intro_panel.visible = false
-
-
-func _intro_card(cid: String, on: bool) -> Button:
-	var info: Dictionary = Catalog.CHARACTER_INFO[cid]
-	var b := _chip("", on, func() -> void:
-		var typed := intro_name()
-		# Si no ha escrito un nombre propio, se propone el del personaje elegido.
-		var keep := typed if typed != "" and not Catalog.CHARACTERS.values().has(typed) else str(Catalog.CHARACTERS[cid])
-		intro_pick.emit(cid)
-		show_intro(cid, keep), Color("ff7a59"))
-	b.custom_minimum_size = Vector2(0, 190)
-	var v := VBoxContainer.new()
-	v.set_anchors_preset(Control.PRESET_FULL_RECT)
-	v.offset_left = 10
-	v.offset_right = -10
-	v.offset_top = 10
-	v.offset_bottom = -10
-	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var n := Label.new()
-	n.text = str(Catalog.CHARACTERS[cid])
-	n.add_theme_font_size_override("font_size", 32)
-	n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	n.add_theme_color_override("font_color", Color.WHITE if on else INK)
-	n.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var d := Label.new()
-	d.text = str(info["desc"])
-	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	d.add_theme_font_size_override("font_size", 19)
-	d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	d.add_theme_color_override("font_color", Color("fff4ea") if on else Color("8a7670"))
-	d.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	d.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	v.add_child(n)
-	v.add_child(d)
-	b.add_child(v)
-	return b
-
-
-func _line_edit(text: String) -> LineEdit:
-	var le := LineEdit.new()
-	le.text = text
-	le.max_length = 14
-	le.add_theme_font_size_override("font_size", 30)
-	var lsb := StyleBoxFlat.new()
-	lsb.bg_color = Color("f1e6dd")
-	lsb.set_corner_radius_all(14)
-	lsb.content_margin_left = 16
-	lsb.content_margin_right = 16
-	lsb.content_margin_top = 8
-	lsb.content_margin_bottom = 8
-	le.add_theme_stylebox_override("normal", lsb)
-	var lfs := lsb.duplicate() as StyleBoxFlat
-	lfs.border_color = Color("ff7a59")
-	lfs.set_border_width_all(3)
-	le.add_theme_stylebox_override("focus", lfs)
-	le.add_theme_color_override("font_color", INK)
-	le.add_theme_color_override("caret_color", Color("ff7a59"))
-	return le
+func hide_hospital() -> void:
+	hospital_panel.visible = false

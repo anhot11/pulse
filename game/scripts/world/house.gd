@@ -8,6 +8,7 @@ const FLOOR_SHADER := preload("res://shaders/floor.gdshader")
 const WALL_SHADER := preload("res://shaders/wall.gdshader")
 const TILE_SHADER := preload("res://shaders/tiles.gdshader")
 const SHADOW_SHADER := preload("res://shaders/contact_shadow.gdshader")
+const SKY_SHADER := preload("res://shaders/window_sky.gdshader")
 
 const ROOMS := ["bath", "bedroom", "living", "kitchen"]
 const ROOM_NAMES := {"bath": "Baño", "bedroom": "Dormitorio", "living": "Sala", "kitchen": "Cocina"}
@@ -52,10 +53,22 @@ var _front_open := 0.0
 var _night := 0.0
 var _rain := 0.0  # 0 despejado … 1 lloviendo (transición lenta)
 var _rain_goal := 0.0
+var _storm := 0.0  # 0 … 1 tormenta: cielo más oscuro y relámpagos
+var _storm_goal := 0.0
+var _hail := 0.0  # 0 … 1 granizo en vez de lluvia (solo se ve fuera)
+var _hail_goal := 0.0
+var _dusk := 0.0  # 0 día … 1 atardecer (luz anaranjada)
+var _flash := 0.0  # destello del relámpago, se apaga en décimas de segundo
+var _weather := "clear"
+## Relámpagos vistos (lo comprueba el autotest).
+var flash_count := 0
 var _window_lights: Array[SpotLight3D] = []
 var _tv_mat: StandardMaterial3D
 var _doors: Array[Dictionary] = []
-var _windows: Array[StandardMaterial3D] = []
+## Vidrio de cada ventana: muestra el cielo exterior (shader window_sky).
+var _windows: Array[ShaderMaterial] = []
+## Todo lo que muestra el exterior: ventanas y fondo del porche.
+var _skies: Array[ShaderMaterial] = []
 var _lamp_mats: Array[StandardMaterial3D] = []
 var _cover := 0.0
 var _blanket_x0 := -0.45
@@ -229,8 +242,11 @@ func follow(x: float) -> void:
 
 
 func _process(delta: float) -> void:
-	if _rain != _rain_goal:
+	if _rain != _rain_goal or _storm != _storm_goal or _hail != _hail_goal or _flash > 0.0:
 		_rain = move_toward(_rain, _rain_goal, delta * 0.2)
+		_storm = move_toward(_storm, _storm_goal, delta * 0.25)
+		_hail = move_toward(_hail, _hail_goal, delta * 0.5)
+		_flash = maxf(0.0, _flash - delta * 3.2)
 		_apply_light()
 	if watch:
 		var hx := watch.global_position.x
@@ -326,10 +342,10 @@ func _sphere(r: float, mat: Material, pos: Vector3, scale_v := Vector3.ONE, pare
 func _window(x: float, y: float, w: float, h: float) -> void:
 	var frame_mat := _mat(Color("fffaf3"), 0.6)
 	_box(Vector3(w + 0.15, h + 0.15, 0.06), frame_mat, Vector3(x, y, BACK_Z + 0.02))
-	var glass_mat := StandardMaterial3D.new()
-	glass_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	glass_mat.albedo_color = Color("cfe8ff")
+	var glass_mat := ShaderMaterial.new()
+	glass_mat.shader = SKY_SHADER
 	_windows.append(glass_mat)
+	_skies.append(glass_mat)
 	glass_mat.set_meta("light_at", Vector3(x, y, BACK_Z))
 	var glass := QuadMesh.new()
 	glass.size = Vector2(w, h)
@@ -438,8 +454,12 @@ func _build_entrance(wall_mat: Material, trim: Material, t: float, front: float)
 	var sky := PlaneMesh.new()
 	sky.size = Vector2(PORCH_W, WALL_H)
 	sky.orientation = PlaneMesh.FACE_Z
-	_add(sky, _shader_mat(WALL_SHADER, {"top_color": Color("9cc8ff"), "bottom_color": Color("eaf4ff"), "trim_height": 0.0}),
-		Vector3(x + PORCH_W * 0.5, WALL_H * 0.5, BACK_Z - 0.4))
+	var sky_mat := ShaderMaterial.new()
+	sky_mat.shader = SKY_SHADER
+	sky_mat.set_shader_parameter("sky_bottom", 0.0)
+	sky_mat.set_shader_parameter("sky_top", WALL_H)
+	_skies.append(sky_mat)
+	_add(sky, sky_mat, Vector3(x + PORCH_W * 0.5, WALL_H * 0.5, BACK_Z - 0.4))
 	var hedge := _mat(Color("5f9f5a"), 0.9)
 	for i in 6:
 		_sphere(0.36, hedge, Vector3(x + 0.35 + i * 0.5, 0.42, BACK_Z - 0.1), Vector3(1.0, 1.2, 0.7))
@@ -905,8 +925,27 @@ func _build_window_lights() -> void:
 		_window_lights.append(l)
 
 
+## Compatibilidad con la Fase 1: lluvia sí o no.
 func set_rain(on: bool) -> void:
-	_rain_goal = 1.0 if on else 0.0
+	set_weather("rain" if on else "clear")
+
+
+## Precipitación exterior: "clear", "rain", "storm" o "hail". Nunca llueve dentro:
+## solo cambian el cielo de las ventanas y el porche y la luz natural que entra.
+func set_weather(precip: String) -> void:
+	_weather = precip if precip in ["clear", "rain", "storm", "hail"] else "clear"
+	_rain_goal = 0.0 if _weather == "clear" else 1.0
+	_storm_goal = 1.0 if _weather == "storm" else (0.4 if _weather == "hail" else 0.0)
+	_hail_goal = 1.0 if _weather == "hail" else 0.0
+
+
+func get_weather() -> String:
+	return _weather
+
+
+## Cantidad actual de cielo cubierto (0 … 1), para el autotest.
+func get_rain() -> float:
+	return _rain
 
 
 func set_night(t: float) -> void:
@@ -914,29 +953,78 @@ func set_night(t: float) -> void:
 	_apply_light()
 
 
+## Atardecer (0 … 1): luz cálida y baja, cielo anaranjado.
+func set_dusk(t: float) -> void:
+	_dusk = clampf(t, 0.0, 1.0)
+	_apply_light()
+
+
+func get_dusk() -> float:
+	return _dusk
+
+
+## Registra un cielo exterior ajeno a la casa (ventana del hospital; en la Fase 3, el
+## patio) para que siga la hora del día, el clima y los relámpagos.
+func add_sky(m: ShaderMaterial) -> void:
+	if m and not _skies.has(m):
+		_skies.append(m)
+		_apply_light()
+
+
+func remove_sky(m: ShaderMaterial) -> void:
+	_skies.erase(m)
+
+
+## Relámpago: destello en las ventanas y en la luz natural, sincronizados.
+func flash(strength := 1.0) -> void:
+	_flash = maxf(_flash, clampf(strength, 0.0, 1.0))
+	flash_count += 1
+	_apply_light()
+
+
+func get_flash() -> float:
+	return _flash
+
+
 func _apply_light() -> void:
-	var overcast := 1.0 - 0.3 * _rain
-	key_light.light_energy = lerpf(1.35, 0.12, _night) * overcast
-	key_light.light_color = Color("ffe1c2").lerp(Color("c9d3e6"), _rain * 0.6).lerp(Color("8fa8ff"), _night)
-	fill_light.light_energy = lerpf(0.9, 0.35, _night)
-	fill_light.light_color = Color("b9d4ff").lerp(Color("5a6fd6"), _night)
+	var wet := _rain
+	var dark := _storm
+	var dusk := _dusk * (1.0 - _night)
+	var fl := _flash
+	var overcast := (1.0 - 0.3 * wet) * (1.0 - 0.3 * dark)
+	key_light.light_energy = lerpf(1.35, 0.12, _night) * overcast * (1.0 - 0.25 * dusk) + fl * 1.6
+	key_light.light_color = Color("ffe1c2").lerp(Color("ff9a5a"), dusk * 0.75).lerp(Color("c9d3e6"), wet * 0.6) \
+			.lerp(Color("8fa8ff"), _night).lerp(Color("eef2ff"), fl)
+	fill_light.light_energy = lerpf(0.9, 0.35, _night) * (1.0 - 0.15 * dark)
+	fill_light.light_color = Color("b9d4ff").lerp(Color("ffc7a8"), dusk * 0.5).lerp(Color("5a6fd6"), _night)
 	rim_light.light_energy = lerpf(1.0, 0.5, _night)
-	rim_light.light_color = Color("fff1dd").lerp(Color("7f9cff"), _night)
-	lamp_light.light_energy = lerpf(0.0, 1.6, _night)
-	env.ambient_light_energy = lerpf(0.55, 0.18, _night)
-	env.background_color = Color("fff6ec").lerp(Color("1d2340"), _night)
-	for w in _windows:
-		w.albedo_color = Color("cfe8ff").lerp(Color("aab4c2"), _rain * 0.8).lerp(Color("243063"), _night)
+	rim_light.light_color = Color("fff1dd").lerp(Color("ffb27a"), dusk * 0.6).lerp(Color("7f9cff"), _night)
+	# Las lámparas se encienden de noche y, a medias, al atardecer o con tormenta.
+	var lamps := maxf(_night, maxf(dusk * 0.45, dark * 0.35))
+	lamp_light.light_energy = lerpf(0.0, 1.6, lamps)
+	env.ambient_light_energy = lerpf(0.55, 0.18, _night) * (1.0 - 0.15 * dark) + fl * 0.3
+	env.background_color = Color("fff6ec").lerp(Color("ffe0c8"), dusk * 0.5).lerp(Color("1d2340"), _night)
+	# Cielo exterior: día → atardecer → nublado → tormenta → noche.
+	var top := Color("9cc8ff").lerp(Color("8f86d6"), dusk).lerp(Color("8d9aab"), wet * 0.85) \
+			.lerp(Color("4c5566"), dark).lerp(Color("0f1736"), _night)
+	var bottom := Color("eaf4ff").lerp(Color("ffb07a"), dusk).lerp(Color("c3ccd6"), wet * 0.85) \
+			.lerp(Color("7b8494"), dark).lerp(Color("2a3a6e"), _night)
+	for m in _skies:
+		m.set_shader_parameter("top_color", top)
+		m.set_shader_parameter("bottom_color", bottom)
+		m.set_shader_parameter("rain", wet * (1.0 - _hail))
+		m.set_shader_parameter("hail", _hail * wet)
+		m.set_shader_parameter("flash", fl)
 	var on := bool(Graphics.q()["window_light"])
-	var dusk := smoothstep(0.0, 0.55, _night)
-	var c := Color("ffdcab").lerp(Color("ff9a5a"), dusk).lerp(Color("b8c4d6"), _rain * 0.7)
-	var e := 1.1 * (1.0 - smoothstep(0.45, 0.95, _night)) * (1.0 - 0.55 * _rain)
+	var warm := maxf(smoothstep(0.0, 0.55, _night), dusk)
+	var c := Color("ffdcab").lerp(Color("ff9a5a"), warm).lerp(Color("b8c4d6"), wet * 0.7).lerp(Color("dfe6ff"), fl)
+	var e := 1.1 * (1.0 - smoothstep(0.45, 0.95, _night)) * (1.0 - 0.55 * wet) * (1.0 - 0.4 * dark) + fl * 2.5
 	for l in _window_lights:
 		l.light_color = c
 		l.light_energy = e
 		l.visible = on and e > 0.01
 	for m in _lamp_mats:
-		m.emission_energy_multiplier = lerpf(0.0, 2.5, _night)
+		m.emission_energy_multiplier = lerpf(0.0, 2.5, lamps)
 
 
 func get_night() -> float:
