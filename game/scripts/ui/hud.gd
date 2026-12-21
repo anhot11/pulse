@@ -758,21 +758,19 @@ func bottom_ui_top() -> float:
 func _build_living_bar() -> PanelContainer:
 	var card := PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	card.add_theme_stylebox_override("panel", UiKit.glass(0.84, 28, 8))
+	card.add_theme_stylebox_override("panel", UiKit.glass(0.76, 24, 6))
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 6)
-	var b_pc := UiKit.chip("PC", true, func() -> void: enter_pc.emit(), Color("5b7fd6"))
-	b_pc.add_theme_font_size_override("font_size", 22)
-	var b_tv := UiKit.chip("TV", true, func() -> void: enter_tv.emit(), Color("8c6ad9"))
-	b_tv.add_theme_font_size_override("font_size", 22)
 	var b_da := UiKit.chip("Bailar", true, func() -> void: enter_dance.emit(), Color("e070a8"))
-	b_da.add_theme_font_size_override("font_size", 22)
+	b_da.add_theme_font_size_override("font_size", 21)
 	var b_sl := UiKit.chip("Tragaperras", true, func() -> void: enter_slots.emit(), Color("f0a038"))
-	b_sl.add_theme_font_size_override("font_size", 22)
-	row.add_child(b_pc)
-	row.add_child(b_tv)
+	b_sl.add_theme_font_size_override("font_size", 21)
+	var hint := UiKit.small("Toca la PC o TV")
+	hint.add_theme_font_size_override("font_size", 18)
+	hint.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(b_da)
 	row.add_child(b_sl)
+	row.add_child(hint)
 	card.add_child(row)
 	card.visible = false
 	return card
@@ -794,8 +792,8 @@ func _build_dance_bar() -> PanelContainer:
 	col.add_child(head)
 	var sc := ScrollContainer.new()
 	sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
-	sc.custom_minimum_size.y = 58
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	sc.custom_minimum_size.y = 66
 	_dance_row = HBoxContainer.new()
 	_dance_row.add_theme_constant_override("separation", 8)
 	sc.add_child(_dance_row)
@@ -815,6 +813,7 @@ func set_dance_style(id: String) -> void:
 		var did := str(d["id"])
 		var b := UiKit.chip(str(d["name"]), did == id, func() -> void: dance_picked.emit(did), Color("e070a8"))
 		b.size_flags_horizontal = Control.SIZE_FILL
+		b.mouse_filter = Control.MOUSE_FILTER_PASS
 		b.add_theme_font_size_override("font_size", 22)
 		_dance_row.add_child(b)
 
@@ -879,8 +878,8 @@ func _build_patio_exit_bar() -> PanelContainer:
 	col.add_child(row)
 	_gym_scroll = ScrollContainer.new()
 	_gym_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_gym_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
-	_gym_scroll.custom_minimum_size.y = 54
+	_gym_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_gym_scroll.custom_minimum_size.y = 62
 	_gym_row = HBoxContainer.new()
 	_gym_row.add_theme_constant_override("separation", 8)
 	_gym_scroll.add_child(_gym_row)
@@ -900,6 +899,7 @@ func set_gym_style(id: String) -> void:
 		var gid := str(g["id"])
 		var b := UiKit.chip(str(g["name"]), gid == id, func() -> void: gym_picked.emit(gid), Color("e07b5a"))
 		b.size_flags_horizontal = Control.SIZE_FILL
+		b.mouse_filter = Control.MOUSE_FILTER_PASS
 		b.add_theme_font_size_override("font_size", 21)
 		_gym_row.add_child(b)
 
@@ -1039,16 +1039,11 @@ func _fill_settings() -> void:
 		_fill_settings.call_deferred()))
 	_settings_box.add_child(tr)
 	var led := bool(_settings.get("led_fx", false))
-	var claire_on := bool(_settings.get("use_claire", true))
-	var lr := UiKit.grid(2)
-	lr.add_child(UiKit.chip("Efecto LED: " + ("sí" if led else "no"), led, func() -> void:
+	var lr := UiKit.grid(1)
+	lr.add_child(UiKit.chip("Efecto pantalla LED: " + ("sí" if led else "no"), led, func() -> void:
 		_settings["led_fx"] = not led
 		setting.emit("led_fx", not led)
 		_fill_settings.call_deferred(), Color("6d78c9")))
-	lr.add_child(UiKit.chip("Modelo: " + ("Claire 3D" if claire_on else "Clásico"), claire_on, func() -> void:
-		_settings["use_claire"] = not claire_on
-		setting.emit("use_claire", not claire_on)
-		_fill_settings.call_deferred(), Color("e070a8")))
 	_settings_box.add_child(lr)
 	var muted := bool(_settings.get("mute", false))
 	for pair in [["vol_fx", "Efectos", 0.8], ["vol_amb", "Ambiente", 0.5]]:

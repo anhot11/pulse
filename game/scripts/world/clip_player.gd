@@ -76,6 +76,7 @@ static func load_clip(path: String) -> Dictionary:
 		var rest_q := sk.get_bone_rest(b_idx).basis.get_rotation_quaternion().normalized()
 		tracks.append({"bone": pulse_bone, "track": ti, "rest_inv": rest_q.inverse()})
 	var data := {"anim": anim, "tracks": tracks, "length": maxf(0.1, anim.length)}
+	print("PULSE_CLIP_LOAD %s tracks=%d len=%.2f" % [path.get_file(), tracks.size(), anim.length])
 	inst.free()
 	_cache[path] = data
 	return data
@@ -101,6 +102,10 @@ static func _map_bone(raw: String) -> String:
 	var k := raw.to_lower()
 	if ":" in k:
 		k = k.split(":", true, 1)[1]
+	if k.begins_with("mixamorig_"):
+		k = k.substr(10)
+	elif k.begins_with("mixamorig"):
+		k = k.substr(9)
 	return str(MIXAMO_TO_PULSE.get(k, ""))
 
 

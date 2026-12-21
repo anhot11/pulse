@@ -82,22 +82,7 @@ var _up := Vector3.UP
 var _fwd := Vector3.BACK
 var _left := Vector3.RIGHT
 var _mannequin: Node3D
-var use_claire := true
-var _claire_override_off := false
-var _claire_node: Node3D
-var _claire_base_pos := Vector3.ZERO
-var _claire_base_scale := Vector3.ONE
-var _claire_skel: Skeleton3D
-var _claire_spine_idx := -1
-var _claire_head_idx := -1
-var _claire_arm_l_idx := -1
-var _claire_arm_r_idx := -1
-var _claire_spine_rest := Quaternion.IDENTITY
-var _claire_head_rest := Quaternion.IDENTITY
-var _claire_arm_l_rest := Quaternion.IDENTITY
-var _claire_arm_r_rest := Quaternion.IDENTITY
 var _mh_root: Node3D
-const CLAIRE_PATH := "res://assets/characters/claire.glb"
 
 # Esqueleto: datos de reposo y cinemática directa propia (espacio del esqueleto).
 var _bones := {}
@@ -198,12 +183,9 @@ func setup(id: String) -> void:
 	else:
 		push_warning("No existe %s: se usa el maniquí" % path)
 		_build_mannequin()
-	if gender == "f" and ResourceLoader.exists(CLAIRE_PATH):
-		_setup_claire()
 	style = Wardrobe.default_style(gender, Catalog.default_hair(id))
 	if outfit:
 		apply_style(style, current_set)
-	_sync_claire_visibility()
 
 
 func _bind(root: Node) -> void:
@@ -1139,8 +1121,6 @@ func _process_body(delta: float) -> void:
 	elif _mannequin:
 		var breath := sin(_t * TAU / 4.0)
 		_mannequin.scale = Vector3(1.0, 1.0 + breath * 0.008, 1.0 + breath * 0.012)
-	if _claire_node and _claire_node.visible:
-		_animate_claire(delta)
 
 
 func _update_walk(delta: float) -> void:
@@ -2115,213 +2095,3 @@ func _build_mannequin() -> void:
 		mi.position = p[2]
 		mi.scale = p[3]
 		_mannequin.add_child(mi)
-
-
-# --- Modelo Claire v1 (Blender optimizado) como personaje femenino por defecto -----------
-
-func set_claire_enabled(on: bool) -> void:
-	use_claire = on
-	if use_claire and gender == "f" and _claire_node == null and ResourceLoader.exists(CLAIRE_PATH):
-		_setup_claire()
-	_sync_claire_visibility()
-
-
-func set_claire_override(hide_claire: bool) -> void:
-	_claire_override_off = hide_claire
-	_sync_claire_visibility()
-
-
-func is_claire_visible() -> bool:
-	return _claire_node != null and _claire_node.visible
-
-
-func _sync_claire_visibility() -> void:
-	var show_claire := use_claire and not _claire_override_off and gender == "f" and _claire_node != null
-	if _claire_node:
-		_claire_node.visible = show_claire
-	if _mh_root:
-		_mh_root.visible = not show_claire
-	if _mannequin:
-		_mannequin.visible = not show_claire
-
-
-func _setup_claire() -> void:
-	var packed := load(CLAIRE_PATH) as PackedScene
-	if packed == null:
-		return
-	var inst := packed.instantiate() as Node3D
-	if inst == null:
-		return
-	inst.name = "ClaireModel"
-	add_child(inst)
-	_claire_node = inst
-	# Oculta objetos no deseados (arma, funda, radio) y detiene animaciones STEP exportadas.
-	for n in inst.find_children("*", "AnimationPlayer", true, false):
-		(n as AnimationPlayer).stop()
-	var hidden_tokens := ["gun", "holster", "radio", "shorts"]
-	var min_y := 1e9
-	var max_y := -1e9
-	for n in inst.find_children("*", "Node3D", true, false):
-		var nl := String(n.name).to_lower()
-		var hide_it := false
-		for tok in hidden_tokens:
-			if nl.contains(tok):
-				hide_it = true
-				break
-		if hide_it:
-			(n as Node3D).visible = false
-	for n in inst.find_children("*", "MeshInstance3D", true, false):
-		var mi := n as MeshInstance3D
-		var ml := String(mi.name).to_lower()
-		var skip := not mi.is_visible_in_tree()
-		for tok in hidden_tokens:
-			if ml.contains(tok):
-				mi.visible = false
-				skip = true
-				break
-		if skip:
-			continue
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		_fix_claire_materials(mi)
-		if mi.mesh:
-			var ab := mi.mesh.get_aabb()
-			min_y = minf(min_y, ab.position.y)
-			max_y = maxf(max_y, ab.end.y)
-	# Busca esqueleto para respiración/giro sutil de cabeza.
-	for n in inst.find_children("*", "Skeleton3D", true, false):
-		_claire_skel = n as Skeleton3D
-		break
-	if _claire_skel:
-		_claire_spine_idx = _claire_skel.find_bone("spine-1")
-		if _claire_spine_idx < 0:
-			_claire_spine_idx = _claire_skel.find_bone("spine")
-		_claire_head_idx = _claire_skel.find_bone("head")
-		_claire_arm_l_idx = _claire_skel.find_bone("upper_arm.L")
-		_claire_arm_r_idx = _claire_skel.find_bone("upper_arm.R")
-		if _claire_spine_idx >= 0:
-			_claire_spine_rest = _claire_skel.get_bone_pose_rotation(_claire_spine_idx)
-		if _claire_head_idx >= 0:
-			_claire_head_rest = _claire_skel.get_bone_pose_rotation(_claire_head_idx)
-		if _claire_arm_l_idx >= 0:
-			_claire_arm_l_rest = _claire_skel.get_bone_pose_rotation(_claire_arm_l_idx)
-		if _claire_arm_r_idx >= 0:
-			_claire_arm_r_rest = _claire_skel.get_bone_pose_rotation(_claire_arm_r_idx)
-		_relax_claire_arms()
-	# Escala y apoyo exacto al suelo (y = 0).
-	var h_raw := max_y - min_y
-	if h_raw > 0.3 and h_raw < 10.0:
-		var target_h := maxf(height(), 1.66)
-		var sc := target_h / h_raw
-		_claire_base_scale = Vector3(sc, sc, sc)
-		_claire_base_pos = Vector3(0.0, -min_y * sc, 0.0)
-		inst.scale = _claire_base_scale
-		inst.position = _claire_base_pos
-	print("PULSE_CLAIRE_READY raw_h=%.3f scale=%.3f skel=%s" % [h_raw, _claire_base_scale.y, str(_claire_skel != null)])
-
-
-func _fix_claire_materials(mi: MeshInstance3D) -> void:
-	if mi.mesh == null:
-		return
-	for s in mi.mesh.get_surface_count():
-		var mat := mi.get_active_material(s)
-		if not (mat is StandardMaterial3D):
-			continue
-		var m := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
-		var mn := String(m.resource_name).to_lower()
-		if mn.contains("eyemoisture"):
-			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-			m.albedo_color = Color(1.0, 1.0, 1.0, 0.14)
-			m.roughness = 0.08
-			m.metallic = 0.0
-		elif mn.contains("eye left") or mn.contains("eye right"):
-			if m.albedo_texture == null:
-				m.albedo_color = Color("5a3b2a")
-			m.roughness = 0.18
-			m.metallic = 0.0
-		elif mn.contains("hair") or mn.contains("eyelash"):
-			m.metallic = 0.0
-			m.roughness = 0.62
-			m.cull_mode = BaseMaterial3D.CULL_DISABLED
-			if m.albedo_texture:
-				m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-				m.alpha_scissor_threshold = 0.38
-		elif mn.contains("chain") or mn.contains("ring"):
-			m.metallic = 0.75
-			m.roughness = 0.28
-		elif mn.contains("claire") or mn.contains("face") or mn.contains("mouth") or mn.contains("teeth") or mn.contains("nipples"):
-			m.metallic = 0.0
-			m.roughness = 0.64
-			m.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
-		else:
-			# Ropa y botas de Claire: mate-textil natural, sin brillo cromado.
-			m.metallic = 0.0
-			m.roughness = maxf(m.roughness, 0.62)
-			m.cull_mode = BaseMaterial3D.CULL_DISABLED
-			if m.albedo_texture and m.albedo_texture.has_alpha():
-				m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-				m.alpha_scissor_threshold = 0.45
-			else:
-				m.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
-		mi.set_surface_override_material(s, m)
-
-
-func _animate_claire(_delta: float) -> void:
-	var breath := sin(_t * 1.9)
-	var bob := 0.0
-	var tilt := 0.0
-	if _walk_amount > 0.05:
-		bob = absf(sin(_walk_phase)) * 0.025 * _walk_amount
-		tilt = sin(_walk_phase) * 0.03 * _walk_amount
-	elif pose == Pose.PLAY:
-		bob = absf(sin(_t * 5.2)) * 0.02
-	elif pose == Pose.HAPPY:
-		bob = absf(sin(_t * 6.5)) * 0.03
-	_claire_node.position = _claire_base_pos + Vector3(0.0, bob, 0.0)
-	_claire_node.scale = _claire_base_scale * Vector3(1.0 + breath * 0.004, 1.0 + breath * 0.008, 1.0 + breath * 0.006)
-	_claire_node.rotation = Vector3(0.0, 0.0, tilt)
-	if _claire_skel:
-		if _claire_spine_idx >= 0:
-			var q_sp := Quaternion.from_euler(Vector3(breath * 0.018, sin(_t * 0.6) * 0.02, 0.0))
-			_claire_skel.set_bone_pose_rotation(_claire_spine_idx, (_claire_spine_rest * q_sp).normalized())
-		if _claire_head_idx >= 0:
-			var q_hd := Quaternion.from_euler(Vector3(sin(_t * 0.85) * 0.025, sin(_t * 0.47) * 0.06, 0.0))
-			_claire_skel.set_bone_pose_rotation(_claire_head_idx, (_claire_head_rest * q_hd).normalized())
-		if _claire_arm_l_idx >= 0:
-			var sw_l := sin(_walk_phase) * 0.14 * _walk_amount + breath * 0.012
-			_claire_skel.set_bone_pose_rotation(_claire_arm_l_idx, (_claire_arm_l_rest * Quaternion(Vector3.RIGHT, sw_l)).normalized())
-		if _claire_arm_r_idx >= 0:
-			var sw_r := -sin(_walk_phase) * 0.14 * _walk_amount - breath * 0.012
-			_claire_skel.set_bone_pose_rotation(_claire_arm_r_idx, (_claire_arm_r_rest * Quaternion(Vector3.RIGHT, sw_r)).normalized())
-
-
-func _relax_claire_arms() -> void:
-	if _claire_skel == null:
-		return
-	for side_pair in [["L", _claire_arm_l_idx], ["R", _claire_arm_r_idx]]:
-		var side: String = side_pair[0]
-		var idx: int = side_pair[1]
-		if idx < 0:
-			continue
-		var child_idx := _claire_skel.find_bone("forearm." + side)
-		if child_idx < 0:
-			continue
-		var base_q := _claire_skel.get_bone_pose_rotation(idx)
-		var start_p := _claire_skel.get_bone_global_pose(child_idx).origin
-		var best_y := start_p.y
-		var best_q := base_q
-		var best_desc := "none"
-		for ax in [Vector3.RIGHT, Vector3.UP, Vector3.FORWARD]:
-			for deg in [24.0, -24.0]:
-				var cand := (base_q * Quaternion(ax, deg_to_rad(deg))).normalized()
-				_claire_skel.set_bone_pose_rotation(idx, cand)
-				var p := _claire_skel.get_bone_global_pose(child_idx).origin
-				if p.y < best_y and absf(p.x) < absf(start_p.x) - 0.04 and absf(p.x) > 0.12:
-					best_y = p.y
-					best_q = cand
-					best_desc = "%s@%.0f" % [str(ax), deg]
-		_claire_skel.set_bone_pose_rotation(idx, best_q)
-		if side == "L":
-			_claire_arm_l_rest = best_q
-		else:
-			_claire_arm_r_rest = best_q
-		print("PULSE_CLAIRE_ARM %s %s y=%.3f->%.3f" % [side, best_desc, start_p.y, best_y])

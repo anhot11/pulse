@@ -1012,32 +1012,47 @@ func _build_kitchen(cx: float) -> void:
 # --- Patio exterior: juegos, macetas y clima real ---------------------------------
 
 func _build_patio(cx: float) -> void:
-	# Suelo exterior: césped suave + camino de losas desde la puerta de entrada.
+	# Suelo exterior: césped con textura orgánica + losas de piedra PBR.
 	var grass := PlaneMesh.new()
-	grass.size = Vector2(HALF * 2.0 + 0.4, 7.0)
-	_add(grass, _mat(Color("74b06b"), 0.95), Vector3(cx, 0.0, BACK_Z + 3.5))
-	var stone := _mat(Color("d6cfc2"), 0.82)
+	grass.size = Vector2(HALF * 2.0 + 0.8, 7.2)
+	var grass_mat := _pbr_mat(Color("5f9a52"), "fabric", 0.96, 1.8, 1.2)
+	_add(grass, grass_mat, Vector3(cx, 0.0, BACK_Z + 3.5))
+	var stone := _pbr_mat(Color("c9c0b2"), "stone", 0.88, 1.4, 1.1)
 	for i in 4:
-		_box(Vector3(0.55, 0.016, 0.5), stone, Vector3(cx - 1.6 + i * 0.72, 0.008, 0.0))
-	# Cielo abierto del patio sincronizado con el clima y los relámpagos.
+		_box(Vector3(0.55, 0.018, 0.5), stone, Vector3(cx - 1.6 + i * 0.72, 0.009, 0.0))
+	# Cielo exterior alto (cubre TODO al mirar arriba en modo estrellas, sin hueco azul).
 	var sky := PlaneMesh.new()
-	sky.size = Vector2(HALF * 2.0 + 1.0, WALL_H)
+	sky.size = Vector2(HALF * 2.0 + 6.0, 18.0)
 	sky.orientation = PlaneMesh.FACE_Z
 	var sky_mat := ShaderMaterial.new()
 	sky_mat.shader = SKY_SHADER
 	sky_mat.set_shader_parameter("sky_bottom", 0.0)
-	sky_mat.set_shader_parameter("sky_top", WALL_H)
+	sky_mat.set_shader_parameter("sky_top", 12.0)
 	_skies.append(sky_mat)
-	_add(sky, sky_mat, Vector3(cx, WALL_H * 0.5, BACK_Z - 0.35))
-	# Valla de madera y seto verde al fondo.
-	var fence_mat := _mat(Color("a97d55"), 0.85)
+	_add(sky, sky_mat, Vector3(cx, 8.6, BACK_Z - 2.6))
+	# Fondo escénico detrás de la valla (colinas verdes, árboles y siluetas de casas).
+	var hill_m := _pbr_mat(Color("4f8449"), "fabric", 0.98, 2.2, 0.8)
+	var hill_far := _pbr_mat(Color("5c8d72"), "fabric", 0.98, 2.5, 0.6)
+	_sphere(2.8, hill_m, Vector3(cx - 1.6, -1.2, BACK_Z - 1.6), Vector3(1.5, 0.85, 0.6))
+	_sphere(2.6, hill_m, Vector3(cx + 1.8, -1.1, BACK_Z - 1.7), Vector3(1.4, 0.82, 0.6))
+	_sphere(3.4, hill_far, Vector3(cx + 0.1, -1.0, BACK_Z - 2.2), Vector3(1.6, 0.9, 0.55))
+	var trunk_m := _pbr_mat(Color("6c4c34"), "wood", 0.92, 1.0, 1.0)
+	var leaf_m := _pbr_mat(Color("3f7a42"), "fabric", 0.95, 1.5, 0.9)
+	for tx: float in [-2.05, -0.75, 0.95, 2.1]:
+		_cyl(0.08, 0.12, 1.8, trunk_m, Vector3(cx + tx, 0.9, BACK_Z - 0.85))
+		_sphere(0.62, leaf_m, Vector3(cx + tx, 2.05, BACK_Z - 0.85), Vector3(1.1, 0.95, 0.9))
+		_sphere(0.45, _pbr_mat(Color("4c8f4c"), "fabric", 0.94, 1.5, 0.8), Vector3(cx + tx + 0.25, 1.85, BACK_Z - 0.72), Vector3(1.0, 0.85, 0.9))
+	# Valla de madera con textura PBR real y seto frondoso al fondo.
+	var fence_mat := _pbr_mat(Color("9d6f45"), "wood", 0.86, 1.6, 1.25)
 	_box(Vector3(HALF * 2.0, 0.08, 0.06), fence_mat, Vector3(cx, 0.45, BACK_Z + 0.02))
 	_box(Vector3(HALF * 2.0, 0.08, 0.06), fence_mat, Vector3(cx, 1.0, BACK_Z + 0.02))
 	for i in 12:
-		_box(Vector3(0.28, 1.15, 0.04), fence_mat, Vector3(cx - 1.98 + i * 0.36, 0.58, BACK_Z + 0.05))
-	var hedge := _mat(Color("5b9c56"), 0.9)
+		_box(Vector3(0.28, 1.15, 0.045), fence_mat, Vector3(cx - 1.98 + i * 0.36, 0.58, BACK_Z + 0.05))
+	var hedge_m := _pbr_mat(Color("478443"), "fabric", 0.94, 1.6, 1.2)
+	var hedge_hi := _pbr_mat(Color("5d9f51"), "fabric", 0.92, 1.6, 1.0)
 	for i in 7:
-		_sphere(0.32, hedge, Vector3(cx - 1.6 + i * 0.55, 0.38, BACK_Z + 0.25), Vector3(1.1, 1.05, 0.75))
+		_sphere(0.32, hedge_m if i % 2 == 0 else hedge_hi, Vector3(cx - 1.6 + i * 0.55, 0.38, BACK_Z + 0.25), Vector3(1.12, 1.05, 0.78))
+		_sphere(0.18, hedge_hi, Vector3(cx - 1.48 + i * 0.55, 0.56, BACK_Z + 0.32), Vector3(1.2, 0.85, 0.8))
 	# Tres macetas donde el jugador puede plantar y regar.
 	_planters.clear()
 	var pot_mat := _mat(Color("c96b45"), 0.75)
@@ -1064,43 +1079,66 @@ func _build_patio(cx: float) -> void:
 	_build_patio_firepit(cx + 0.32)
 	_build_patrol_car()
 	_cat_pet = _place_prop("res://assets/props/cat_pet.glb", Vector3(cx - 0.08, 0.0, 0.86), 0.3, -25.0)
+	if _cat_pet:
+		# Quita sombras propias que provocan rayas sobre el pelaje del gato en móvil.
+		_disable_shadows(_cat_pet)
 	_place_prop("res://assets/props/cat_statue.glb", Vector3(cx - 1.72, 0.0, 0.42), 0.42, 32.0)
-	# Matas de pasto real (BlenderKit: Grass Generic Small, gltf_godot) en bordes del patio.
+	# Matas de hierba estilizadas suaves (sin el GLB negro/espinoso).
+	var tuft_m := _pbr_mat(Color("4c8f47"), "fabric", 0.94, 1.2, 0.8)
 	for gp: Array in [
-		[Vector3(cx - 1.85, 0.0, -0.55), 0.22, 15.0],
-		[Vector3(cx - 1.55, 0.0, -1.35), 0.26, 70.0],
-		[Vector3(cx - 0.55, 0.0, -1.38), 0.2, 140.0],
-		[Vector3(cx + 0.55, 0.0, -1.38), 0.24, 210.0],
-		[Vector3(cx + 1.68, 0.0, -1.35), 0.25, 300.0],
-		[Vector3(cx - 1.75, 0.0, 1.35), 0.22, 45.0],
-		[Vector3(cx + 0.35, 0.0, 1.38), 0.2, 195.0],
-		[Vector3(cx + 1.92, 0.0, 1.15), 0.23, 255.0],
+		[Vector3(cx - 1.85, 0.04, -0.55), 0.14],
+		[Vector3(cx - 1.55, 0.04, -1.35), 0.16],
+		[Vector3(cx - 0.55, 0.04, -1.38), 0.13],
+		[Vector3(cx + 0.55, 0.04, -1.38), 0.15],
+		[Vector3(cx + 1.68, 0.04, -1.35), 0.16],
+		[Vector3(cx - 1.75, 0.04, 1.35), 0.14],
+		[Vector3(cx + 0.35, 0.04, 1.38), 0.13],
+		[Vector3(cx + 1.92, 0.04, 1.15), 0.14],
 	]:
-		var gt := _place_prop("res://assets/props/grass_tuft.glb", gp[0], float(gp[1]), float(gp[2]))
-		if gt:
-			_disable_shadows(gt)
+		_sphere(float(gp[1]), tuft_m, gp[0], Vector3(1.4, 0.55, 1.1))
 	_build_sky_fx(cx)
 
 
 func _build_patio_gym(gx: float) -> void:
-	var steel := _mat(Color("3c434d"), 0.35, 0.75)
-	var rubber := _mat(Color("26292e"), 0.85)
-	var mat_c := _mat(Color("5d8fb8"), 0.9)
-	# Esterilla de ejercicio.
-	_box(Vector3(0.75, 0.02, 1.35), mat_c, Vector3(gx, 0.01, 0.55))
-	# Estructura de dominadas al fondo del rincón gym.
-	for sx: float in [-0.45, 0.45]:
-		_cyl(0.032, 0.036, 2.05, steel, Vector3(gx + sx, 1.025, -0.25))
-		_box(Vector3(0.14, 0.04, 0.42), rubber, Vector3(gx + sx, 0.02, -0.25))
-	_cyl(0.022, 0.022, 0.98, steel, Vector3(gx, 2.0, -0.25)).rotation.z = PI * 0.5
-	# Banco pequeño y par de mancuernas.
-	_box(Vector3(0.32, 0.06, 0.72), rubber, Vector3(gx - 0.48, 0.42, 0.6))
-	_box(Vector3(0.06, 0.4, 0.06), steel, Vector3(gx - 0.48, 0.2, 0.32))
-	_box(Vector3(0.06, 0.4, 0.06), steel, Vector3(gx - 0.48, 0.2, 0.88))
-	for dz: float in [-0.14, 0.14]:
-		_cyl(0.014, 0.014, 0.24, steel, Vector3(gx + 0.42, 0.055, 0.55 + dz)).rotation.z = PI * 0.5
-		for ex: float in [-0.1, 0.1]:
-			_cyl(0.055, 0.055, 0.05, rubber, Vector3(gx + 0.42 + ex, 0.055, 0.55 + dz)).rotation.z = PI * 0.5
+	var steel := _mat(Color("343b45"), 0.28, 0.82)
+	var chrome := _mat(Color("cfd6de"), 0.2, 0.9)
+	var rubber := _pbr_mat(Color("26292e"), "stone", 0.9, 1.8, 0.7)
+	var accent := _mat(Color("e06a4a"), 0.45, 0.25)
+	var mat_c := _pbr_mat(Color("4d86b8"), "fabric", 0.9, 1.4, 0.6)
+	# Suelo modular de caucho negro para todo el rincón de gym.
+	_box(Vector3(1.38, 0.025, 1.85), rubber, Vector3(gx, 0.012, 0.35))
+	# Esterilla de yoga/estiramientos encima.
+	_box(Vector3(0.62, 0.018, 1.25), mat_c, Vector3(gx + 0.28, 0.028, 0.62))
+	# Jaula / rack de potencia con barra olímpica y discos.
+	for sx: float in [-0.48, 0.48]:
+		for sz: float in [-0.55, 0.05]:
+			_box(Vector3(0.06, 2.08, 0.06), steel, Vector3(gx + sx, 1.04, sz))
+		_box(Vector3(0.06, 0.06, 0.66), steel, Vector3(gx + sx, 2.06, -0.25))
+		_box(Vector3(0.14, 0.04, 0.78), rubber, Vector3(gx + sx, 0.03, -0.25))
+	_cyl(0.022, 0.022, 1.02, chrome, Vector3(gx, 2.06, 0.05)).rotation.z = PI * 0.5
+	_cyl(0.02, 0.02, 1.02, steel, Vector3(gx, 2.06, -0.55)).rotation.z = PI * 0.5
+	# Barra olímpica cargada con discos de color.
+	_cyl(0.016, 0.016, 1.42, chrome, Vector3(gx, 1.24, 0.08)).rotation.z = PI * 0.5
+	for sx: float in [-0.56, 0.56]:
+		_cyl(0.19, 0.19, 0.04, rubber, Vector3(gx + sx, 1.24, 0.08)).rotation.z = PI * 0.5
+		_cyl(0.14, 0.14, 0.035, accent, Vector3(gx + sx * 1.08, 1.24, 0.08)).rotation.z = PI * 0.5
+	# Banco de press con respaldo acolchado e inclinable.
+	_box(Vector3(0.32, 0.065, 0.78), _pbr_mat(Color("2b2d34"), "fabric", 0.72, 1.0), Vector3(gx - 0.12, 0.44, 0.55))
+	_box(Vector3(0.32, 0.065, 0.42), _pbr_mat(Color("2b2d34"), "fabric", 0.72, 1.0), Vector3(gx - 0.12, 0.58, 0.18)).rotation.x = 0.65
+	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.12, 0.21, 0.3))
+	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.12, 0.21, 0.82))
+	# Saco de boxeo colgante a un lado del rack.
+	_cyl(0.012, 0.012, 0.45, chrome, Vector3(gx + 0.58, 1.8, -0.25))
+	_cyl(0.14, 0.14, 0.82, _pbr_mat(Color("b83834"), "fabric", 0.75, 1.2), Vector3(gx + 0.58, 1.18, -0.25))
+	_box(Vector3(0.34, 0.05, 0.06), steel, Vector3(gx + 0.46, 2.02, -0.25))
+	# Rack compacto con par de mancuernas.
+	_box(Vector3(0.46, 0.04, 0.26), steel, Vector3(gx - 0.44, 0.28, 1.04))
+	for sx: float in [-0.2, 0.2]:
+		_box(Vector3(0.04, 0.28, 0.22), steel, Vector3(gx - 0.44 + sx, 0.14, 1.04))
+	for ox: float in [-0.12, 0.12]:
+		_cyl(0.014, 0.014, 0.2, chrome, Vector3(gx - 0.44 + ox, 0.34, 1.04)).rotation.x = PI * 0.5
+		for ez: float in [-0.09, 0.09]:
+			_cyl(0.05, 0.05, 0.045, accent, Vector3(gx - 0.44 + ox, 0.34, 1.04 + ez)).rotation.x = PI * 0.5
 
 
 func _build_patio_stargaze(bx: float) -> void:
@@ -1116,18 +1154,25 @@ func _build_patio_stargaze(bx: float) -> void:
 
 func _build_patio_firepit(fx: float) -> void:
 	# Hoguera pequeña de piedra con sprite animado de fuego (BlenderKit, 10 KB).
-	var stone := _mat(Color("7d7873"), 0.9)
-	for i in 8:
-		var a := TAU * i / 8.0
-		_sphere(0.085, stone, Vector3(fx + cos(a) * 0.22, 0.06, 1.25 + sin(a) * 0.22), Vector3(1.2, 0.8, 1.0))
-	_cyl(0.2, 0.2, 0.03, _mat(Color("3b2c26"), 0.98), Vector3(fx, 0.015, 1.25))
+	var stone := _pbr_mat(Color("7d7873"), "stone", 0.92, 1.6, 1.2)
+	for i in 9:
+		var a := TAU * i / 9.0
+		_sphere(0.08, stone, Vector3(fx + cos(a) * 0.23, 0.055, 1.25 + sin(a) * 0.23), Vector3(1.2, 0.75, 1.0))
+	_cyl(0.21, 0.21, 0.03, _pbr_mat(Color("3b2c26"), "stone", 0.98, 2.0), Vector3(fx, 0.015, 1.25))
 	var fire := Node3D.new()
 	fire.position = Vector3(fx, 0.04, 1.25)
 	add_child(fire)
-	var log_m := _mat(Color("5c3a21"), 0.92)
-	for la in [0.4, -0.4]:
-		var lg := _cyl(0.032, 0.032, 0.34, log_m, Vector3(0.0, 0.04, 0.0), fire)
-		lg.rotation = Vector3(PI * 0.5, la, 0.15)
+	var log_m := _pbr_mat(Color("5c3a21"), "wood", 0.92, 1.4, 1.1)
+	for la in [0.45, -0.45, 1.35]:
+		var lg := _cyl(0.028, 0.032, 0.34, log_m, Vector3(0.0, 0.035, 0.0), fire)
+		lg.rotation = Vector3(PI * 0.5, la, 0.22)
+	# Brasas brillantes en la base.
+	var ember := StandardMaterial3D.new()
+	ember.albedo_color = Color("ff4818")
+	ember.emission_enabled = true
+	ember.emission = Color("ff5818")
+	ember.emission_energy_multiplier = 1.4
+	_sphere(0.11, ember, Vector3(0.0, 0.02, 0.0), Vector3(1.1, 0.35, 1.1), fire)
 	for fp in [
 		[Color("ff6a1a"), 0.09, 0.24, Vector3(0.0, 0.14, 0.0)],
 		[Color("ffaa22"), 0.065, 0.18, Vector3(0.02, 0.15, 0.01)],
@@ -1326,6 +1371,9 @@ func _update_sky_events(delta: float) -> void:
 			if _patrol_x > room_x("patio") + 7.0:
 				_patrol_active = false
 				_patrol_car.visible = false
+	if _cat_pet:
+		# El gato se resguarda adentro cuando llueve o graniza.
+		_cat_pet.visible = _rain < 0.15
 	var night_vis := _night > 0.35
 	if _space_skybox:
 		_space_skybox.visible = false
@@ -1369,27 +1417,76 @@ func _update_sky_events(delta: float) -> void:
 
 func _build_precip_fx(cx: float, is_hail: bool) -> CPUParticles3D:
 	var p := CPUParticles3D.new()
-	p.position = Vector3(cx, 3.6, 0.1)
-	p.amount = 140 if not is_hail else 70
-	p.lifetime = 0.65 if not is_hail else 0.55
+	p.position = Vector3(cx, 3.8, 0.1)
+	p.amount = 200 if not is_hail else 75
+	p.lifetime = 0.58 if not is_hail else 0.55
 	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	p.emission_box_extents = Vector3(2.2, 0.15, 2.0)
-	p.direction = Vector3(-0.08, -1.0, 0.0).normalized()
-	p.spread = 4.0
-	p.initial_velocity_min = 6.5 if not is_hail else 7.8
-	p.initial_velocity_max = 8.2 if not is_hail else 9.5
+	p.emission_box_extents = Vector3(2.4, 0.2, 2.2)
+	p.direction = Vector3(-0.1, -1.0, 0.0).normalized()
+	p.spread = 3.0
+	p.initial_velocity_min = 7.2 if not is_hail else 8.0
+	p.initial_velocity_max = 9.0 if not is_hail else 9.8
 	p.gravity = Vector3(0, -4.0, 0)
-	var m := BoxMesh.new()
-	m.size = Vector3(0.012, 0.24, 0.012) if not is_hail else Vector3(0.038, 0.038, 0.038)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.8, 0.9, 1.0, 0.65) if not is_hail else Color(0.95, 0.98, 1.0, 0.9)
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.material = mat
-	p.mesh = m
+	if not is_hail:
+		# Hilos finos translúcidos (en vez de bloques cuadrados).
+		var qm := QuadMesh.new()
+		qm.size = Vector2(0.0055, 0.36)
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color(0.84, 0.92, 1.0, 0.48)
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
+		qm.material = mat
+		p.mesh = qm
+	else:
+		var sm := SphereMesh.new()
+		sm.radius = 0.018
+		sm.height = 0.036
+		sm.radial_segments = 6
+		sm.rings = 4
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color(0.95, 0.98, 1.0, 0.9)
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		sm.material = mat
+		p.mesh = sm
 	p.emitting = false
 	add_child(p)
 	return p
+
+
+## Raycast rápido en la Sala para tocar directamente la PC o la TV en 3D.
+func living_hit(origin: Vector3, dir: Vector3) -> String:
+	var cx := room_x("living")
+	var plane := Plane(Vector3.BACK, BACK_Z + 0.23)
+	var hit: Variant = plane.intersects_ray(origin, dir)
+	if hit == null:
+		return ""
+	var p: Vector3 = hit
+	var dx := cx + 1.48
+	if absf(p.x - dx) < 0.56 and p.y > 0.55 and p.y < 1.45:
+		return "pc"
+	var tv_x := cx - 1.12
+	if absf(p.x - tv_x) < 0.62 and p.y > 0.35 and p.y < 1.25:
+		return "tv"
+	return ""
+
+
+## Raycast rápido en el Patio para detectar si el usuario tocó una maceta (0..2).
+func planter_hit(origin: Vector3, dir: Vector3) -> int:
+	var cx := room_x("patio")
+	var plane := Plane(Vector3.BACK, -1.05)
+	var hit: Variant = plane.intersects_ray(origin, dir)
+	if hit == null:
+		return -1
+	var p: Vector3 = hit
+	if p.y < 0.0 or p.y > 0.85:
+		return -1
+	for idx in 3:
+		var px := cx - 1.1 + idx * 1.1
+		if absf(p.x - px) < 0.38:
+			return idx
+	return -1
 
 
 ## Actualiza visualmente las 3 macetas del patio según el estado de cada planta.

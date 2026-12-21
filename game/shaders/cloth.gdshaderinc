@@ -267,23 +267,20 @@ void fragment() {
 	if (trim_style == 1 && edge < trim_w) {
 		col = color_b.rgb;
 	} else if (trim_style == 2 && edge < trim_w) {
-		// Encaje festoneado: ondas a lo largo del borde, con huecos del motivo.
-		float along = (p.x + p.z) * 60.0 + p.y * 20.0;
-		float scallop = trim_w * (0.35 + 0.65 * abs(sin(along)));
-		if (edge < trim_w - scallop || lace(p * 1.4) < 0.35) {
-			discard;
-		}
-		col = color_b.rgb;
-		rough = 0.6;
+		// Encaje festoneado visible sin agujeros rotos en móvil.
+		float along = (p.x + p.z) * 52.0 + p.y * 18.0;
+		float scallop = trim_w * (0.25 + 0.55 * abs(sin(along)));
+		col = mix(col, color_b.rgb, smoothstep(0.0, trim_w, trim_w - edge + scallop * 0.35));
+		rough = 0.58;
 	}
 	if (band.y > 0.0 && abs(p.y - band.x) < band.y) {
 		col = color_b.rgb;
 	}
 
-	// Panel de tul: transparencia por tramado (sin ordenar transparencias).
+	// Panel de tul/encaje: transparencia suave sin agujerear todo el sujetador.
 	if (v_g.y > 0.5) {
 		float n = fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715))));
-		float op = fabric == 4 ? mix(sheer_opacity * 0.6, 0.95, lace(p)) : sheer_opacity;
+		float op = fabric == 4 ? mix(max(sheer_opacity, 0.72), 0.98, lace(p)) : max(sheer_opacity, 0.55);
 		if (n > op) {
 			discard;
 		}
@@ -293,9 +290,10 @@ void fragment() {
 	if (!FRONT_FACING) {
 		col *= 0.55;
 	}
-	col *= mix(1.0, 0.7, wet);
+	// Ropa mojada: se oscurece visiblemente y gana brillo húmedo al llover.
+	col *= mix(1.0, 0.54, wet);
 	ALBEDO = col;
-	ROUGHNESS = mix(rough, 0.25, wet);
+	ROUGHNESS = mix(rough, max(0.14, rough * 0.30), wet);
 #ifdef LITE
 	SPECULAR = 0.0;
 #else

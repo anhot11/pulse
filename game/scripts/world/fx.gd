@@ -50,12 +50,13 @@ func _ready() -> void:
 	zzz.visible = false
 	add_child(zzz)
 	towel = MeshInstance3D.new()
-	var tm := BoxMesh.new()
-	tm.size = Vector3(0.36, 0.03, 0.22)
+	var tm := CapsuleMesh.new()
+	tm.radius = 0.045
+	tm.height = 0.34
 	towel.mesh = tm
 	var tmat := StandardMaterial3D.new()
-	tmat.albedo_color = Color("ff9e8a")
-	tmat.roughness = 1.0
+	tmat.albedo_color = Color("f4ece6")
+	tmat.roughness = 0.96
 	towel.material_override = tmat
 	towel.visible = false
 	add_child(towel)
@@ -138,7 +139,7 @@ func show_zzz(at: Vector3, on: bool) -> void:
 	zzz.set_meta("base_y", at.y)
 
 
-## Toalla entre las dos manos (al secarse).
+## Toalla suave sostenida por delante (bajo la cara, nunca atraviesa ojos ni cabeza).
 func set_towel(on: bool, a := Vector3.ZERO, b := Vector3.ZERO) -> void:
 	towel.visible = on
 	if not on:
@@ -147,10 +148,13 @@ func set_towel(on: bool, a := Vector3.ZERO, b := Vector3.ZERO) -> void:
 	var x := (b - a)
 	if x.length() < 0.01:
 		x = Vector3.RIGHT
-	towel.global_position = mid
+	# Se mantiene ligeramente adelante y por debajo del rostro para que no lo corte.
+	towel.global_position = Vector3(mid.x, mid.y - 0.16, mid.z + 0.14)
 	var xn := x.normalized()
 	var up := Vector3.UP - xn * Vector3.UP.dot(xn)
-	towel.global_basis = Basis(xn, up.normalized(), xn.cross(up.normalized())) * Basis.from_scale(Vector3(clampf(x.length() / 0.3, 0.6, 1.5), 1, 1))
+	if up.length() < 0.01:
+		up = Vector3.UP
+	towel.global_basis = Basis(up.normalized(), xn, up.normalized().cross(xn)) * Basis.from_scale(Vector3(1.0, clampf(x.length() / 0.32, 0.65, 1.25), 0.75))
 
 
 func _make_splash() -> CPUParticles3D:

@@ -57,7 +57,7 @@ var _dance_t := 0.0
 var _dance_coin_t := 0.0
 var _gym_coin_t := 0.0
 var _prev_time_of_day := "day"
-var settings := {"pajamas": true, "led_fx": false, "use_claire": true, "vol_fx": 0.8, "vol_amb": 0.5, "mute": false}
+var settings := {"pajamas": true, "led_fx": false, "vol_fx": 0.8, "vol_amb": 0.5, "mute": false}
 var food: FoodModel
 var bath_step := ""
 var wr_set := "daily"
@@ -236,7 +236,6 @@ func _spawn_human(id: String) -> void:
 	human.name = "Human_" + id
 	add_child(human)
 	human.setup(id)
-	human.set_claire_enabled(bool(settings.get("use_claire", true)))
 	if styles.has(id):
 		var st: Dictionary = Wardrobe.default_style(human.gender, Catalog.default_hair(id))
 		st.merge(Wardrobe.migrate_style(styles[id]), true)
@@ -268,6 +267,7 @@ func _define_shots() -> void:
 	cam.define_shot("wr_legs", Vector3(0.0, h * 0.36, 2.45), Vector3(0.0, h * 0.25, 0.0), 40.0)
 	cam.define_shot("wr_feet", Vector3(0.0, 0.28, 1.55), Vector3(0.0, 0.05, 0.0), 38.0)
 	cam.define_shot("wr_body", Vector3(0.0, h * 0.56, 4.6), Vector3(0.0, h * 0.34, 0.0), 40.0)
+	cam.define_shot("living_wide", Vector3(0.0, 1.15, 4.9), Vector3(0.15, 0.88, -0.25), 48.0)
 	cam.define_shot("face", Vector3(0.28, eye + 0.12, 1.25), Vector3(0.0, eye + 0.02, 0.0), 38.0)
 
 
@@ -276,7 +276,7 @@ func _place_in(id: String) -> void:
 	human.position = House.spot(id)
 	human.set_yaw(0.0)
 	cam.follow_x = House.room_x(id)
-	cam.set_shot("full", true)
+	cam.set_shot("living_wide" if id == "living" else "full", true)
 	_update_room_bar()
 
 
@@ -573,12 +573,6 @@ func _on_setting(key: String, value: Variant) -> void:
 			settings["led_fx"] = bool(value)
 			hud.set_led_fx(bool(value))
 			hud.set_settings(settings)
-		"use_claire":
-			settings["use_claire"] = bool(value)
-			if human:
-				human.set_claire_enabled(bool(value))
-			hud.set_settings(settings)
-			hud.say("Modelo: %s" % ("Claire 3D" if bool(value) else "Clásico editable"), 1.3)
 		"vol_fx", "vol_amb", "mute":
 			settings[key] = value
 			Sfx.load_settings(settings)
@@ -786,11 +780,9 @@ func do_action(id: String) -> void:
 func _set_mode(m: String) -> void:
 	mode = m
 	hud.set_mode(m)
-	if human:
-		human.set_claire_override(m in ["wardrobe", "bath", "sleep", "intro", "eat"])
 	match m:
 		"main", "food":
-			cam.set_shot("full")
+			cam.set_shot("living_wide" if room == "living" else "full")
 			human.set_pose(Human.Pose.IDLE)
 			human.set_action("")
 
@@ -1567,9 +1559,38 @@ func tap(pos: Vector2) -> void:
 			ball.try_tap(pos, cam)
 		"bath":
 			scrub(pos, 0.0)
+		"wardrobe":
+			# Nalgada juguetona al tocar por detrás en el armario (reacción física glúteo + risita).
+			var hit := body_hit(pos)
+			if not hit.is_empty():
+				var zone := String(hit["zone"])
+				if absf(_wr_yaw) > 1.7 or zone == "glute" or (zone == "leg" and absf(_wr_yaw) > 1.1):
+					spank_wardrobe(hit["point"])
 		"main", "food":
+			if room == "living" and is_idle():
+				var obj := house.living_hit(cam.project_ray_origin(pos), cam.project_ray_normal(pos))
+				if obj == "pc":
+					open_pc()
+					return
+				elif obj == "tv":
+					open_tv()
+					return
+			if room == "patio" and is_idle():
+				var pslot := house.planter_hit(cam.project_ray_origin(pos), cam.project_ray_normal(pos))
+				if pslot >= 0:
+					on_plant_action(pslot, "water" if int(plants[pslot].get("stage", 0)) > 0 else "plant")
+					return
 			if _tickle_cd <= 0.0 and is_idle() and not body_hit(pos).is_empty():
 				tickle(pos)
+
+
+## Reacción divertida de nalgada al girar y tocar atrás en el armario.
+func spank_wardrobe(point_global: Vector3) -> void:
+	human.push(point_global, Vector3(0.0, 0.4, -2.8))
+	human.react("belly", "r", point_global, 0.9, false)
+	Sfx.play("ball", -3.0, 1.35)
+	Sfx.giggle(human.gender)
+	hud.say("¡Ey! ¡Cuidado!", 1.2)
 
 
 ## Rayo de la cámara contra los colisionadores por región del personaje.
