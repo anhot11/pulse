@@ -36,6 +36,7 @@ var gfx: Graphics
 var sfx: Sfx
 var mode := "main"
 var busy := false
+var _ball_round := 0
 var room := "living"
 var character_id := "lia"
 var autotest_cfg := {}
@@ -1120,6 +1121,7 @@ func _on_pc_game(game_id: String) -> void:
 # --- Pelota en el patio ------------------------------------------------------------
 
 func _start_play() -> void:
+	_ball_round += 1
 	_set_mode("play")
 	cam.set_shot("play")
 	human.set_pose(Human.Pose.PLAY)
@@ -1143,9 +1145,12 @@ func _on_ball_hit(count: int) -> void:
 
 
 func _on_ball_ended(score: int) -> void:
+	var round_id := _ball_round
 	busy = true
 	await get_tree().create_timer(1.0).timeout
 	busy = false
+	if round_id != _ball_round or ball.active:
+		return
 	_end_play(score)
 
 

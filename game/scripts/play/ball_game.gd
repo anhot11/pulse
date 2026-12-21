@@ -87,12 +87,13 @@ func stop() -> void:
 func _process(delta: float) -> void:
 	if not visible:
 		return
-	_t += delta
+	var dt := minf(delta, 0.05)
+	_t += dt
 	if active and waiting:
 		pos.y = START_Y + sin(_t * 3.0) * 0.05
 	elif active:
-		vel.y -= GRAVITY * delta
-		pos += vel * delta
+		vel.y -= GRAVITY * dt
+		pos += vel * dt
 		if absf(pos.x) > X_LIMIT:
 			pos.x = signf(pos.x) * X_LIMIT
 			vel.x = -vel.x * 0.7
@@ -107,15 +108,15 @@ func _process(delta: float) -> void:
 			ended.emit(score)
 	else:
 		# Tras fallar, la pelota sigue botando un poco en el suelo.
-		vel.y -= GRAVITY * delta
-		pos += vel * delta
+		vel.y -= GRAVITY * dt
+		pos += vel * dt
 		if pos.y < RADIUS:
 			pos.y = RADIUS
 			if absf(vel.y) > 0.6:
 				Sfx.play("ball", linear_to_db(clampf(absf(vel.y) / 4.0, 0.1, 1.0)) - 4.0, 0.85)
 			vel.y = absf(vel.y) * 0.4
 			vel.x *= 0.8
-	_spin += Vector3(vel.y * 0.4, 0.0, -vel.x * 2.0) * delta
+	_spin += Vector3(vel.y * 0.4, 0.0, -vel.x * 2.0) * dt
 	_sync()
 
 
@@ -132,9 +133,10 @@ func _sync() -> void:
 func try_tap(screen_pos: Vector2, cam: Camera3D) -> bool:
 	if not active:
 		return false
-	# pos está en espacio local del nodo BallGame (que vive en el Patio, X=9.0):
-	# hay que usar la posición global o el toque proyecta en la Sala.
-	var wp := global_position + pos
+	# ball es hija de BallGame (Patio, X=9.0): ball.global_position siempre está en mundo.
+	var wp := ball.global_position
+	if cam.is_position_behind(wp):
+		return false
 	var center := cam.unproject_position(wp)
 	var edge := cam.unproject_position(wp + cam.global_basis.x * RADIUS)
 	var r := maxf(center.distance_to(edge), 24.0)
