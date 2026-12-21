@@ -1,0 +1,51 @@
+name: Optimizar Claire (Blender)
+
+on:
+  workflow_dispatch:
+
+env:
+  BLENDER_VERSION: 5.2.6
+  MPFB_VERSION: 2.0.18
+
+jobs:
+  claire:
+    name: Optimizar Claire v1 a GLB móvil
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Dependencias del sistema
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxkbcommon0 libxrender1 libsm6 libgl1 libegl1 unar >/dev/null
+
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pulse-blender
+          key: blender-${{ env.BLENDER_VERSION }}-mh-system-assets-v1
+
+      - name: Instalar Blender
+        run: bash tools/ci/setup_blender.sh
+
+      - name: Descargar raw-assets-v2 (g3q7z.rar)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p assets_raw out_claire
+          gh release download raw-assets-v2 --repo "$GITHUB_REPOSITORY" --dir assets_raw --clobber
+
+      - name: Optimizar Claire a GLB móvil (~25k tris, 512px JPEG)
+        run: |
+          set -o pipefail
+          "$BLENDER" -b --python-exit-code 1 -P tools/blender/optimize_claire.py -- \
+            --in-dir assets_raw \
+            --out out_claire/claire.glb \
+            --target-tris 25000 \
+            --max-tex 512 2>&1 | tee out_claire/claire.log
+          cat out_claire/claire_report.json
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: claire-mobile-glb
+          path: out_claire/
+          if-no-files-found: warn
