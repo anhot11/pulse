@@ -944,6 +944,15 @@ func open_pc() -> void:
 	if busy or mode != "main":
 		return
 	_set_mode("pc")
+	# Sienta al personaje en la silla frente al escritorio (se ve en la mitad inferior bajo XP).
+	if room == "living":
+		var dx := House.room_x("living") + 1.48
+		human.position = Vector3(dx, 0.0, House.BACK_Z + 0.86)
+		human.set_yaw(PI)
+		human.sit_seat = 0.46
+		human.sit = 1.0
+		cam.define_shot("pc_sit", Vector3(1.15, 1.42, 1.25), Vector3(1.48, 0.72, -1.05), 42.0)
+		cam.set_shot("pc_sit")
 	hud.pc_overlay.open(sim.coins, owned_items)
 
 
@@ -984,6 +993,10 @@ func close_immersive() -> void:
 		return
 	if mode not in ["pc", "tv", "slots"]:
 		return
+	if mode == "pc":
+		human.sit = 0.0
+		human.position = House.spot(room)
+		human.set_yaw(0.0)
 	_set_mode("main")
 	_fit_camera()
 
@@ -1357,6 +1370,7 @@ func _lie_down() -> void:
 	var tw := create_tween()
 	tw.tween_method(house.set_cover, house.cover(), 1.0, 2.4).set_trans(Tween.TRANS_SINE)
 	tw.parallel().tween_method(house.set_night, house.get_night(), 1.0, 3.0).set_trans(Tween.TRANS_SINE)
+	tw.parallel().tween_method(house.set_sleep_dim, 0.0, 1.0, 2.4).set_trans(Tween.TRANS_SINE)
 	await tw.finished
 	busy = false
 
@@ -1388,6 +1402,7 @@ func _enter_sleep(instant: bool) -> void:
 	_update_lying(0.0)
 	house.set_cover(1.0)
 	house.set_night(1.0)
+	house.set_sleep_dim(1.0)
 	cam.follow_x = House.room_x("bedroom")
 	cam.set_shot("sleep", true)
 
@@ -1400,6 +1415,7 @@ func _wake(msg: String) -> void:
 	var tw := create_tween()
 	tw.tween_method(house.set_cover, house.cover(), 0.0, 1.6).set_trans(Tween.TRANS_SINE)
 	tw.parallel().tween_method(house.set_night, house.get_night(), 0.0, 2.0).set_trans(Tween.TRANS_SINE)
+	tw.parallel().tween_method(house.set_sleep_dim, 1.0, 0.0, 1.8).set_trans(Tween.TRANS_SINE)
 	await tw.finished
 	human.set_pose(Human.Pose.IDLE)
 	_lie_goal = 1.0

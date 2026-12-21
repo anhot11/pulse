@@ -58,6 +58,7 @@ var _storm_goal := 0.0
 var _hail := 0.0  # 0 … 1 granizo en vez de lluvia (solo se ve fuera)
 var _hail_goal := 0.0
 var _dusk := 0.0  # 0 día … 1 atardecer (luz anaranjada)
+var _sleep_dim := 0.0  # 1 = durmiendo: apaga lámparas y oscurece el dormitorio
 var _flash := 0.0  # destello del relámpago, se apaga en décimas de segundo
 var _weather := "clear"
 ## Relámpagos vistos (lo comprueba el autotest).
@@ -1612,6 +1613,11 @@ func set_night(t: float) -> void:
 	_apply_light()
 
 
+func set_sleep_dim(t: float) -> void:
+	_sleep_dim = clampf(t, 0.0, 1.0)
+	_apply_light()
+
+
 ## Atardecer (0 … 1): luz cálida y baja, cielo anaranjado.
 func set_dusk(t: float) -> void:
 	_dusk = clampf(t, 0.0, 1.0)
@@ -1651,18 +1657,18 @@ func _apply_light() -> void:
 	var dusk := _dusk * (1.0 - _night)
 	var fl := _flash
 	var overcast := (1.0 - 0.3 * wet) * (1.0 - 0.3 * dark)
-	key_light.light_energy = lerpf(0.88, 0.1, _night) * overcast * (1.0 - 0.25 * dusk) + fl * 1.4
+	key_light.light_energy = lerpf(lerpf(0.88, 0.1, _night) * overcast * (1.0 - 0.25 * dusk), 0.02, _sleep_dim) + fl * 1.4
 	key_light.light_color = Color("ffe1c2").lerp(Color("ff9a5a"), dusk * 0.75).lerp(Color("c9d3e6"), wet * 0.6) \
 			.lerp(Color("8fa8ff"), _night).lerp(Color("eef2ff"), fl)
-	fill_light.light_energy = lerpf(0.48, 0.22, _night) * (1.0 - 0.15 * dark)
+	fill_light.light_energy = lerpf(lerpf(0.48, 0.22, _night) * (1.0 - 0.15 * dark), 0.05, _sleep_dim)
 	fill_light.light_color = Color("b9d4ff").lerp(Color("ffc7a8"), dusk * 0.5).lerp(Color("5a6fd6"), _night)
-	rim_light.light_energy = lerpf(0.48, 0.28, _night)
+	rim_light.light_energy = lerpf(lerpf(0.48, 0.28, _night), 0.07, _sleep_dim)
 	rim_light.light_color = Color("fff1dd").lerp(Color("ffb27a"), dusk * 0.6).lerp(Color("7f9cff"), _night)
-	# Las lámparas se encienden de noche y, a medias, al atardecer o con tormenta.
+	# Las lámparas se encienden de noche, pero al DORMIR se apagan (solo lamparita tenue).
 	var lamps := maxf(_night, maxf(dusk * 0.45, dark * 0.35))
-	lamp_light.light_energy = lerpf(0.0, 1.3, lamps)
-	env.ambient_light_energy = lerpf(0.38, 0.15, _night) * (1.0 - 0.15 * dark) + fl * 0.25
-	env.background_color = Color("fff6ec").lerp(Color("ffe0c8"), dusk * 0.5).lerp(Color("1d2340"), _night)
+	lamp_light.light_energy = lerpf(lerpf(0.0, 1.3, lamps), 0.12, _sleep_dim)
+	env.ambient_light_energy = lerpf(lerpf(0.38, 0.15, _night) * (1.0 - 0.15 * dark), 0.06, _sleep_dim) + fl * 0.25
+	env.background_color = Color("fff6ec").lerp(Color("ffe0c8"), dusk * 0.5).lerp(Color("1d2340"), _night).lerp(Color("070a16"), _sleep_dim)
 	# Cielo exterior: día → atardecer → nublado → tormenta → noche.
 	var top := Color("9cc8ff").lerp(Color("8f86d6"), dusk).lerp(Color("8d9aab"), wet * 0.85) \
 			.lerp(Color("4c5566"), dark).lerp(Color("0f1736"), _night)
