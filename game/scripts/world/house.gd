@@ -1121,9 +1121,33 @@ func _build_patio_firepit(fx: float) -> void:
 		var a := TAU * i / 8.0
 		_sphere(0.085, stone, Vector3(fx + cos(a) * 0.22, 0.06, 1.25 + sin(a) * 0.22), Vector3(1.2, 0.8, 1.0))
 	_cyl(0.2, 0.2, 0.03, _mat(Color("3b2c26"), 0.98), Vector3(fx, 0.015, 1.25))
-	var fire := _place_prop("res://assets/props/campfire.glb", Vector3(fx, 0.04, 1.25), 0.38, 0.0)
-	if fire:
-		_disable_shadows(fire)
+	var fire := Node3D.new()
+	fire.position = Vector3(fx, 0.04, 1.25)
+	add_child(fire)
+	var log_m := _mat(Color("5c3a21"), 0.92)
+	for la in [0.4, -0.4]:
+		var lg := _cyl(0.032, 0.032, 0.34, log_m, Vector3(0.0, 0.04, 0.0), fire)
+		lg.rotation = Vector3(PI * 0.5, la, 0.15)
+	for fp in [
+		[Color("ff6a1a"), 0.09, 0.24, Vector3(0.0, 0.14, 0.0)],
+		[Color("ffaa22"), 0.065, 0.18, Vector3(0.02, 0.15, 0.01)],
+		[Color("ffe066"), 0.04, 0.12, Vector3(-0.015, 0.13, 0.02)],
+	]:
+		var fm := StandardMaterial3D.new()
+		fm.albedo_color = fp[0]
+		fm.emission_enabled = true
+		fm.emission = fp[0]
+		fm.emission_energy_multiplier = 1.6
+		fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		fm.albedo_color.a = 0.85
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.005
+		cone.bottom_radius = float(fp[1])
+		cone.height = float(fp[2])
+		cone.radial_segments = 10
+		var fmi := _add(cone, fm, fp[3], fire)
+		fmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_fire_light = OmniLight3D.new()
 	_fire_light.position = Vector3(fx, 0.38, 1.25)
 	_fire_light.light_color = Color("ff9f4d")
@@ -1304,7 +1328,7 @@ func _update_sky_events(delta: float) -> void:
 				_patrol_car.visible = false
 	var night_vis := _night > 0.35
 	if _space_skybox:
-		_space_skybox.visible = night_vis and _rain < 0.35
+		_space_skybox.visible = false
 	if _stars_root:
 		_stars_root.visible = night_vis
 		if night_vis:
