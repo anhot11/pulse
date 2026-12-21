@@ -14,8 +14,10 @@ signal intro_confirmed(identity: Dictionary)
 signal enter_pc
 signal enter_tv
 signal enter_dance
+signal enter_slots
 signal enter_gym
 signal enter_stargaze
+signal slots_delta(delta_coins: int, msg: String)
 signal dance_picked(style_id: String)
 signal gym_picked(style_id: String)
 signal gesture_picked(id: String)
@@ -65,8 +67,11 @@ var hospital_panel: HospitalPanel
 var intro_panel: PanelContainer
 var pc_overlay: PcOverlay
 var tv_overlay: TvOverlay
+var slots_overlay: SlotsOverlay
 var living_bar: PanelContainer
 var plant_bar: PanelContainer
+var _plants_drawer: HBoxContainer
+var _plants_open := false
 var dance_bar: PanelContainer
 var patio_exit_bar: PanelContainer
 var _patio_exit_lbl: Label
@@ -178,6 +183,10 @@ func _ready() -> void:
 	tv_overlay = TvOverlay.new()
 	tv_overlay.closed.connect(func() -> void: immersive_closed.emit())
 	root.add_child(tv_overlay)
+	slots_overlay = SlotsOverlay.new()
+	slots_overlay.bet_result.connect(func(d: int, msg: String) -> void: slots_delta.emit(d, msg))
+	slots_overlay.closed.connect(func() -> void: immersive_closed.emit())
+	root.add_child(slots_overlay)
 	_transition = _build_transition()
 	root.add_child(_transition)
 	_led_rect = _build_led_overlay()
@@ -638,7 +647,7 @@ func update_state(sim: Biosim) -> void:
 ## Modos: main, food, bath, play, sleep, wardrobe, intro, pc, tv, dance, gym, stargaze, busy.
 func set_mode(mode: String) -> void:
 	_mode = mode
-	var immersive := mode in ["pc", "tv", "dance", "gym", "stargaze"]
+	var immersive := mode in ["pc", "tv", "slots", "dance", "gym", "stargaze"]
 	action_bar.visible = mode == "main" or mode == "food"
 	room_bar.visible = mode == "main"
 	living_bar.visible = mode == "main" and _room == "living"
@@ -660,7 +669,8 @@ func set_mode(mode: String) -> void:
 	hospital_panel.visible = mode == "intro" and hospital_panel.visible
 	pc_overlay.visible = mode == "pc"
 	tv_overlay.visible = mode == "tv"
-	if mode in ["wardrobe", "intro", "pc", "tv", "dance", "gym", "stargaze"]:
+	slots_overlay.visible = mode == "slots"
+	if mode in ["wardrobe", "intro", "pc", "tv", "slots", "dance", "gym", "stargaze"]:
 		open_stats(false)
 		open_weather(false)
 		open_gestures(false)
@@ -696,6 +706,9 @@ func set_room(room_name: String, can_left: bool, can_right: bool, room_id := "")
 		_room = room_id
 	living_bar.visible = _mode == "main" and _room == "living"
 	plant_bar.visible = _mode == "main" and _room == "patio"
+	if _room != "patio" and _plants_drawer:
+		_plants_open = false
+		_plants_drawer.visible = false
 	(room_bar.get_meta("left") as Button).disabled = not can_left
 	(room_bar.get_meta("right") as Button).disabled = not can_right
 	(room_bar.get_meta("left") as Button).modulate.a = 1.0 if can_left else 0.35
@@ -745,12 +758,21 @@ func bottom_ui_top() -> float:
 func _build_living_bar() -> PanelContainer:
 	var card := PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	card.add_theme_stylebox_override("panel", UiKit.glass(0.84, 28, 10))
+	card.add_theme_stylebox_override("panel", UiKit.glass(0.84, 28, 8))
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
-	row.add_child(UiKit.chip("Computadora", true, func() -> void: enter_pc.emit(), Color("5b7fd6")))
-	row.add_child(UiKit.chip("Televisión", true, func() -> void: enter_tv.emit(), Color("8c6ad9")))
-	row.add_child(UiKit.chip("Bailar", true, func() -> void: enter_dance.emit(), Color("e070a8")))
+	row.add_theme_constant_override("separation", 6)
+	var b_pc := UiKit.chip("PC", true, func() -> void: enter_pc.emit(), Color("5b7fd6"))
+	b_pc.add_theme_font_size_override("font_size", 22)
+	var b_tv := UiKit.chip("TV", true, func() -> void: enter_tv.emit(), Color("8c6ad9"))
+	b_tv.add_theme_font_size_override("font_size", 22)
+	var b_da := UiKit.chip("Bailar", true, func() -> void: enter_dance.emit(), Color("e070a8"))
+	b_da.add_theme_font_size_override("font_size", 22)
+	var b_sl := UiKit.chip("Tragaperras", true, func() -> void: enter_slots.emit(), Color("f0a038"))
+	b_sl.add_theme_font_size_override("font_size", 22)
+	row.add_child(b_pc)
+	row.add_child(b_tv)
+	row.add_child(b_da)
+	row.add_child(b_sl)
 	card.add_child(row)
 	card.visible = false
 	return card
@@ -800,28 +822,41 @@ func set_dance_style(id: String) -> void:
 func _build_plant_bar() -> PanelContainer:
 	var card := PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	card.add_theme_stylebox_override("panel", UiKit.glass(0.84, 28, 10))
+	card.add_theme_stylebox_override("panel", UiKit.glass(0.78, 24, 6))
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 6)
+	# Fila compacta única: deja despejado casi todo el patio.
 	var act_row := HBoxContainer.new()
-	act_row.add_theme_constant_override("separation", 8)
-	act_row.add_child(UiKit.chip("Gym", true, func() -> void: enter_gym.emit(), Color("e07b5a")))
-	act_row.add_child(UiKit.chip("Ver estrellas", true, func() -> void: enter_stargaze.emit(), Color("4a5ba8")))
+	act_row.add_theme_constant_override("separation", 6)
+	var b_g := UiKit.chip("Gym", true, func() -> void: enter_gym.emit(), Color("e07b5a"))
+	b_g.add_theme_font_size_override("font_size", 21)
+	var b_s := UiKit.chip("Estrellas", true, func() -> void: enter_stargaze.emit(), Color("4a5ba8"))
+	b_s.add_theme_font_size_override("font_size", 21)
+	var b_pl := UiKit.chip("Macetas", false, func() -> void:
+		_plants_open = not _plants_open
+		if _plants_drawer:
+			_plants_drawer.visible = _plants_open, Color("5da86b"))
+	b_pl.add_theme_font_size_override("font_size", 21)
+	act_row.add_child(b_g)
+	act_row.add_child(b_s)
+	act_row.add_child(b_pl)
 	col.add_child(act_row)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
+	# Cajón plegable para plantar/regar solo cuando el jugador toca "Macetas".
+	_plants_drawer = HBoxContainer.new()
+	_plants_drawer.add_theme_constant_override("separation", 6)
+	_plants_drawer.visible = false
 	for i in 3:
 		var slot := i
 		var vb := VBoxContainer.new()
 		vb.add_theme_constant_override("separation", 4)
-		var b_p := UiKit.chip("Plantar %d" % (i + 1), false, func() -> void: plant_action.emit(slot, "plant"), Color("5da86b"))
-		b_p.add_theme_font_size_override("font_size", 20)
+		var b_p := UiKit.chip("Semilla %d" % (i + 1), false, func() -> void: plant_action.emit(slot, "plant"), Color("5da86b"))
+		b_p.add_theme_font_size_override("font_size", 19)
 		var b_w := UiKit.chip("Regar %d" % (i + 1), true, func() -> void: plant_action.emit(slot, "water"), Color("4fa3e0"))
-		b_w.add_theme_font_size_override("font_size", 20)
+		b_w.add_theme_font_size_override("font_size", 19)
 		vb.add_child(b_p)
 		vb.add_child(b_w)
-		row.add_child(vb)
-	col.add_child(row)
+		_plants_drawer.add_child(vb)
+	col.add_child(_plants_drawer)
 	card.add_child(col)
 	card.visible = false
 	return card

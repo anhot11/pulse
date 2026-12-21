@@ -2311,7 +2311,7 @@ func _relax_claire_arms() -> void:
 		var best_q := base_q
 		var best_desc := "none"
 		for ax in [Vector3.RIGHT, Vector3.UP, Vector3.FORWARD]:
-			for deg in [36.0, -36.0]:
+			for deg in [24.0, -24.0]:
 				var cand := (base_q * Quaternion(ax, deg_to_rad(deg))).normalized()
 				_claire_skel.set_bone_pose_rotation(idx, cand)
 				var p := _claire_skel.get_bone_global_pose(child_idx).origin

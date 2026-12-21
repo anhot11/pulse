@@ -37,6 +37,7 @@ var sfx: Sfx
 var mode := "main"
 var busy := false
 var _ball_round := 0
+var _plant_cam_seq := 0
 var room := "living"
 var character_id := "lia"
 var autotest_cfg := {}
@@ -176,8 +177,10 @@ func _boot() -> void:
 	hud.enter_pc.connect(open_pc)
 	hud.enter_tv.connect(open_tv)
 	hud.enter_dance.connect(open_dance)
+	hud.enter_slots.connect(open_slots)
 	hud.enter_gym.connect(open_gym)
 	hud.enter_stargaze.connect(open_stargaze)
+	hud.slots_delta.connect(_on_slots_delta)
 	hud.dance_picked.connect(set_dance_style)
 	hud.gym_picked.connect(set_gym_style)
 	hud.gesture_picked.connect(play_gesture)
@@ -259,12 +262,12 @@ func _spawn_human(id: String) -> void:
 func _define_shots() -> void:
 	var h := human.height()
 	var eye := _stand_head_y
-	# El armario ocupa la zona inferior: el personaje se encuadra centrado en la parte libre.
-	cam.define_shot("wr_face", Vector3(0.0, eye + 0.04, 1.55), Vector3(0.0, eye - 0.16, 0.0), 38.0)
-	cam.define_shot("wr_torso", Vector3(0.0, h * 0.78, 2.55), Vector3(0.0, h * 0.56, 0.0), 40.0)
-	cam.define_shot("wr_legs", Vector3(0.0, h * 0.44, 2.6), Vector3(0.0, h * 0.24, 0.0), 40.0)
-	cam.define_shot("wr_feet", Vector3(0.0, 0.34, 1.7), Vector3(0.0, 0.06, 0.0), 38.0)
-	cam.define_shot("wr_body", Vector3(0.0, h * 0.62, 5.2), Vector3(0.0, h * 0.18, 0.0), 40.0)
+	# El armario ocupa la zona inferior compacta (340 px): los pies y rodillas quedan libres.
+	cam.define_shot("wr_face", Vector3(0.0, eye + 0.04, 1.5), Vector3(0.0, eye - 0.10, 0.0), 38.0)
+	cam.define_shot("wr_torso", Vector3(0.0, h * 0.72, 2.35), Vector3(0.0, h * 0.56, 0.0), 40.0)
+	cam.define_shot("wr_legs", Vector3(0.0, h * 0.36, 2.45), Vector3(0.0, h * 0.25, 0.0), 40.0)
+	cam.define_shot("wr_feet", Vector3(0.0, 0.28, 1.55), Vector3(0.0, 0.05, 0.0), 38.0)
+	cam.define_shot("wr_body", Vector3(0.0, h * 0.56, 4.6), Vector3(0.0, h * 0.34, 0.0), 40.0)
 	cam.define_shot("face", Vector3(0.28, eye + 0.12, 1.25), Vector3(0.0, eye + 0.02, 0.0), 38.0)
 
 
@@ -925,6 +928,22 @@ func on_plant_action(slot: int, op: String) -> void:
 		hud.say("¡Regada! Crece rápido", 1.2)
 	house.set_plants(plants)
 	save()
+	# Aparta al personaje a un lado y acerca la cámara a la maceta para ver bien la semilla/planta.
+	if room == "patio" and mode == "main":
+		_plant_cam_seq += 1
+		var seq := _plant_cam_seq
+		var local_px := -1.1 + slot * 1.1
+		var world_px := House.room_x("patio") + local_px
+		var side_x := 0.85 if slot < 2 else -0.85
+		human.position = Vector3(world_px + side_x, 0.0, -0.52)
+		human.set_yaw(-0.65 if slot < 2 else 0.65)
+		cam.define_shot("plant_focus", Vector3(local_px, 0.86, 0.32), Vector3(local_px, 0.36, -1.05), 36.0)
+		cam.set_shot("plant_focus")
+		get_tree().create_timer(2.4).timeout.connect(func() -> void:
+			if seq == _plant_cam_seq and room == "patio" and mode == "main":
+				human.position = House.spot("patio")
+				human.set_yaw(0.0)
+				cam.set_shot("full"))
 
 
 # --- Sala de Computadora / TV (modo inmersivo) -------------------------------------
@@ -943,6 +962,24 @@ func open_tv() -> void:
 	hud.tv_overlay.open()
 
 
+func open_slots(pack := "") -> void:
+	if busy or mode != "main":
+		return
+	_set_mode("slots")
+	hud.slots_overlay.open(sim.coins, pack)
+
+
+func _on_slots_delta(delta_coins: int, msg: String) -> void:
+	sim.coins = maxi(0, sim.coins + delta_coins)
+	if delta_coins > 0:
+		sim.add("fun", 0.06)
+		fx.burst_sparkles(human.chest_global_position())
+	if msg != "":
+		hud.say(msg, 1.8)
+	hud.update_state(sim)
+	save()
+
+
 func close_immersive() -> void:
 	if mode == "dance":
 		close_dance()
@@ -953,7 +990,7 @@ func close_immersive() -> void:
 	if mode == "stargaze":
 		close_stargaze()
 		return
-	if mode not in ["pc", "tv"]:
+	if mode not in ["pc", "tv", "slots"]:
 		return
 	_set_mode("main")
 	_fit_camera()
@@ -1116,6 +1153,9 @@ func _on_pc_game(game_id: String) -> void:
 	elif game_id == "dance":
 		close_immersive()
 		open_dance()
+	elif game_id == "slots":
+		close_immersive()
+		open_slots()
 
 
 # --- Pelota en el patio ------------------------------------------------------------

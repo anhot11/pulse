@@ -13,7 +13,7 @@ const TABS := [["hair", "hair", "Peinado"], ["top", "shirt", "Arriba"], ["bottom
 	["footwear", "shoe", "Calzado"], ["accessories", "glasses", "Accesorios"], ["colors", "palette", "Colores"]]
 ## Eventos que nunca ofrece el armario (identidad fijada en el hospital).
 const LOCKED := ["skin", "eyes", "gender", "base"]
-const HEIGHT := 470.0
+const HEIGHT := 340.0
 
 var _tab := "hair"
 var _st := {}  # estado preparado por main (_wr_state)
@@ -31,19 +31,14 @@ func _ready() -> void:
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 8)
 	add_child(col)
-	# Fila de categorías (desplazable) y botón de cerrar.
+	# Fila de categorías completa (los 9 iconos caben sin recortar contra el botón cerrar).
 	var top := HBoxContainer.new()
-	top.add_theme_constant_override("separation", 6)
-	var ts := ScrollContainer.new()
-	ts.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	ts.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
-	ts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ts.custom_minimum_size.y = 72
+	top.add_theme_constant_override("separation", 4)
 	_tabs_row = HBoxContainer.new()
-	_tabs_row.add_theme_constant_override("separation", 6)
-	ts.add_child(_tabs_row)
-	top.add_child(ts)
-	var close := UiKit.icon_button(Catalog.icon("close"), 64)
+	_tabs_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tabs_row.add_theme_constant_override("separation", 4)
+	top.add_child(_tabs_row)
+	var close := UiKit.icon_button(Catalog.icon("close"), 52)
 	close.pressed.connect(func() -> void: event.emit("close", null))
 	close.set_meta("kind", "close")
 	top.add_child(close)
@@ -94,7 +89,8 @@ func _fill() -> void:
 	UiKit.clear(_tabs_row)
 	for t: Array in TABS:
 		var id: String = t[0]
-		var b := UiKit.icon_button(Catalog.icon(t[1]), 64, id == _tab)
+		var b := UiKit.icon_button(Catalog.icon(t[1]), 52, id == _tab)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.tooltip_text = t[2]
 		b.pressed.connect(func() -> void: select_tab(id))
 		_tabs_row.add_child(b)

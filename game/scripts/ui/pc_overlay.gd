@@ -186,6 +186,8 @@ func _fill_shop() -> void:
 
 
 func _fill_games() -> void:
+	_add_card("Tragaperras (Día y Noche)", "Jala la palanca con 3 rodillos y gana monedas en los packs de Día o Noche.")
+	_body.add_child(UiKit.chip("¡Jugar Tragaperras!", true, func() -> void: launch_game.emit("slots"), Color("f0a038")))
 	_add_card("Bailar en la sala", "Pon música junto a la compu y elige un estilo de baile (carga también clips .fbx importados).")
 	_body.add_child(UiKit.chip("¡Bailar!", true, func() -> void: launch_game.emit("dance"), Color("e070a8")))
 	_add_card("Pelota en el patio", "Sal al patio y consigue monedas dando toques sin dejar caer la pelota.")

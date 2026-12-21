@@ -89,7 +89,7 @@ static func items() -> Dictionary:
 	# --- Abajo ---------------------------------------------------------------------
 	for g in ["f", "m"]:
 		_add(d, g + "_jeans", "Vaqueros", "bottom", g, [_pants("denim", 0.97, 0.27 if g == "f" else 0.25)], ["3a5a9b", "8a6a4f"], {"belt": true})
-		_add(d, g + "_joggers", "Joggers", "bottom", g, [_pants("knit", 0.95, 0.3)], ["5c6370", "f4f1ea"], {"pattern": 5, "belt": true})
+		_add(d, g + "_joggers", "Joggers", "bottom", g, [_pants("knit", 0.95, 0.3)], ["5c6370", "f4f1ea"], {"belt": true})
 	_add(d, "f_shorts", "Shorts", "bottom", "f", [_pants("denim", 0.17, 0.26)], ["4d9de0", "8a6a4f"], {})
 	_add(d, "f_leggings", "Leggings", "bottom", "f", [_pants("lycra", 1.0, 0.33, "tight")], ["1f1f24", "7b2d8b"], {})
 	_add(d, "f_skirt", "Falda", "bottom", "f", [_skirt(-0.5, 0.14)], ["e4572e", "1f1f24"], {"pattern": 2})

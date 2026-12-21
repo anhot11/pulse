@@ -526,6 +526,16 @@ func _check_patio_and_living() -> void:
 	main.hud.tv_overlay.set_channel(2)
 	await _shot("03d_tv")
 	main.close_immersive()
+	# Tragaperras inmersiva (packs de Día y Noche, con icono panty en Noche).
+	main.open_slots("day")
+	await _wait(0.25)
+	if main.hud.top_row.visible or not main.hud.slots_overlay.visible:
+		_fail("al abrir tragaperras no se oculta el HUD")
+	await _shot("03f_tragaperras_dia")
+	main.hud.slots_overlay.set_pack("night")
+	await _wait(0.25)
+	await _shot("03g_tragaperras_noche")
+	main.close_immersive()
 	# Modo Baile en la sala de la compu: oculta HUD principal, cambia estilos y sube diversión.
 	var fun0: float = main.sim.get_need("fun")
 	main.open_dance("pop")
