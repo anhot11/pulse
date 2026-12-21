@@ -107,8 +107,16 @@ def import_into_scene(bpy, path: Path):
 
 def process_file(bpy, src: Path, out_dir: Path, args):
     import_into_scene(bpy, src)
-    meshes = [o for o in bpy.data.objects if o.type == "MESH"]
-    armatures = [o for o in bpy.data.objects if o.type == "ARMATURE"]
+    # Solo mallas del ViewLayer activo; ignora gizmos/widgets del rig (GZM_*, WGT_*).
+    view_objs = set(bpy.context.view_layer.objects)
+    meshes = [
+        o for o in bpy.data.objects
+        if o.type == "MESH"
+        and o in view_objs
+        and not o.name.startswith(("GZM_", "WGT_", "CS_"))
+        and not o.hide_viewport
+    ]
+    armatures = [o for o in bpy.data.objects if o.type == "ARMATURE" and o in view_objs]
     tris_before = total_tris(meshes)
     shape_keys_before = sum(len(o.data.shape_keys.key_blocks) for o in meshes if o.data.shape_keys)
     bones = sum(len(a.data.bones) for a in armatures)
@@ -123,13 +131,18 @@ def process_file(bpy, src: Path, out_dir: Path, args):
                 # Preserva intactos los blendshapes faciales.
                 decimated.append({"mesh": o.name, "skipped": "shape_keys"})
                 continue
-            bpy.ops.object.select_all(action="DESELECT")
-            o.select_set(True)
-            bpy.context.view_layer.objects.active = o
-            mod = o.modifiers.new(name="PulseDecimate", type="DECIMATE")
-            mod.ratio = ratio
-            bpy.ops.object.modifier_apply(modifier=mod.name)
-            decimated.append({"mesh": o.name, "ratio": round(ratio, 3)})
+            if o.data.users > 1:
+                o.data = o.data.copy()
+            try:
+                bpy.ops.object.select_all(action="DESELECT")
+                o.select_set(True)
+                bpy.context.view_layer.objects.active = o
+                mod = o.modifiers.new(name="PulseDecimate", type="DECIMATE")
+                mod.ratio = ratio
+                bpy.ops.object.modifier_apply(modifier=mod.name)
+                decimated.append({"mesh": o.name, "ratio": round(ratio, 3)})
+            except RuntimeError as exc:
+                decimated.append({"mesh": o.name, "skipped": str(exc)[:120]})
 
     resized_tex = resize_images(bpy, args.max_tex)
     tris_after = total_tris(meshes)
@@ -137,9 +150,16 @@ def process_file(bpy, src: Path, out_dir: Path, args):
 
     out_dir.mkdir(parents=True, exist_ok=True)
     out_glb = out_dir / (src.stem.lower().replace(" ", "_") + ".glb")
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in meshes + armatures:
+        try:
+            o.select_set(True)
+        except RuntimeError:
+            pass
     bpy.ops.export_scene.gltf(
         filepath=str(out_glb),
         export_format="GLB",
+        use_selection=True,
         export_apply=False,
         export_texcoords=True,
         export_normals=True,
