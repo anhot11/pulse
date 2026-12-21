@@ -20,6 +20,7 @@ signal enter_stargaze
 signal slots_delta(delta_coins: int, msg: String)
 signal dance_picked(style_id: String)
 signal gym_picked(style_id: String)
+signal gym_pulse
 signal gesture_picked(id: String)
 signal shop_buy(item_id: String, price: int)
 signal pc_game(game_id: String)
@@ -41,6 +42,7 @@ var mode_bar: PanelContainer
 var mode_hint: Label
 var mode_button: Button
 var mode_alt_button: Button
+var mode_meter: ProgressBar
 var score_label: Label
 var food_tray: PanelContainer
 var food_cards := {}
@@ -78,6 +80,10 @@ var patio_exit_bar: PanelContainer
 var _patio_exit_lbl: Label
 var _gym_scroll: ScrollContainer
 var _gym_row: HBoxContainer
+var _gym_meter_box: Control
+var _gym_track: Panel
+var _gym_cursor: ColorRect
+var _gym_combo_lbl: Label
 var _gym_style := "workout"
 var _dance_row: HBoxContainer
 var _dance_style := "pop"
@@ -496,6 +502,23 @@ func _build_mode_bar() -> PanelContainer:
 	mode_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	mode_hint.add_theme_font_size_override("font_size", 28)
 	box.add_child(mode_hint)
+	mode_meter = ProgressBar.new()
+	mode_meter.min_value = 0.0
+	mode_meter.max_value = 1.0
+	mode_meter.value = 0.0
+	mode_meter.show_percentage = false
+	mode_meter.custom_minimum_size = Vector2(280, 18)
+	mode_meter.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var mm_bg := StyleBoxFlat.new()
+	mm_bg.bg_color = Color(0.2, 0.2, 0.25, 0.25)
+	mm_bg.set_corner_radius_all(9)
+	var mm_fg := StyleBoxFlat.new()
+	mm_fg.bg_color = Color("52b76b")
+	mm_fg.set_corner_radius_all(9)
+	mode_meter.add_theme_stylebox_override("background", mm_bg)
+	mode_meter.add_theme_stylebox_override("fill", mm_fg)
+	mode_meter.visible = false
+	box.add_child(mode_meter)
 	var btns := HBoxContainer.new()
 	btns.alignment = BoxContainer.ALIGNMENT_CENTER
 	btns.add_theme_constant_override("separation", 10)
@@ -664,13 +687,17 @@ func set_mode(mode: String) -> void:
 	dance_bar.visible = mode == "dance"
 	patio_exit_bar.visible = mode in ["gym", "stargaze"]
 	if mode == "gym":
-		_patio_exit_lbl.text = "Gym exterior · ¡A entrenar!"
+		_patio_exit_lbl.text = "Gym exterior · ¡Sigue la zona verde!"
 		if _gym_scroll:
 			_gym_scroll.visible = true
+		if _gym_meter_box:
+			_gym_meter_box.visible = true
 	elif mode == "stargaze":
 		_patio_exit_lbl.text = "Mirando las estrellas…"
 		if _gym_scroll:
 			_gym_scroll.visible = false
+		if _gym_meter_box:
+			_gym_meter_box.visible = false
 	food_tray.visible = mode == "food"
 	mode_bar.visible = mode in ["bath", "play", "sleep", "eat"]
 	wardrobe_panel.visible = mode == "wardrobe"
@@ -700,6 +727,8 @@ func set_mode(mode: String) -> void:
 			mode_button.text = "Parar"
 	if mode_alt_button:
 		mode_alt_button.visible = mode == "sleep"
+	if mode_meter:
+		mode_meter.visible = mode == "eat"
 
 
 func mode() -> String:
@@ -895,6 +924,44 @@ func _build_patio_exit_bar() -> PanelContainer:
 	_gym_row.add_theme_constant_override("separation", 8)
 	_gym_scroll.add_child(_gym_row)
 	col.add_child(_gym_scroll)
+	# Medidor rítmico interactivo del gym (zona verde central + cursor móvil + ¡IMPULSO!).
+	var gbox := VBoxContainer.new()
+	gbox.add_theme_constant_override("separation", 6)
+	var grow := HBoxContainer.new()
+	grow.add_theme_constant_override("separation", 10)
+	_gym_track = Panel.new()
+	_gym_track.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_gym_track.custom_minimum_size = Vector2(220, 32)
+	var tr_sb := StyleBoxFlat.new()
+	tr_sb.bg_color = Color(0.14, 0.16, 0.22, 0.8)
+	tr_sb.set_corner_radius_all(14)
+	_gym_track.add_theme_stylebox_override("panel", tr_sb)
+	var sweet := ColorRect.new()
+	sweet.color = Color("4ccf6b")
+	sweet.anchor_left = 0.36
+	sweet.anchor_right = 0.64
+	sweet.anchor_top = 0.12
+	sweet.anchor_bottom = 0.88
+	sweet.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_gym_track.add_child(sweet)
+	_gym_cursor = ColorRect.new()
+	_gym_cursor.color = Color.WHITE
+	_gym_cursor.size = Vector2(12, 32)
+	_gym_cursor.position = Vector2(104, 0)
+	_gym_cursor.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_gym_track.add_child(_gym_cursor)
+	grow.add_child(_gym_track)
+	var pulse_btn := UiKit.chip("¡IMPULSO!", true, func() -> void: gym_pulse.emit(), Color("e86b3a"))
+	pulse_btn.add_theme_font_size_override("font_size", 21)
+	grow.add_child(pulse_btn)
+	gbox.add_child(grow)
+	_gym_combo_lbl = UiKit.small("Reps: 0 · Combo: x0")
+	_gym_combo_lbl.add_theme_font_size_override("font_size", 20)
+	_gym_combo_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	gbox.add_child(_gym_combo_lbl)
+	_gym_meter_box = gbox
+	_gym_meter_box.visible = false
+	col.add_child(_gym_meter_box)
 	card.add_child(col)
 	card.visible = false
 	set_gym_style(_gym_style)
@@ -913,6 +980,23 @@ func set_gym_style(id: String) -> void:
 		b.mouse_filter = Control.MOUSE_FILTER_PASS
 		b.add_theme_font_size_override("font_size", 21)
 		_gym_row.add_child(b)
+
+
+func set_eat_meter(progress: float, ready: bool) -> void:
+	if mode_meter == null:
+		return
+	mode_meter.value = clampf(progress, 0.0, 1.0)
+	var fg := mode_meter.get_theme_stylebox("fill") as StyleBoxFlat
+	if fg:
+		fg.bg_color = Color("ffb02e") if ready else Color("52b76b")
+
+
+func set_gym_cursor(u: float, reps: int, combo: int) -> void:
+	if _gym_cursor and _gym_track and _gym_track.size.x > 16.0:
+		_gym_cursor.position.x = clampf(u, 0.0, 1.0) * (_gym_track.size.x - _gym_cursor.size.x)
+		_gym_cursor.size.y = _gym_track.size.y
+	if _gym_combo_lbl:
+		_gym_combo_lbl.text = "Reps: %d · Combo: x%d" % [reps, combo]
 
 
 # --- Barra de cuartos --------------------------------------------------------------

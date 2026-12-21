@@ -226,6 +226,36 @@ func burst_sparkles(at: Vector3) -> void:
 	sparkles.emitting = true
 
 
+## Anillo rápido de impacto cómico (nalgada) con chispas según humor.
+func burst_impact(at: Vector3, angry := false) -> void:
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.04
+	torus.outer_radius = 0.065
+	torus.rings = 16
+	torus.ring_segments = 8
+	ring.mesh = torus
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color("ff4d4d") if angry else Color("ff94c2")
+	mat.albedo_color.a = 0.9
+	ring.material_override = mat
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(ring)
+	ring.global_position = at
+	ring.scale = Vector3.ONE * 0.4
+	var cam := get_viewport().get_camera_3d()
+	if cam:
+		ring.look_at(cam.global_position, Vector3.UP)
+		ring.rotate_object_local(Vector3.RIGHT, PI * 0.5)
+	var tw := create_tween()
+	tw.tween_property(ring, "scale", Vector3.ONE * 2.6, 0.36).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.parallel().tween_property(mat, "albedo_color:a", 0.0, 0.42)
+	tw.tween_callback(ring.queue_free)
+	burst_sparkles(at)
+
+
 func _make_steam() -> CPUParticles3D:
 	var p := CPUParticles3D.new()
 	var q := QuadMesh.new()

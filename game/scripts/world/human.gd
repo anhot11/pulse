@@ -113,6 +113,7 @@ var _react_side := "r"
 var _react_t := 0.0
 var _react_dur := 1.0
 var _react_point := Vector3.ZERO
+var _spank_mood := "shy"
 ## Máximo traspaso (m) del codo, antebrazo o muñeca dentro del tronco/cabeza en el
 ## último frame (0 = limpio). Lo mide el autotest.
 var arm_clip := 0.0
@@ -774,6 +775,16 @@ func react(zone: String, side: String, point_global: Vector3, duration := 1.3, b
 		_happy = maxf(_happy, 0.8)
 
 
+## Reacción dedicada de nalgada con impulso fuerte en glúteos y estado de humor.
+func react_spank(side: String, point_global: Vector3, mood_kind: String) -> void:
+	_spank_mood = mood_kind
+	react("spank", side, point_global, 1.35, false)
+	if _jig_v.has("glute"):
+		_jig_v["glute"] = (_jig_v["glute"] as Vector3) + Vector3(0.0, 0.18, -0.85)
+	if mood_kind == "happy":
+		_happy = maxf(_happy, 0.95)
+
+
 ## Intensidad (0..1) de la reacción en curso: entra rápido y se va suave.
 func _react_env() -> float:
 	if _react_t <= 0.0 or react_zone == "":
@@ -814,6 +825,22 @@ func _react_wrist(side: String, sh: Vector3, L: float, s: float, head: Vector3) 
 		"leg":
 			# Brazos algo abiertos para mantener el equilibrio.
 			return sh + _frame(side, Vector3(0.42, -0.75, 0.15) * L)
+		"spank":
+			var pel := _P[_bones.get("pelvis", 0)]
+			match _spank_mood:
+				"angry":
+					# Manos en la cintura, molesto.
+					return pel + _left * s * 0.24 + _up * 0.04 + _fwd * 0.02
+				"happy":
+					# Salto juguetón levantando un poco las manos.
+					return sh + _frame(side, Vector3(0.32, 0.25, 0.35) * L)
+				"tired":
+					return sh + _frame(side, Vector3(0.28, -0.85, 0.05) * L)
+				_:
+					# Sonrojo: la mano del lado tocado va hacia atrás y la otra al pecho/cara.
+					if mine:
+						return pel - _fwd * 0.14 + _left * s * 0.16 - _up * 0.02
+					return head + _left * s * 0.11 + _fwd * 0.09 - _up * 0.04
 	return Vector3.INF
 
 
@@ -1210,6 +1237,26 @@ func _update_face(delta: float) -> void:
 				target["smile"] = lerpf(target["smile"], 0.95, re)
 				target["brows_up"] = maxf(target["brows_up"], 0.5 * re)
 				mouth = maxf(mouth, (0.3 + sin(_t * 18.0) * 0.12) * re)
+			"spank":
+				match _spank_mood:
+					"angry":
+						target["frown"] = maxf(target["frown"], 0.85 * re)
+						target["smile"] = lerpf(target["smile"], 0.0, re)
+						target["brows_up"] = 0.0
+						mouth = maxf(mouth, 0.25 * re)
+					"tired":
+						target["frown"] = maxf(target["frown"], 0.55 * re)
+						target["brows_sad"] = maxf(target["brows_sad"], 0.65 * re)
+						target["smile"] = lerpf(target["smile"], 0.0, re)
+					"happy":
+						target["smile"] = lerpf(target["smile"], 0.95, re)
+						target["brows_up"] = maxf(target["brows_up"], 0.55 * re)
+						mouth = maxf(mouth, 0.38 * re)
+					_:
+						target["brows_up"] = maxf(target["brows_up"], 0.7 * re)
+						target["pucker"] = 0.35 * re
+						target["smile"] = lerpf(target["smile"], 0.35, re)
+						mouth = maxf(mouth, 0.2 * re)
 			_:
 				target["smile"] = lerpf(target["smile"], 0.7, re)
 				mouth = maxf(mouth, (0.15 + sin(_t * 16.0) * 0.08) * re)
@@ -1232,6 +1279,8 @@ func _update_face(delta: float) -> void:
 		target["smile"] = maxf(target["smile"], 0.4)
 	if re > 0.0 and pose != Pose.SLEEP:
 		var shut: float = {"head": 0.9, "face": 1.0, "belly": 0.7, "side": 0.7, "shoulders": 0.5}.get(react_zone, 0.25)
+		if react_zone == "spank" and _spank_mood == "tired":
+			shut = 0.55
 		closed = maxf(closed, shut * re)
 	target["blink_L"] = closed
 	target["blink_R"] = closed
@@ -1339,6 +1388,20 @@ var _pelvis_off := Vector3.ZERO
 func _update_skeleton(delta: float) -> void:
 	var own := {}
 	var sleeping := pose == Pose.SLEEP
+	# Si hay un clip externo de Mixamo activo, aplica el retargeting matemático limpio
+	# (sin sumar poses procedurales encima que deforman hombros o brazos).
+	if action in ["dance", "workout", "gesture"] and _clip_active and _active_clip_path != "":
+		dance_t += delta
+		if action == "gesture":
+			_gesture_left -= delta
+			if _gesture_left <= 0.0:
+				set_action("")
+		var clip_res := ClipPlayer.sample(_active_clip_path, dance_t)
+		if not clip_res.is_empty() and not (clip_res["bones"] as Dictionary).is_empty():
+			_physics(delta)
+			_update_secondary(delta)
+			_apply_clip_pose(clip_res)
+			return
 	var breath := sin(_t * TAU / (5.5 if sleeping else 3.8))
 	var w := _walk_amount
 	var ph := _walk_phase
@@ -1372,6 +1435,10 @@ func _update_skeleton(delta: float) -> void:
 				"side":
 					roll = rs * 0.15 * re  # se aparta del lado tocado
 					lean += 0.07 * re
+				"spank":
+					_pelvis_off += _fwd * 0.045 * re + _up * 0.025 * sin(re * PI)
+					lean -= 0.14 * re
+					_add(own, "spine_02", Quaternion(_up, -rs * 0.25 * re))
 			if react_zone in ["belly", "side"]:
 				_add(own, "spine_03", Quaternion(_up, sin(_t * 14.0) * 0.06 * re))
 			if react_zone in ["shoulders", "side"] and _has("clavicle_" + _react_side):
@@ -1473,6 +1540,10 @@ func _update_skeleton(delta: float) -> void:
 				if react_bath:
 					# Brazo levantado: la cabeza se aparta un poco hacia el otro lado.
 					_add(own, "head", Quaternion(_fwd, hs * 0.1 * hre) * Quaternion(_up, -hs * 0.15 * hre))
+			"spank":
+				# Gira la cabeza sobre el hombro hacia el jugador.
+				_add(own, "neck_01", Quaternion(_up, -hs * 0.35 * hre))
+				_add(own, "head", Quaternion(_up, -hs * 0.55 * hre) * Quaternion(_left, -0.06 * hre))
 
 	_physics(delta)
 	_update_secondary(delta)
@@ -1485,24 +1556,55 @@ func _update_skeleton(delta: float) -> void:
 	_update_arms(own, delta)
 	if not sleeping or sit > 0.001:
 		_update_legs(own)
-	# Si hay un clip externo de Mixamo activo (baile, gym o gesto), aplica sus rotaciones retargeteadas.
-	if action in ["dance", "workout", "gesture"] and _clip_active and _active_clip_path != "":
-		var deltas := ClipPlayer.sample(_active_clip_path, dance_t)
-		for bn: String in deltas:
-			_add(own, bn, deltas[bn])
 	_fk(own, _pelvis_off)
-	# Mantiene el pie más bajo apoyado al suelo durante bailes/gym/gestos Mixamo.
-	if action in ["dance", "workout", "gesture"] and _clip_active and _has("foot_l") and _has("foot_r"):
+	_write_pose(_pelvis_off)
+	_measure_a_pose()
+
+
+## Aplica un fotograma retargeteado de ClipPlayer (marco anatómico -> MakeHuman A-pose)
+## y fija el pie más bajo al suelo para que nunca flote.
+func _apply_clip_pose(clip_res: Dictionary) -> void:
+	var bones: Dictionary = clip_res["bones"]
+	var tgt_q := Basis(_left, _up, _fwd).get_rotation_quaternion().normalized()
+	var tgt_inv := tgt_q.inverse()
+	var align_l := Quaternion.IDENTITY
+	var align_r := Quaternion.IDENTITY
+	var l_src: Vector3 = clip_res.get("l_arm_dir", Vector3.ZERO)
+	var r_src: Vector3 = clip_res.get("r_arm_dir", Vector3.ZERO)
+	if l_src.length_squared() > 0.5 and _has("upperarm_l") and _has("lowerarm_l"):
+		var tgt_l := (tgt_inv * (_ro("lowerarm_l") - _ro("upperarm_l")).normalized()).normalized()
+		align_l = Quaternion(tgt_l, l_src).normalized()
+	if r_src.length_squared() > 0.5 and _has("upperarm_r") and _has("lowerarm_r"):
+		var tgt_r := (tgt_inv * (_ro("lowerarm_r") - _ro("upperarm_r")).normalized()).normalized()
+		align_r = Quaternion(tgt_r, r_src).normalized()
+	var pel: int = _bones.get("pelvis", -1)
+	for idx in _order:
+		var p := _parent[idx]
+		var bn := skeleton.get_bone_name(idx)
+		if bones.has(bn):
+			var t_anat: Quaternion = bones[bn]
+			if bn == "upperarm_l" or bn == "lowerarm_l" or bn == "hand_l":
+				t_anat = (t_anat * align_l).normalized()
+			elif bn == "upperarm_r" or bn == "lowerarm_r" or bn == "hand_r":
+				t_anat = (t_anat * align_r).normalized()
+			_T[idx] = (tgt_q * t_anat * tgt_inv).normalized()
+		else:
+			_T[idx] = _T[p] if p >= 0 else Quaternion.IDENTITY
+		if p < 0:
+			_P[idx] = _rest_o[idx]
+		else:
+			_P[idx] = _P[p] + _T[p] * (_rest_o[idx] - _rest_o[p])
+	var poff := Vector3.ZERO
+	if _has("foot_l") and _has("foot_r"):
 		var min_fy := minf(_P[_bones["foot_l"]].y, _P[_bones["foot_r"]].y)
 		var rest_fy := minf(_rest_o[_bones["foot_l"]].y, _rest_o[_bones["foot_r"]].y)
-		if min_fy > rest_fy + 0.01:
-			var grounded_off := _pelvis_off
-			grounded_off.y -= (min_fy - rest_fy)
-			_fk(own, grounded_off)
-			_write_pose(grounded_off)
-			_measure_a_pose()
-			return
-	_write_pose(_pelvis_off)
+		var dy := min_fy - rest_fy
+		poff = Vector3(0.0, -dy, 0.0)
+		for idx in _order:
+			_P[idx].y -= dy
+	if pel >= 0:
+		_P[pel] = _P[pel]
+	_write_pose(poff)
 	_measure_a_pose()
 
 
@@ -1988,6 +2090,26 @@ func _update_eat(delta: float) -> void:
 		_eat_t = -1.0
 		pose = Pose.IDLE
 		eat_finished.emit()
+
+
+## Participación activa al comer: si el jugador toca al acercar o morder, da un bocado
+## perfecto; si está masticando, acelera el ritmo.
+func boost_bite() -> String:
+	if _eat_t < 0.0:
+		return ""
+	var st := _eat_stage()
+	if st == "lift" or st == "bite":
+		var cycle := EAT_LIFT + EAT_BITE + EAT_CHEW
+		var t_rel := _eat_t - EAT_REACH
+		var k := fmod(t_rel, cycle)
+		if st == "lift" and k > EAT_LIFT * 0.25:
+			_eat_t += (EAT_LIFT - k) + 0.02
+		_chew = EAT_CHEW + EAT_LIFT
+		return "perfect"
+	if st == "chew":
+		_eat_t += 0.45
+		return "chew"
+	return "wait"
 
 
 ## Punto justo delante de la boca al que se lleva la comida.

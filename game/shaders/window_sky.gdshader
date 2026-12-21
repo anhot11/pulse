@@ -1,8 +1,8 @@
 shader_type spatial;
 render_mode unshaded, cull_disabled;
-// Cielo exterior vivo visto por todas las ventanas y detrás del patio:
-// degradado según la hora, nubes en movimiento, sol/luna, estrellas nocturnas,
-// rayas finas de lluvia, granizo y destellos de relámpago.
+// Cielo exterior vivo visto por TODAS las ventanas y detrás del patio:
+// degradado según la hora, horizonte suave en ventanas interiores, nubes en
+// movimiento, sol/luna, estrellas nocturnas, rayas de lluvia, granizo y relámpagos.
 
 uniform vec3 top_color : source_color = vec3(0.45, 0.70, 0.98);
 uniform vec3 bottom_color : source_color = vec3(0.90, 0.96, 1.0);
@@ -27,10 +27,10 @@ float sky_noise(vec2 p) {
 	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-float clouds(vec2 p, float t) {
-	vec2 q = vec2(p.x * 0.55 + t * 0.04, p.y * 0.9);
-	float n = sky_noise(q) * 0.6 + sky_noise(q * 2.1 + vec2(4.2, 1.7)) * 0.3 + sky_noise(q * 4.3) * 0.1;
-	return smoothstep(0.46, 0.78, n);
+float clouds(vec2 p, float t, float freq) {
+	vec2 q = vec2(p.x * freq + t * 0.055, p.y * (freq * 1.15));
+	float n = sky_noise(q) * 0.58 + sky_noise(q * 2.2 + vec2(4.2, 1.7)) * 0.28 + sky_noise(q * 4.5) * 0.14;
+	return smoothstep(0.42, 0.72, n);
 }
 
 float rain_layer(vec2 p, float t, float density) {
@@ -56,39 +56,62 @@ float hail_layer(vec2 p, float t) {
 
 void fragment() {
 	vec3 wp = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	float k = clamp((wp.y - sky_bottom) / max(sky_top - sky_bottom, 0.01), 0.0, 1.0);
+	float span = max(sky_top - sky_bottom, 0.01);
+	bool is_win = span < 4.0;
+	float k = clamp((wp.y - sky_bottom) / span, 0.0, 1.0);
 	vec3 c = mix(bottom_color, top_color, pow(k, 0.85));
 	float luma = dot(top_color, vec3(0.299, 0.587, 0.114));
 	float night_amt = clamp(1.0 - luma * 3.0, 0.0, 1.0);
 	vec2 p = vec2(wp.x + wp.z * 0.25, wp.y);
 
-	// Nubes en movimiento claramente visibles también en las ventanas interiores.
-	float cl = clouds(p, TIME) * smoothstep(0.0, 0.18, k);
-	vec3 cl_col = mix(vec3(1.0, 0.99, 0.97), vec3(0.38, 0.43, 0.52), rain * 0.85);
-	cl_col = mix(cl_col, vec3(0.18, 0.22, 0.34), night_amt * 0.8);
-	c = mix(c, cl_col, cl * (0.68 + 0.28 * rain));
-	// Halo cálido de sol en días despejados.
-	if (night_amt < 0.3 && rain < 0.35) {
-		float sun = smoothstep(0.58, 0.0, length(vec2(fract(p.x * 0.15) - 0.55, k - 0.48)));
-		c = mix(c, vec3(1.0, 0.95, 0.78), sun * 0.32 * (1.0 - rain));
+	// Nubes bien definidas (mayor frecuencia en ventanas interiores de ~1 m).
+	float cfreq = is_win ? 1.55 : 0.48;
+	float cl = clouds(p, TIME, cfreq) * smoothstep(is_win ? 0.16 : 0.05, is_win ? 0.36 : 0.22, k);
+	vec3 cl_col = mix(vec3(1.0, 0.99, 0.97), vec3(0.32, 0.37, 0.46), rain * 0.88);
+	cl_col = mix(cl_col, vec3(0.18, 0.22, 0.34), night_amt * 0.82);
+	c = mix(c, cl_col, cl * (0.78 + 0.2 * rain));
+
+	// Disco solar cálido de día o luna suave de noche.
+	if (rain < 0.45) {
+		float ox = is_win ? (fract(wp.x * 0.35 + 0.2) - 0.65) * 1.4 : (fract(p.x * 0.12) - 0.58);
+		float d_orb = length(vec2(ox, k - (is_win ? 0.68 : 0.52)));
+		if (night_amt < 0.3) {
+			float sun_disc = smoothstep(0.16, 0.05, d_orb);
+			float sun_halo = smoothstep(0.5, 0.0, d_orb);
+			c = mix(c, vec3(1.0, 0.95, 0.74), sun_halo * 0.32 * (1.0 - rain * 2.0));
+			c = mix(c, vec3(1.0, 0.98, 0.88), sun_disc * 0.92 * (1.0 - rain * 2.0));
+		} else {
+			float moon = smoothstep(0.12, 0.06, d_orb);
+			c = mix(c, vec3(0.95, 0.96, 0.88), moon * night_amt * (1.0 - rain * 2.0));
+		}
 	}
 
-	// Estrellas visibles a través de las ventanas cuando es de noche y no llueve.
+	// Estrellas visibles de noche y sin lluvia.
 	if (night_amt > 0.25 && rain < 0.4) {
-		vec2 sp = floor(p * 18.0);
+		vec2 sp = floor(p * (is_win ? 22.0 : 14.0));
 		float sh = sky_hash(sp);
 		float tw = 0.6 + 0.4 * sin(TIME * 2.5 + sh * 40.0);
-		float star = step(0.972, sh) * tw * smoothstep(0.35, 0.7, k);
-		c += vec3(0.95, 0.95, 1.0) * star * night_amt * (1.0 - rain * 2.0);
+		float star = step(0.968, sh) * tw * smoothstep(0.28, 0.62, k);
+		c += vec3(0.96, 0.97, 1.0) * star * night_amt * (1.0 - rain * 2.0);
+	}
+
+	// Silueta suave de colina lejana al pie de las ventanas interiores.
+	if (is_win) {
+		float hill = 0.13 + 0.04 * sin(wp.x * 2.4 + 0.9) + 0.025 * cos(wp.x * 5.2);
+		if (k < hill) {
+			vec3 hcol = mix(vec3(0.26, 0.48, 0.24), vec3(0.08, 0.13, 0.20), night_amt * 0.85);
+			hcol = mix(hcol, vec3(0.24, 0.30, 0.34), rain * 0.45);
+			c = hcol;
+		}
 	}
 
 	// Lluvia exterior nítida en dos planos de profundidad.
 	if (rain > 0.001) {
-		float r = rain_layer(p, TIME, 0.58) + rain_layer(p * 1.65 + vec2(3.1, 0.0), TIME * 1.25, 0.42) * 0.65;
-		c = mix(c, vec3(0.84, 0.91, 1.0), clamp(r, 0.0, 1.0) * 0.72 * rain);
+		float r = rain_layer(p, TIME, 0.62) + rain_layer(p * 1.65 + vec2(3.1, 0.0), TIME * 1.25, 0.45) * 0.65;
+		c = mix(c, vec3(0.86, 0.92, 1.0), clamp(r, 0.0, 1.0) * 0.78 * rain);
 	}
 	if (hail > 0.001) {
-		c = mix(c, vec3(0.97, 0.99, 1.0), hail_layer(p, TIME) * 0.88 * hail);
+		c = mix(c, vec3(0.97, 0.99, 1.0), hail_layer(p, TIME) * 0.9 * hail);
 	}
 	c = mix(c, vec3(0.96, 0.98, 1.0), clamp(flash, 0.0, 1.0) * 0.9);
 	ALBEDO = c;

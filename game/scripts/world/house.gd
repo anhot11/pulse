@@ -9,6 +9,7 @@ const WALL_SHADER := preload("res://shaders/wall.gdshader")
 const TILE_SHADER := preload("res://shaders/tiles.gdshader")
 const SHADOW_SHADER := preload("res://shaders/contact_shadow.gdshader")
 const SKY_SHADER := preload("res://shaders/window_sky.gdshader")
+const GRASS_SHADER := preload("res://shaders/grass.gdshader")
 
 const ROOMS := ["bath", "bedroom", "living", "kitchen", "patio"]
 const ROOM_NAMES := {"bath": "Baño", "bedroom": "Dormitorio", "living": "Sala", "kitchen": "Cocina", "patio": "Patio"}
@@ -94,6 +95,7 @@ var sky_event_count := 0
 var _windows: Array[ShaderMaterial] = []
 ## Todo lo que muestra el exterior: ventanas y fondo del porche.
 var _skies: Array[ShaderMaterial] = []
+var _grass_mat: ShaderMaterial
 var _lamp_mats: Array[StandardMaterial3D] = []
 var _cover := 0.0
 var _blanket_x0 := -0.45
@@ -426,6 +428,8 @@ func _window(x: float, y: float, w: float, h: float) -> void:
 	_box(Vector3(w + 0.15, h + 0.15, 0.06), frame_mat, Vector3(x, y, BACK_Z + 0.02))
 	var glass_mat := ShaderMaterial.new()
 	glass_mat.shader = SKY_SHADER
+	glass_mat.set_shader_parameter("sky_bottom", y - h * 0.55)
+	glass_mat.set_shader_parameter("sky_top", y + h * 0.55)
 	_windows.append(glass_mat)
 	_skies.append(glass_mat)
 	glass_mat.set_meta("light_at", Vector3(x, y, BACK_Z))
@@ -1020,57 +1024,65 @@ func _build_kitchen(cx: float) -> void:
 # --- Patio exterior: juegos, macetas y clima real ---------------------------------
 
 func _build_patio(cx: float) -> void:
-	# Suelo exterior: césped con textura orgánica + losas de piedra PBR.
+	# Suelo exterior: césped procedural en espacio del mundo (cero mosaico repetitivo).
 	var grass := PlaneMesh.new()
 	grass.size = Vector2(HALF * 2.0 + 0.8, 7.2)
-	var grass_mat := _pbr_mat(Color("5d9c4f"), "stone", 0.96, 2.2, 0.28)
-	_add(grass, grass_mat, Vector3(cx, 0.0, BACK_Z + 3.5))
+	_grass_mat = ShaderMaterial.new()
+	_grass_mat.shader = GRASS_SHADER
+	_add(grass, _grass_mat, Vector3(cx, 0.0, BACK_Z + 3.5))
 	var stone := _pbr_mat(Color("c9c0b2"), "stone", 0.88, 1.4, 1.1)
 	for i in 4:
 		_box(Vector3(0.55, 0.018, 0.5), stone, Vector3(cx - 1.6 + i * 0.72, 0.009, 0.0))
 	# Cielo exterior alto (cubre TODO al mirar arriba en modo estrellas, sin hueco azul).
 	var sky := PlaneMesh.new()
-	sky.size = Vector2(HALF * 2.0 + 6.0, 18.0)
+	sky.size = Vector2(HALF * 2.0 + 10.0, 20.0)
 	sky.orientation = PlaneMesh.FACE_Z
 	var sky_mat := ShaderMaterial.new()
 	sky_mat.shader = SKY_SHADER
 	sky_mat.set_shader_parameter("sky_bottom", 0.0)
 	sky_mat.set_shader_parameter("sky_top", 12.0)
 	_skies.append(sky_mat)
-	_add(sky, sky_mat, Vector3(cx, 8.6, BACK_Z - 2.6))
-	# Fondo escénico detrás de la valla (colinas verdes, árboles y siluetas de casas).
-	var hill_m := _pbr_mat(Color("4f8449"), "stone", 0.98, 2.6, 0.22)
-	var hill_far := _pbr_mat(Color("5c8d72"), "stone", 0.98, 3.0, 0.18)
-	_sphere(2.8, hill_m, Vector3(cx - 1.6, -1.2, BACK_Z - 1.6), Vector3(1.5, 0.85, 0.6))
-	_sphere(2.6, hill_m, Vector3(cx + 1.8, -1.1, BACK_Z - 1.7), Vector3(1.4, 0.82, 0.6))
-	_sphere(3.4, hill_far, Vector3(cx + 0.1, -1.0, BACK_Z - 2.2), Vector3(1.6, 0.9, 0.55))
-	# Árboles lejanos variados en altura, tono y separación (no pegados ni repetitivos).
-	var trunk_m := _pbr_mat(Color("6c4c34"), "wood", 0.92, 1.0, 1.0)
-	var tree_defs := [
-		[-2.45, -2.15, 2.2, 0.72, Color("3c7640")],
-		[-0.95, -2.55, 1.65, 0.52, Color("4d8f4b")],
-		[0.85, -2.75, 2.55, 0.80, Color("35693c")],
-		[2.35, -2.2, 1.9, 0.60, Color("53924f")],
-	]
-	for td: Array in tree_defs:
-		var tx: float = cx + float(td[0])
-		var tz: float = BACK_Z + float(td[1])
-		var th: float = float(td[2])
-		var tr: float = float(td[3])
-		_cyl(0.07, 0.11, th, trunk_m, Vector3(tx, th * 0.5, tz))
-		_sphere(tr, _pbr_mat(td[4], "stone", 0.95, 2.8, 0.2), Vector3(tx, th + tr * 0.35, tz), Vector3(1.15, 0.95, 0.9))
-		_sphere(tr * 0.65, _pbr_mat((td[4] as Color).lightened(0.08), "stone", 0.95, 2.8, 0.18), Vector3(tx + tr * 0.42, th + tr * 0.12, tz + 0.15), Vector3(1.0, 0.85, 0.9))
-	# Valla de madera con textura PBR real y seto frondoso al fondo.
+	_add(sky, sky_mat, Vector3(cx, 9.5, BACK_Z - 4.4))
+	# Fondo escénico lejano sin repetición: colinas mate suaves + siluetas variadas.
+	_sphere(3.1, _mat(Color("4c7f47"), 0.96), Vector3(cx - 2.2, -1.25, BACK_Z - 2.9), Vector3(1.5, 0.75, 0.65))
+	_sphere(2.8, _mat(Color("5b8e53"), 0.96), Vector3(cx + 2.3, -1.15, BACK_Z - 3.1), Vector3(1.45, 0.78, 0.65))
+	_sphere(4.2, _mat(Color("5a8a74"), 0.97), Vector3(cx + 0.15, -1.1, BACK_Z - 3.9), Vector3(1.7, 0.82, 0.5))
+	# Árboles lejanos (z = -2.6..-3.8) con 3 siluetas distintas: ciprés, roble y arbolito.
+	var trunk_m := _mat(Color("6c4c34"), 0.94)
+	# Ciprés alto a la izquierda-atrás.
+	var c1 := Vector3(cx - 2.6, 0.0, BACK_Z - 2.8)
+	_cyl(0.06, 0.1, 1.2, trunk_m, c1 + Vector3(0, 0.6, 0))
+	_cyl(0.18, 0.58, 1.5, _mat(Color("2f6038"), 0.95), c1 + Vector3(0, 1.85, 0), null, 10)
+	_cyl(0.04, 0.42, 1.4, _mat(Color("3b7444"), 0.95), c1 + Vector3(0, 2.95, 0), null, 10)
+	# Roble irregular al centro-atrás, lejos de la valla.
+	var o1 := Vector3(cx - 0.8, 0.0, BACK_Z - 3.55)
+	_cyl(0.09, 0.13, 2.1, trunk_m, o1 + Vector3(0, 1.05, 0))
+	_sphere(0.68, _mat(Color("3c7640"), 0.94), o1 + Vector3(0.0, 2.45, 0.0), Vector3(1.3, 0.85, 0.95))
+	_sphere(0.46, _mat(Color("4e8f4b"), 0.94), o1 + Vector3(0.55, 2.15, 0.2), Vector3(1.05, 0.8, 0.9))
+	_sphere(0.42, _mat(Color("36693a"), 0.94), o1 + Vector3(-0.5, 2.25, -0.1), Vector3(1.1, 0.78, 0.85))
+	# Arbolito lejano con copa ligera a la derecha-atrás.
+	var s1 := Vector3(cx + 1.15, 0.0, BACK_Z - 3.25)
+	_cyl(0.05, 0.08, 1.4, trunk_m, s1 + Vector3(0, 0.7, 0))
+	_sphere(0.5, _mat(Color("5d9a54"), 0.93), s1 + Vector3(0.0, 1.65, 0.0), Vector3(1.05, 0.92, 0.95))
+	_sphere(0.14, _mat(Color("f598b5"), 0.8), s1 + Vector3(0.28, 1.82, 0.3))
+	_sphere(0.11, _mat(Color("ffd9e4"), 0.8), s1 + Vector3(-0.22, 1.68, 0.35))
+	# Pino / ciprés lejano extremo derecho.
+	var c2 := Vector3(cx + 2.75, 0.0, BACK_Z - 2.95)
+	_cyl(0.07, 0.11, 1.3, trunk_m, c2 + Vector3(0, 0.65, 0))
+	_cyl(0.14, 0.56, 1.65, _mat(Color("33633c"), 0.95), c2 + Vector3(0, 2.0, 0), null, 10)
+	_cyl(0.04, 0.38, 1.25, _mat(Color("41794a"), 0.95), c2 + Vector3(0, 3.05, 0), null, 10)
+	# Valla de madera con textura PBR real y seto variado al fondo.
 	var fence_mat := _pbr_mat(Color("9d6f45"), "wood", 0.86, 1.6, 1.25)
 	_box(Vector3(HALF * 2.0, 0.08, 0.06), fence_mat, Vector3(cx, 0.45, BACK_Z + 0.02))
 	_box(Vector3(HALF * 2.0, 0.08, 0.06), fence_mat, Vector3(cx, 1.0, BACK_Z + 0.02))
 	for i in 12:
 		_box(Vector3(0.28, 1.15, 0.045), fence_mat, Vector3(cx - 1.98 + i * 0.36, 0.58, BACK_Z + 0.05))
-	var hedge_m := _pbr_mat(Color("478443"), "stone", 0.95, 2.2, 0.28)
-	var hedge_hi := _pbr_mat(Color("5d9f51"), "stone", 0.93, 2.2, 0.25)
+	var hedge_m := _mat(Color("437c3f"), 0.95)
+	var hedge_hi := _mat(Color("59954d"), 0.93)
 	for i in 7:
-		_sphere(0.32, hedge_m if i % 2 == 0 else hedge_hi, Vector3(cx - 1.6 + i * 0.55, 0.38, BACK_Z + 0.25), Vector3(1.12, 1.05, 0.78))
-		_sphere(0.18, hedge_hi, Vector3(cx - 1.48 + i * 0.55, 0.56, BACK_Z + 0.32), Vector3(1.2, 0.85, 0.8))
+		var hs := 0.27 + (i % 3) * 0.05
+		_sphere(hs, hedge_m if i % 2 == 0 else hedge_hi, Vector3(cx - 1.6 + i * 0.54, hs + 0.06, BACK_Z + 0.25), Vector3(1.18, 0.96, 0.78))
+		_sphere(hs * 0.58, hedge_hi, Vector3(cx - 1.48 + i * 0.54, hs * 1.65, BACK_Z + 0.3), Vector3(1.2, 0.82, 0.78))
 	# Tres macetas donde el jugador puede plantar y regar.
 	_planters.clear()
 	var pot_mat := _mat(Color("c96b45"), 0.75)
@@ -1708,6 +1720,8 @@ func _apply_light() -> void:
 		m.set_shader_parameter("rain", wet * (1.0 - _hail))
 		m.set_shader_parameter("hail", _hail * wet)
 		m.set_shader_parameter("flash", fl)
+	if _grass_mat:
+		_grass_mat.set_shader_parameter("wet", wet)
 	var on := bool(Graphics.q()["window_light"])
 	var warm := maxf(smoothstep(0.0, 0.55, _night), dusk)
 	var c := Color("ffdcab").lerp(Color("ff9a5a"), warm).lerp(Color("b8c4d6"), wet * 0.7).lerp(Color("dfe6ff"), fl)
