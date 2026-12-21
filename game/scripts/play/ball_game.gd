@@ -132,10 +132,13 @@ func _sync() -> void:
 func try_tap(screen_pos: Vector2, cam: Camera3D) -> bool:
 	if not active:
 		return false
-	var center := cam.unproject_position(pos)
-	var edge := cam.unproject_position(pos + cam.global_basis.x * RADIUS)
-	var r := maxf(center.distance_to(edge), 20.0)
-	if screen_pos.distance_to(center) > maxf(r * 1.9, 80.0):
+	# pos está en espacio local del nodo BallGame (que vive en el Patio, X=9.0):
+	# hay que usar la posición global o el toque proyecta en la Sala.
+	var wp := global_position + pos
+	var center := cam.unproject_position(wp)
+	var edge := cam.unproject_position(wp + cam.global_basis.x * RADIUS)
+	var r := maxf(center.distance_to(edge), 24.0)
+	if screen_pos.distance_to(center) > maxf(r * 2.4, 96.0):
 		return false
 	kick((center.x - screen_pos.x) / r)
 	return true

@@ -327,9 +327,9 @@ static func _sleep_fabric(m: ShaderMaterial, fabric: int) -> void:
 	m.set_shader_parameter("fab_albedo", Pbr.tex(kind, "albedo"))
 	m.set_shader_parameter("fab_normal", Pbr.tex(kind, "normal"))
 	m.set_shader_parameter("fab_rough", Pbr.tex(kind, "rough"))
-	# Algodón: hilo de ≈ 1 mm; satén más fino y con el relieve más suave.
-	m.set_shader_parameter("fab_scale", 4.0 if kind == "cotton" else 3.0)
-	m.set_shader_parameter("fab_normal_k", 0.8 if kind == "cotton" else 0.6)
+	# Algodón: hilo visible; satén más fino y con brillo suave.
+	m.set_shader_parameter("fab_scale", 6.0 if kind == "cotton" else 4.5)
+	m.set_shader_parameter("fab_normal_k", 1.25 if kind == "cotton" else 0.9)
 
 
 func _set_prims(m: ShaderMaterial, pr: Dictionary) -> void:

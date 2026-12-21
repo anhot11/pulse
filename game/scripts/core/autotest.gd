@@ -181,10 +181,12 @@ func _run() -> void:
 	_metrics["play_min_arm_deg"] = min_arm
 	if min_arm < 12.0:
 		_fail("A-pose al jugar (%.1f°)" % min_arm)
-	# La pelota en el aire, dentro del plano.
+	# La pelota en el aire, dentro del plano: el toque real (coordenada global) debe acertar.
 	ball.start()
 	await _wait(0.2)
-	ball.kick(0.2)
+	var b_screen: Vector2 = main.cam.unproject_position(ball.global_position + ball.pos)
+	if not ball.try_tap(b_screen, main.cam):
+		_fail("try_tap no acierta al tocar la pelota en el patio")
 	await _wait(0.2)
 	await _shot("03_pelota")
 	main.do_action("done")

@@ -9,7 +9,6 @@ signal food_chosen(id: String)
 signal room_step(dir: int)
 signal setting(key: String, value: Variant)
 signal wardrobe_event(kind: String, value: Variant)
-signal weather_picked(kind: String)
 signal intro_changed(identity: Dictionary)
 signal intro_confirmed(identity: Dictionary)
 signal enter_pc
@@ -54,7 +53,8 @@ var weather_button: Button
 var weather_panel: PanelContainer
 var gestures_panel: PanelContainer
 var _led_rect: ColorRect
-var _weather_chips := {}
+var _weather_status_icon: TextureRect
+var _weather_status_lbl: Label
 var _weather_kind := "day"
 var gear_button: Button
 var fps_label: Label
@@ -326,34 +326,32 @@ func _build_stats_panel() -> PanelContainer:
 
 
 func _build_weather_panel() -> PanelContainer:
+	# Solo informativo: el clima es automático y el jugador no puede cambiarlo manualmente.
 	var card := PanelContainer.new()
 	card.add_theme_stylebox_override("panel", UiKit.glass(0.86, 30, 14))
 	card.visible = false
-	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 8)
-	var head := HBoxContainer.new()
-	var t := UiKit.small("Clima")
-	t.add_theme_font_size_override("font_size", 26)
-	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	head.add_child(t)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	_weather_status_icon = TextureRect.new()
+	_weather_status_icon.texture = Catalog.icon("sun")
+	_weather_status_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_weather_status_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_weather_status_icon.custom_minimum_size = Vector2(52, 52)
+	row.add_child(_weather_status_icon)
+	var vb := VBoxContainer.new()
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_weather_status_lbl = UiKit.small("Día")
+	_weather_status_lbl.add_theme_font_size_override("font_size", 26)
+	_weather_status_lbl.add_theme_color_override("font_color", INK)
+	vb.add_child(_weather_status_lbl)
+	var sub := UiKit.small("Clima automático · cambia solo con el tiempo")
+	sub.add_theme_font_size_override("font_size", 20)
+	vb.add_child(sub)
+	row.add_child(vb)
 	var x := UiKit.icon_button(Catalog.icon("close"), 44)
 	x.pressed.connect(func() -> void: open_weather(false))
-	head.add_child(x)
-	col.add_child(head)
-	var gr := UiKit.grid(3)
-	for kind: String in Catalog.WEATHER_KINDS:
-		var info: Dictionary = Catalog.WEATHER_INFO[kind]
-		var b := UiKit.chip(str(info["label"]), kind == _weather_kind, func() -> void:
-			weather_picked.emit(kind)
-			open_weather(false), Color("6da8e0"))
-		b.icon = Catalog.icon(str(info["icon"]))
-		b.expand_icon = true
-		b.custom_minimum_size = Vector2(0, 56)
-		b.add_theme_font_size_override("font_size", 22)
-		_weather_chips[kind] = b
-		gr.add_child(b)
-	col.add_child(gr)
-	card.add_child(col)
+	row.add_child(x)
+	card.add_child(row)
 	return card
 
 
@@ -435,23 +433,13 @@ func set_weather(kind: String) -> void:
 		return
 	_weather_kind = kind
 	var info: Dictionary = Catalog.WEATHER_INFO[kind]
-	weather_button.icon = Catalog.icon(str(info["icon"]))
-	weather_button.tooltip_text = "Clima: %s" % info["label"]
-	for k: String in _weather_chips:
-		var b: Button = _weather_chips[k]
-		var on := k == kind
-		var sb := StyleBoxFlat.new()
-		sb.bg_color = Color("6da8e0") if on else UiKit.CHIP_OFF
-		sb.set_corner_radius_all(24)
-		sb.set_content_margin_all(10)
-		if on:
-			sb.border_color = Color("4a84bc")
-			sb.set_border_width_all(3)
-		for st in ["normal", "hover", "focus"]:
-			b.add_theme_stylebox_override(st, sb)
-		var fc := Color.WHITE if on else INK
-		for ck in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
-			b.add_theme_color_override(ck, fc)
+	var tex := Catalog.icon(str(info["icon"]))
+	weather_button.icon = tex
+	weather_button.tooltip_text = "Clima automático: %s" % info["label"]
+	if _weather_status_icon:
+		_weather_status_icon.texture = tex
+	if _weather_status_lbl:
+		_weather_status_lbl.text = str(info["label"])
 
 
 func _build_toast() -> PanelContainer:

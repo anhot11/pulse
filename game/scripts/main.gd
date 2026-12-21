@@ -91,6 +91,7 @@ var _path_yaw := 0.0
 var _path_done: Callable
 var _skip_save := false
 var _weather_t := 150.0
+var _day_cycle_t := 180.0
 var _thunder_t := 6.0
 var _awake_set := "daily"  # conjunto que llevaba antes de ponerse el pijama
 ## Inicio (primera partida): "" fuera de él; "pick", "grow", "done" en el hospital.
@@ -169,7 +170,6 @@ func _boot() -> void:
 	hud.room_step.connect(step_room)
 	hud.setting.connect(_on_setting)
 	hud.wardrobe_event.connect(_on_wardrobe)
-	hud.weather_picked.connect(set_weather_state)
 	hud.intro_changed.connect(hospital_preview)
 	hud.intro_confirmed.connect(hospital_confirm)
 	hud.enter_pc.connect(open_pc)
@@ -375,8 +375,20 @@ func _update_weather(delta: float) -> void:
 			var dist := randf_range(0.25, 0.85)
 			get_tree().create_timer(dist * 0.6).timeout.connect(func() -> void: Sfx.thunder(dist))
 			_thunder_t = randf_range(5.0, 11.0)
+	if not autotest_cfg.is_empty():
+		return
+	# Ciclo automático de hora del día (día -> atardecer -> noche -> día).
+	_day_cycle_t -= delta
+	if _day_cycle_t <= 0.0 and mode != "stargaze" and mode != "sleep":
+		var order := ["day", "sunset", "night"]
+		var next_tod: String = order[(order.find(time_of_day) + 1) % order.size()]
+		time_of_day = next_tod
+		house.set_dusk(1.0 if time_of_day == "sunset" else 0.0)
+		house.set_night(1.0 if time_of_day == "night" else 0.0)
+		hud.set_weather(weather_kind())
+		_day_cycle_t = 180.0
 	_weather_t -= delta
-	if _weather_t > 0.0 or not autotest_cfg.is_empty():
+	if _weather_t > 0.0:
 		return
 	if precip != "clear":
 		set_weather_state(time_of_day)

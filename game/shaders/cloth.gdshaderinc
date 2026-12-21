@@ -72,13 +72,11 @@ float vnoise(vec2 q) {
 	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-// Pliegues de uso (0..1): ondas suaves casi horizontales, más marcadas en codos, rodillas
-// y cintura (donde la tela se comprime) y moduladas por ruido.
+// Pliegues orgánicos muy suaves (sin ondas periódicas ni franjas tipo cebra).
 float folds(vec3 p) {
-	float wob = 2.5 * sin(p.x * 21.0 + p.z * 17.0) + 1.5 * sin(p.z * 13.0 - p.x * 9.0);
-	float w = 0.5 + 0.5 * sin(p.y * 92.0 + wob);
-	float m = smoothstep(0.35, 0.8, vnoise(vec2(p.x * 7.0 + p.z * 5.0, p.y * 6.0)));
-	return w * m;
+	float n1 = vnoise(vec2(p.x * 5.0 + p.z * 4.0, p.y * 5.0));
+	float n2 = vnoise(vec2(p.x * 11.0 - p.z * 7.0, p.y * 13.0));
+	return smoothstep(0.42, 0.9, n1 * 0.65 + n2 * 0.35);
 }
 
 // Perfil del dobladillo según la distancia al borde d: el canto enrollado sube enseguida,
@@ -220,10 +218,11 @@ void fragment() {
 		spec = 0.18;
 	}
 
-	// Textura PBR de la tela (ropa de dormir): albedo siempre; rugosidad del mapa.
+	// Textura PBR de la tela (ropa de dormir): mezcla legible y rugosidad del mapa.
 	vec2 fuv = vec2(p.x + p.z * 0.8, p.y) * fab_scale;
 	if (use_fab) {
-		col *= texture(fab_albedo, fuv).r * 1.1;
+		vec3 fa = texture(fab_albedo, fuv).rgb;
+		col *= mix(vec3(1.0), fa, 0.92) * 1.04;
 		rough = texture(fab_rough, fuv).r;
 	}
 
@@ -251,10 +250,10 @@ void fragment() {
 		seam_st = max(seam_st, stitch(abs(p.z) - 0.0032, p.y * 150.0, aa_z));
 		col *= 1.0 - 0.15 * stitch(abs(p.z) - 0.0032, p.y * 150.0, aa_z);
 	}
-	// Pliegues: el valle queda algo más oscuro (oclusión suave).
+	// Pliegues: oclusión muy sutil para dar volumen sin rayar la tela.
 	float fold_k = fabric == 2 ? 0.2 : (fabric == 6 ? 0.5 : (fabric == 4 || fabric == 5 ? 0.0 : 1.0));
 	float fold = folds(p) * fold_k;
-	col *= 1.0 - 0.05 * fold;
+	col *= 1.0 - 0.018 * fold;
 
 	// Ribete del borde.
 	if (trim_style == 1 && edge < trim_w) {
@@ -306,7 +305,7 @@ void fragment() {
 	if (!use_fab && fabric != 4 && fabric != 5) {
 		h += weave(p, fabric) * bump_k * fade;
 	}
-	h += hem * 0.0022 * aa_e + seam * 0.0008 * aa_z - seam_st * 0.0003 + fold * 0.002;
+	h += hem * 0.0022 * aa_e + seam * 0.0008 * aa_z - seam_st * 0.0003 + fold * 0.00035;
 	NORMAL = bump_normal(NORMAL, VERTEX, h, 1.0);
 	// Brillo de borde (pelusa) en algodón, vaquero y punto: la tela se aclara a contraluz.
 	float fuzz = fabric == 0 ? 0.35 : (fabric == 1 ? 0.28 : (fabric == 6 ? 0.45 : 0.0));
