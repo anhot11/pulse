@@ -40,6 +40,7 @@ var action_bar: PanelContainer
 var mode_bar: PanelContainer
 var mode_hint: Label
 var mode_button: Button
+var mode_alt_button: Button
 var score_label: Label
 var food_tray: PanelContainer
 var food_cards := {}
@@ -495,11 +496,19 @@ func _build_mode_bar() -> PanelContainer:
 	mode_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	mode_hint.add_theme_font_size_override("font_size", 28)
 	box.add_child(mode_hint)
+	var btns := HBoxContainer.new()
+	btns.alignment = BoxContainer.ALIGNMENT_CENTER
+	btns.add_theme_constant_override("separation", 10)
 	mode_button = Button.new()
 	mode_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	mode_button.focus_mode = Control.FOCUS_NONE
 	mode_button.pressed.connect(func() -> void: action.emit("done"))
-	box.add_child(mode_button)
+	btns.add_child(mode_button)
+	mode_alt_button = UiKit.chip("Dormir rápido $1", true, func() -> void: action.emit("sleep_fast"), Color("6e78d6"))
+	mode_alt_button.add_theme_font_size_override("font_size", 22)
+	mode_alt_button.visible = false
+	btns.add_child(mode_alt_button)
+	box.add_child(btns)
 	card.add_child(box)
 	return card
 
@@ -684,11 +693,13 @@ func set_mode(mode: String) -> void:
 			mode_button.text = "Terminar"
 			score_label.text = "0"
 		"sleep":
-			mode_hint.text = "Shhh… está durmiendo"
+			mode_hint.text = "Shhh… está durmiendo (o sal y vuelve luego)"
 			mode_button.text = "Despertar"
 		"eat":
-			mode_hint.text = "¡Qué rico!"
+			mode_hint.text = "Toca para dar el siguiente bocado"
 			mode_button.text = "Parar"
+	if mode_alt_button:
+		mode_alt_button.visible = mode == "sleep"
 
 
 func mode() -> String:

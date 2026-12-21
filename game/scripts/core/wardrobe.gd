@@ -104,7 +104,7 @@ static func items() -> Dictionary:
 	_add(d, "f_swimsuit", "Bañador", "full_body", "f", [_swimsuit()], ["4d9de0", "f4f1ea"], {"swim": true, "pattern": 5})
 	_add(d, "f_bikini", "Bikini", "full_body", "f", [_bra("swim", "lycra"), _brief_f("swim", "lycra")], ["e4572e", "f2a541"], {"swim": true, "pattern": 3})
 	_add(d, "f_pajama", "Pijama", "full_body", "f", [_pj_top(), _pants("cotton", 0.96, 0.32)], ["b8c4d6", "f4f1ea"], {"sleep": true, "pattern": 0})
-	_add(d, "f_nightgown", "Camisón", "full_body", "f", [_bodice_satin(), _skirt(-0.85, 0.18, "satin")], ["f7d6e0", "f4f1ea"], {"sleep": true, "trim": 2, "trim_w": 0.02})
+	_add(d, "f_nightgown", "Camisón", "full_body", "f", [_bodice_satin(), _skirt(-0.42, 0.08, "satin")], ["f7d6e0", "f4f1ea"], {"sleep": true, "trim": 2, "trim_w": 0.02})
 	_add(d, "m_pajama", "Pijama", "full_body", "m", [_pj_top(), _pants("cotton", 0.96, 0.3)], ["3a5a9b", "b8c4d6"], {"sleep": true, "pattern": 0})
 	_add(d, "m_trunks", "Bañador short", "full_body", "m", [_pants("lycra", 0.22, 0.24, "swim")], ["e4572e", "f4f1ea"], {"swim": true, "pattern": 1})
 	_add(d, "m_swimbrief", "Slip de baño", "full_body", "m", [_brief_m("swim", "lycra")], ["3a5a9b", "f2a541"], {"swim": true, "pattern": 5})

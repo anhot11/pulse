@@ -38,6 +38,8 @@ var mode := "main"
 var busy := false
 var _ball_round := 0
 var _plant_cam_seq := 0
+var _gym_reps := 0
+var _spank_count := 0
 var room := "living"
 var character_id := "lia"
 var autotest_cfg := {}
@@ -762,6 +764,19 @@ func do_action(id: String) -> void:
 			go_to_room("bedroom", _go_to_bed)
 		"style":
 			open_wardrobe()
+		"sleep_fast":
+			if mode == "sleep":
+				if sim.coins < 1:
+					hud.say("Necesitas 1 moneda para dormir rápido", 1.5)
+					return
+				sim.coins -= 1
+				sim.needs["sleep"] = 1.0
+				sim.needs["energy"] = 1.0
+				sim.asleep = false
+				fx.burst_sparkles(human.chest_global_position())
+				hud.update_state(sim)
+				_wake("¡Descansaste por completo! (-$1)")
+				save()
 		"done":
 			match mode:
 				"bath":
@@ -1009,7 +1024,7 @@ func open_gym(style_id := "workout") -> void:
 		return
 	_gym_coin_t = 0.0
 	_set_mode("gym")
-	human.position = Vector3(House.room_x("patio") + 1.48, 0.0, 0.55)
+	human.position = Vector3(House.room_x("patio") + 1.48, 0.0, 0.96)
 	human.set_yaw(0.0)
 	human.set_pose(Human.Pose.IDLE)
 	human.set_action("workout")
@@ -1575,6 +1590,29 @@ func tap(pos: Vector2) -> void:
 			ball.try_tap(pos, cam)
 		"bath":
 			scrub(pos, 0.0)
+		"eat":
+			# Comer interactivo: tocar la pantalla acelera y anima el siguiente bocado.
+			sim.add("hunger", 0.05)
+			sim.add("fun", 0.02)
+			_flush = maxf(_flush, 0.14)
+			fx.burst_sparkles(human.head_global_position())
+			Sfx.play("chew", -3.0, randf_range(0.92, 1.15))
+			hud.say("¡Ñam!", 0.7)
+			hud.update_state(sim)
+		"gym":
+			# Gym interactivo: cada toque suma 1 repetición y cada 10 paga +5 monedas.
+			_gym_reps += 1
+			sim.add("fun", 0.025)
+			sim.add("energy", -0.008)
+			fx.burst_sparkles(human.chest_global_position())
+			Sfx.play("click", -3.0, 1.0 + float(_gym_reps % 5) * 0.08)
+			if _gym_reps % 10 == 0:
+				sim.coins += 5
+				hud.say("¡%d reps! +$5" % _gym_reps, 1.5)
+				save()
+			else:
+				hud.say("¡Rep %d!" % _gym_reps, 0.7)
+			hud.update_state(sim)
 		"wardrobe":
 			# Nalgada juguetona al tocar por detrás en el armario (reacción física glúteo + risita).
 			var hit := body_hit(pos)
@@ -1600,13 +1638,31 @@ func tap(pos: Vector2) -> void:
 				tickle(pos)
 
 
-## Reacción divertida de nalgada al girar y tocar atrás en el armario.
+## Reacción variada de nalgada al girar y tocar atrás en el armario (según hambre/ánimo/sueño).
 func spank_wardrobe(point_global: Vector3) -> void:
-	human.push(point_global, Vector3(0.0, 0.4, -2.8))
-	human.react("belly", "r", point_global, 0.9, false)
-	Sfx.play("ball", -3.0, 1.35)
-	Sfx.giggle(human.gender)
-	hud.say("¡Ey! ¡Cuidado!", 1.2)
+	_spank_count += 1
+	human.push(point_global, Vector3(0.0, 0.65, -4.2))
+	fx.burst_sparkles(point_global)
+	_flush = maxf(_flush, 0.48)
+	Sfx.play("ball", -2.0, randf_range(1.25, 1.48))
+	if sim.get_need("hunger") < 0.35:
+		human.react("belly", "r", point_global, 1.0, false)
+		hud.say("¡Oye! Primero dame de comer", 1.5)
+	elif sim.get_need("energy") < 0.35 or sim.get_need("sleep") < 0.35:
+		human.react("side", "l", point_global, 0.9, false)
+		hud.say("¡No molestes, tengo sueño!", 1.4)
+	elif sim.mood() > 0.35 and _spank_count % 3 == 0:
+		human.cheer()
+		Sfx.giggle(human.gender)
+		hud.say("¡Jajaja! ¡Travesura!", 1.3)
+	elif _spank_count % 2 == 0:
+		human.react("face", "r", point_global, 1.1, false)
+		Sfx.giggle(human.gender)
+		hud.say("¡Ey! Qué pena…", 1.3)
+	else:
+		human.react("belly", "r", point_global, 0.95, false)
+		Sfx.giggle(human.gender)
+		hud.say("¡Epa! ¡Cuidado!", 1.2)
 
 
 ## Rayo de la cámara contra los colisionadores por región del personaje.

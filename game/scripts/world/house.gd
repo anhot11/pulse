@@ -605,6 +605,13 @@ func _build_bath(cx: float) -> void:
 	# Hornacina de la ducha: pared alicatada detrás del personaje y plato de ducha.
 	_box(Vector3(1.6, 2.3, 0.1), tiles, Vector3(cx, 1.15, -0.62))
 	_box(Vector3(1.1, 0.012, 1.0), white, Vector3(cx, 0.006, -0.08))
+	# Reflejo estático único del baño (UPDATE_ONCE: cero coste por frame en móvil).
+	var bath_probe := ReflectionProbe.new()
+	bath_probe.position = Vector3(cx, 1.25, 0.2)
+	bath_probe.size = Vector3(3.6, 3.0, 3.2)
+	bath_probe.update_mode = ReflectionProbe.UPDATE_ONCE
+	bath_probe.intensity = 0.7
+	add_child(bath_probe)
 	for s: float in [-1.0, 1.0]:
 		_box(Vector3(0.05, 0.05, 1.0), white, Vector3(cx + s * 0.55, 0.025, -0.08))
 	_box(Vector3(1.1, 0.05, 0.05), white, Vector3(cx, 0.025, 0.42))
@@ -1037,12 +1044,22 @@ func _build_patio(cx: float) -> void:
 	_sphere(2.8, hill_m, Vector3(cx - 1.6, -1.2, BACK_Z - 1.6), Vector3(1.5, 0.85, 0.6))
 	_sphere(2.6, hill_m, Vector3(cx + 1.8, -1.1, BACK_Z - 1.7), Vector3(1.4, 0.82, 0.6))
 	_sphere(3.4, hill_far, Vector3(cx + 0.1, -1.0, BACK_Z - 2.2), Vector3(1.6, 0.9, 0.55))
+	# Árboles lejanos variados en altura, tono y separación (no pegados ni repetitivos).
 	var trunk_m := _pbr_mat(Color("6c4c34"), "wood", 0.92, 1.0, 1.0)
-	var leaf_m := _pbr_mat(Color("3f7a42"), "stone", 0.95, 2.4, 0.28)
-	for tx: float in [-2.05, -0.75, 0.95, 2.1]:
-		_cyl(0.08, 0.12, 1.8, trunk_m, Vector3(cx + tx, 0.9, BACK_Z - 0.85))
-		_sphere(0.62, leaf_m, Vector3(cx + tx, 2.05, BACK_Z - 0.85), Vector3(1.1, 0.95, 0.9))
-		_sphere(0.45, _pbr_mat(Color("4c8f4c"), "stone", 0.94, 2.4, 0.25), Vector3(cx + tx + 0.25, 1.85, BACK_Z - 0.72), Vector3(1.0, 0.85, 0.9))
+	var tree_defs := [
+		[-2.45, -2.15, 2.2, 0.72, Color("3c7640")],
+		[-0.95, -2.55, 1.65, 0.52, Color("4d8f4b")],
+		[0.85, -2.75, 2.55, 0.80, Color("35693c")],
+		[2.35, -2.2, 1.9, 0.60, Color("53924f")],
+	]
+	for td: Array in tree_defs:
+		var tx: float = cx + float(td[0])
+		var tz: float = BACK_Z + float(td[1])
+		var th: float = float(td[2])
+		var tr: float = float(td[3])
+		_cyl(0.07, 0.11, th, trunk_m, Vector3(tx, th * 0.5, tz))
+		_sphere(tr, _pbr_mat(td[4], "stone", 0.95, 2.8, 0.2), Vector3(tx, th + tr * 0.35, tz), Vector3(1.15, 0.95, 0.9))
+		_sphere(tr * 0.65, _pbr_mat((td[4] as Color).lightened(0.08), "stone", 0.95, 2.8, 0.18), Vector3(tx + tr * 0.42, th + tr * 0.12, tz + 0.15), Vector3(1.0, 0.85, 0.9))
 	# Valla de madera con textura PBR real y seto frondoso al fondo.
 	var fence_mat := _pbr_mat(Color("9d6f45"), "wood", 0.86, 1.6, 1.25)
 	_box(Vector3(HALF * 2.0, 0.08, 0.06), fence_mat, Vector3(cx, 0.45, BACK_Z + 0.02))
@@ -1123,11 +1140,11 @@ func _build_patio_gym(gx: float) -> void:
 	for sx: float in [-0.56, 0.56]:
 		_cyl(0.19, 0.19, 0.04, rubber, Vector3(gx + sx, 1.24, 0.08)).rotation.z = PI * 0.5
 		_cyl(0.14, 0.14, 0.035, accent, Vector3(gx + sx * 1.08, 1.24, 0.08)).rotation.z = PI * 0.5
-	# Banco de press con respaldo acolchado e inclinable.
-	_box(Vector3(0.32, 0.065, 0.78), _mat(Color("2b2d34"), 0.58), Vector3(gx - 0.12, 0.44, 0.55))
-	_box(Vector3(0.32, 0.065, 0.42), _mat(Color("2b2d34"), 0.58), Vector3(gx - 0.12, 0.58, 0.18)).rotation.x = 0.65
-	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.12, 0.21, 0.3))
-	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.12, 0.21, 0.82))
+	# Banco de press desplazado a un lado para no atravesar al personaje al entrenar.
+	_box(Vector3(0.32, 0.065, 0.78), _mat(Color("2b2d34"), 0.58), Vector3(gx - 0.48, 0.44, -0.05))
+	_box(Vector3(0.32, 0.065, 0.42), _mat(Color("2b2d34"), 0.58), Vector3(gx - 0.48, 0.58, -0.42)).rotation.x = 0.65
+	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.48, 0.21, -0.28))
+	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.48, 0.21, 0.22))
 	# Saco de boxeo colgante a un lado del rack.
 	_cyl(0.012, 0.012, 0.45, chrome, Vector3(gx + 0.58, 1.8, -0.25))
 	_cyl(0.14, 0.14, 0.82, _mat(Color("b83834"), 0.52), Vector3(gx + 0.58, 1.18, -0.25))
@@ -1342,7 +1359,18 @@ func trigger_sky_event(kind: String) -> void:
 func _update_sky_events(delta: float) -> void:
 	var now := Time.get_ticks_msec() * 0.001
 	if _cat_pet:
-		var br := 1.0 + sin(now * 2.2) * 0.025
+		# El gato camina suavemente por el patio, gira y respira (no queda estático).
+		var base_x := room_x("patio") - 0.25
+		var walk_u := sin(now * 0.42)
+		var prev_x := _cat_pet.position.x
+		var next_x := base_x + walk_u * 0.65
+		_cat_pet.position.x = next_x
+		_cat_pet.position.z = 0.86 + cos(now * 0.28) * 0.22
+		_cat_pet.position.y = absf(sin(now * 6.0)) * 0.014 if absf(cos(now * 0.42)) > 0.2 else 0.0
+		var dir_x := next_x - prev_x
+		if absf(dir_x) > 0.0002:
+			_cat_pet.rotation.y = lerpf(_cat_pet.rotation.y, 1.35 if dir_x > 0.0 else -1.35, minf(1.0, delta * 3.0))
+		var br := 1.0 + sin(now * 2.6) * 0.03
 		_cat_pet.scale = Vector3(1.0, br, 1.0)
 	if _fire_light:
 		var use_fl := int(Graphics.q()["shadow"]) > 0

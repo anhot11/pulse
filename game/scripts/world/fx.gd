@@ -24,6 +24,7 @@ void fragment() {
 
 var sparkles: CPUParticles3D
 var splash: CPUParticles3D
+var steam: CPUParticles3D
 var zzz: Label3D
 var towel: MeshInstance3D
 var water: Node3D
@@ -38,6 +39,7 @@ var _water_goal := 0.0
 func _ready() -> void:
 	sparkles = _make_sparkles()
 	splash = _make_splash()
+	steam = _make_steam()
 	zzz = Label3D.new()
 	zzz.text = "z Z z"
 	zzz.font = load("res://fonts/Nunito.ttf")
@@ -108,6 +110,9 @@ func set_water(from: Vector3, to_y: float, on: bool) -> void:
 		mi.rotation = Vector3(-off.y * 0.6 / length, 0, off.x * 0.6 / length)
 	splash.global_position = Vector3(from.x, to_y + 0.02, from.z)
 	splash.emitting = on
+	if steam:
+		steam.global_position = Vector3(from.x, maxf(0.9, to_y - 0.35), from.z)
+		steam.emitting = on
 
 
 func water_level() -> float:
@@ -219,3 +224,28 @@ func burst_sparkles(at: Vector3) -> void:
 	sparkles.global_position = at
 	sparkles.restart()
 	sparkles.emitting = true
+
+
+func _make_steam() -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	var q := QuadMesh.new()
+	q.size = Vector2(0.45, 0.45)
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.albedo_color = Color(0.95, 0.97, 1.0, 0.14)
+	q.material = m
+	p.mesh = q
+	p.amount = 10
+	p.lifetime = 2.0
+	p.emitting = false
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	p.emission_box_extents = Vector3(0.28, 0.15, 0.25)
+	p.direction = Vector3.UP
+	p.spread = 22.0
+	p.gravity = Vector3(0, 0.25, 0)
+	p.initial_velocity_min = 0.22
+	p.initial_velocity_max = 0.45
+	add_child(p)
+	return p

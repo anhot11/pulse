@@ -79,9 +79,9 @@ void fragment() {
 		c = mix(c, hair_color.rgb, v_m.y * scalp * mix(0.55, 0.9, grain));
 	}
 
-	// Mojado: más oscuro y mucho más brillante.
-	c *= mix(1.0, 0.8, wetness);
-	rough = mix(rough, mix(0.2, 0.08, clamp(wet_spec, 0.0, 1.0)), wetness);
+	// Mojado: oscurece ~24% y baja rugosidad a 0.15 (brillo húmedo natural).
+	c *= mix(1.0, 0.76, wetness);
+	rough = mix(rough, mix(0.24, 0.13, clamp(wet_spec, 0.0, 1.0)), wetness);
 
 	// Espuma.
 	vec2 fuv = vec2((v_p.x + 1.25) / 2.5, 1.0 - (v_p.y + 1.7) / 3.4);
@@ -107,15 +107,18 @@ void fragment() {
 	}
 #endif
 	if (wet_flow && wetness > 0.01) {
-		// Regueros: el mapa de ruido se desplaza hacia abajo por el cuerpo (u - TIME * speed).
-		vec2 wuv = vec2(v_p.x * 2.6 + v_p.z * 1.3, v_p.y * 1.1 + TIME * wet_speed);
+		// Regueros selectivos y orgánicos (NO cubren todo el cuerpo por igual ni parecen falsos).
+		float col_var = sin(v_p.x * 11.0 + v_p.z * 7.0) * 0.5 + 0.5;
+		float patch_n = sin(v_p.x * 5.2 - v_p.y * 3.1 + v_p.z * 4.4) * sin(v_p.y * 6.8 + v_p.x * 2.9);
+		float stream_mask = smoothstep(0.18, 0.78, col_var * 0.65 + patch_n * 0.55) * smoothstep(0.05, 0.9, v_p.y + 0.3);
+		float sp = wet_speed * (0.75 + 0.45 * col_var);
+		vec2 wuv = vec2(v_p.x * 2.4 + v_p.z * 1.2, v_p.y * 1.0 + TIME * sp);
 		vec3 wn = texture(wet_normal_tex, wuv).rgb;
-		// Solo RG (en móvil los mapas de normales llegan en dos canales): z se reconstruye.
 		vec2 a2 = nm.xy * 2.0 - 1.0;
-		vec2 b2 = (wn.xy * 2.0 - 1.0) * wetness * 0.9;
+		vec2 b2 = (wn.xy * 2.0 - 1.0) * wetness * stream_mask * 0.62;
 		vec3 na = vec3(a2, sqrt(max(1.0 - dot(a2, a2), 0.0)));
 		nm = normalize(na + vec3(b2, 0.0)) * 0.5 + 0.5;
-		nd = max(nd, 0.8 * wetness);
+		nd = max(nd, 0.48 * wetness * stream_mask);
 	}
 	if (nd > 0.0) {
 		NORMAL_MAP = nm;

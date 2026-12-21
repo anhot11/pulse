@@ -131,10 +131,10 @@ func _ready() -> void:
 		sym.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		sym.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		sym.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var rw := 680.0 * REEL_W_FRAC
-		var rh := 520.0 * REEL_H_FRAC
-		var cx := 680.0 * REEL_X_CENTERS[i]
-		var cy := 520.0 * REEL_Y_CENTER
+		var rw: float = 680.0 * REEL_W_FRAC
+		var rh: float = 520.0 * REEL_H_FRAC
+		var cx: float = 680.0 * float(REEL_X_CENTERS[i])
+		var cy: float = 520.0 * REEL_Y_CENTER
 		var pad := 10.0
 		sym.position = Vector2(cx - rw * 0.5 + pad, cy - rh * 0.5 + pad)
 		sym.size = Vector2(rw - pad * 2.0, rh - pad * 2.0)

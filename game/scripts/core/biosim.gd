@@ -10,7 +10,7 @@ const NEEDS := ["hunger", "sleep", "energy", "hygiene", "fun"]
 ## descansado que está (solo se recupera durmiendo); "energy" es la energía para
 ## actividades (jugar la gasta) y marca cuándo se despierta.
 const RATES_AWAKE := {"hunger": -0.12, "sleep": -0.06, "energy": -0.07, "hygiene": -0.04, "fun": -0.15}
-const RATES_ASLEEP := {"hunger": -0.05, "sleep": 0.25, "energy": 0.18, "hygiene": -0.02, "fun": -0.02}
+const RATES_ASLEEP := {"hunger": -0.04, "sleep": 0.35, "energy": 0.30, "hygiene": -0.02, "fun": -0.02}
 
 ## Tope de tiempo simulado al volver a abrir la app (horas).
 const MAX_OFFLINE_HOURS := 72.0
