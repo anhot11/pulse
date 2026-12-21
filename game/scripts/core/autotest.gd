@@ -481,7 +481,7 @@ func _check_patio_and_living() -> void:
 	main.set_weather_state("day")
 	# Gym exterior y estrellas en el patio (con cohete y misil deterministas en el test).
 	await _go("patio")
-	main.open_gym()
+	main.open_gym("boxing")
 	await _wait(0.8)
 	if main.hud.top_row.visible or main.human.action != "workout":
 		_fail("el gym del patio no oculta el HUD o no anima workout")
@@ -523,7 +523,7 @@ func _check_patio_and_living() -> void:
 		_fail("al bailar no se oculta el HUD principal")
 	main.set_dance_style("hiphop")
 	await _wait(0.6)
-	main.set_dance_style("salsa")
+	main.set_dance_style("hip_hop_dancing")
 	await _wait(0.6)
 	await _shot("03e_bailando")
 	if main.sim.get_need("fun") <= fun0:

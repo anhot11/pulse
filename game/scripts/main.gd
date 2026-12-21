@@ -178,6 +178,7 @@ func _boot() -> void:
 	hud.enter_gym.connect(open_gym)
 	hud.enter_stargaze.connect(open_stargaze)
 	hud.dance_picked.connect(set_dance_style)
+	hud.gym_picked.connect(set_gym_style)
 	hud.shop_buy.connect(buy_shop_item)
 	hud.pc_game.connect(_on_pc_game)
 	hud.plant_action.connect(on_plant_action)
@@ -930,11 +931,11 @@ func close_immersive() -> void:
 	_fit_camera()
 
 
-func open_gym() -> void:
+func open_gym(style_id := "workout") -> void:
 	if busy or mode != "main":
 		return
 	if room != "patio":
-		go_to_room("patio", open_gym)
+		go_to_room("patio", func() -> void: open_gym(style_id))
 		return
 	_gym_coin_t = 0.0
 	_set_mode("gym")
@@ -942,8 +943,15 @@ func open_gym() -> void:
 	human.set_yaw(0.0)
 	human.set_pose(Human.Pose.IDLE)
 	human.set_action("workout")
+	set_gym_style(style_id)
 	cam.follow_x = House.room_x("patio")
 	cam.set_shot("gym")
+
+
+func set_gym_style(id: String) -> void:
+	human.set_action("workout")
+	human.set_dance_style(id)
+	hud.set_gym_style(human.dance_style)
 
 
 func _update_gym(delta: float) -> void:

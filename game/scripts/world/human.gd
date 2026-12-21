@@ -658,11 +658,16 @@ func set_pose(p: Pose) -> void:
 var dance_style := "pop"
 var dance_bpm := 120.0
 var dance_t := 0.0
+var _active_clip_path := ""
+var _clip_active := false
 
 func set_action(a: String) -> void:
 	action = a
 	if a == "dance":
 		dance_t = 0.0
+	elif a != "workout":
+		_active_clip_path = ""
+		_clip_active = false
 
 
 func set_dance_style(id: String) -> void:
@@ -670,6 +675,12 @@ func set_dance_style(id: String) -> void:
 	dance_style = str(d.get("id", "pop"))
 	dance_bpm = float(d.get("bpm", 120.0))
 	dance_t = 0.0
+	_active_clip_path = str(d.get("path", "")) if str(d.get("kind", "proc")) == "clip" else ""
+	_clip_active = _active_clip_path != ""
+
+
+func is_clip_playing() -> bool:
+	return _clip_active and _active_clip_path != ""
 
 
 func set_look(target_global: Vector3) -> void:
@@ -1356,35 +1367,38 @@ func _update_skeleton(delta: float) -> void:
 	_add(own, "spine_03", Quaternion(_left, -breath * 0.02))
 	if action == "dance":
 		dance_t += delta
-		var beat := dance_t * (dance_bpm / 60.0) * TAU
-		var sway := 0.0
-		var twist := 0.0
-		var bounce := 0.0
-		match dance_style:
-			"hiphop":
-				bounce = absf(sin(beat * 0.5)) * 0.032
-				sway = sin(beat * 0.25) * 0.08
-				twist = sin(beat * 0.5) * 0.14
-			"salsa":
-				bounce = absf(sin(beat)) * 0.018
-				sway = sin(beat * 0.5) * 0.16
-				twist = cos(beat * 0.5) * 0.2
-			"wave":
-				bounce = sin(beat * 0.5) * 0.016
-				sway = sin(beat * 0.25) * 0.11
-				twist = sin(beat * 0.5) * 0.12
-			_:
-				bounce = absf(sin(beat * 0.5)) * 0.025
-				sway = sin(beat * 0.5) * 0.1
-				twist = sin(beat * 0.5) * 0.11
-		_pelvis_off += _left * (sway * 0.35) - _up * bounce
-		_add(own, "pelvis", Quaternion(_fwd, sway * 0.6) * Quaternion(_up, twist * 0.7))
-		_add(own, "spine_03", Quaternion(_fwd, -sway * 0.55) * Quaternion(_up, -twist * 0.85))
+		if not _clip_active:
+			var beat := dance_t * (dance_bpm / 60.0) * TAU
+			var sway := 0.0
+			var twist := 0.0
+			var bounce := 0.0
+			match dance_style:
+				"hiphop":
+					bounce = absf(sin(beat * 0.5)) * 0.032
+					sway = sin(beat * 0.25) * 0.08
+					twist = sin(beat * 0.5) * 0.14
+				"salsa":
+					bounce = absf(sin(beat)) * 0.018
+					sway = sin(beat * 0.5) * 0.16
+					twist = cos(beat * 0.5) * 0.2
+				"wave":
+					bounce = sin(beat * 0.5) * 0.016
+					sway = sin(beat * 0.25) * 0.11
+					twist = sin(beat * 0.5) * 0.12
+				_:
+					bounce = absf(sin(beat * 0.5)) * 0.025
+					sway = sin(beat * 0.5) * 0.1
+					twist = sin(beat * 0.5) * 0.11
+			_pelvis_off += _left * (sway * 0.35) - _up * bounce
+			_add(own, "pelvis", Quaternion(_fwd, sway * 0.6) * Quaternion(_up, twist * 0.7))
+			_add(own, "spine_03", Quaternion(_fwd, -sway * 0.55) * Quaternion(_up, -twist * 0.85))
 	elif action == "workout":
 		# Sentadilla rítmica y ligera inclinación de pecho al ejercitar.
-		var sq := absf(sin(_t * 2.8))
-		_pelvis_off -= _up * (sq * 0.08)
-		_add(own, "spine_03", Quaternion(_left, sq * 0.08))
+		dance_t += delta
+		if not _clip_active:
+			var sq := absf(sin(_t * 2.8))
+			_pelvis_off -= _up * (sq * 0.08)
+			_add(own, "spine_03", Quaternion(_left, sq * 0.08))
 
 	# Mirada: la cabeza (y algo el cuello) se orienta hacia el objetivo, con límites.
 	_fk(own, _pelvis_off)
@@ -1449,6 +1463,11 @@ func _update_skeleton(delta: float) -> void:
 	_update_arms(own, delta)
 	if not sleeping or sit > 0.001:
 		_update_legs(own)
+	# Si hay un clip externo de Mixamo activo (baile o gym), aplica sus rotaciones retargeteadas.
+	if action in ["dance", "workout"] and _clip_active and _active_clip_path != "":
+		var deltas := ClipPlayer.sample(_active_clip_path, dance_t)
+		for bn: String in deltas:
+			_add(own, bn, deltas[bn])
 	_fk(own, _pelvis_off)
 	_write_pose(_pelvis_off)
 	_measure_a_pose()
@@ -1661,6 +1680,8 @@ func _wrist_goal(side: String) -> Vector3:
 				return sh + _frame(side, Vector3(-0.06, -0.46, 0.64) * L) + rock
 			return sh + _frame(side, Vector3(-0.2, -0.6, 0.56) * L) + rock
 		"dance":
+			if _clip_active:
+				return sh + _frame(side, Vector3(0.24, -0.82, 0.1) * L)
 			var db := dance_t * (dance_bpm / 60.0) * TAU
 			var ph := 0.0 if side == "l" else PI
 			match dance_style:
@@ -1676,6 +1697,8 @@ func _wrist_goal(side: String) -> Vector3:
 					var lift := sin(db * 0.5 + ph)
 					return sh + _frame(side, Vector3(0.36 + sin(db) * 0.14, 0.25 + lift * 0.62, 0.24 + cos(db + ph) * 0.14) * L)
 		"workout":
+			if _clip_active:
+				return sh + _frame(side, Vector3(0.24, -0.82, 0.1) * L)
 			# Press / curl alterno de brazos en el gym del patio.
 			var p := sin(_t * 4.4 + (0.0 if side == "l" else PI))
 			return sh + _frame(side, Vector3(0.3, 0.1 + p * 0.72, 0.34) * L)

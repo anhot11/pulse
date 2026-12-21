@@ -18,6 +18,7 @@ signal enter_dance
 signal enter_gym
 signal enter_stargaze
 signal dance_picked(style_id: String)
+signal gym_picked(style_id: String)
 signal shop_buy(item_id: String, price: int)
 signal pc_game(game_id: String)
 signal plant_action(slot: int, op: String)
@@ -66,6 +67,9 @@ var plant_bar: PanelContainer
 var dance_bar: PanelContainer
 var patio_exit_bar: PanelContainer
 var _patio_exit_lbl: Label
+var _gym_scroll: ScrollContainer
+var _gym_row: HBoxContainer
+var _gym_style := "workout"
 var _dance_row: HBoxContainer
 var _dance_style := "pop"
 var _room := "living"
@@ -587,8 +591,12 @@ func set_mode(mode: String) -> void:
 	patio_exit_bar.visible = mode in ["gym", "stargaze"]
 	if mode == "gym":
 		_patio_exit_lbl.text = "Gym exterior · ¡A entrenar!"
+		if _gym_scroll:
+			_gym_scroll.visible = true
 	elif mode == "stargaze":
 		_patio_exit_lbl.text = "Mirando las estrellas…"
+		if _gym_scroll:
+			_gym_scroll.visible = false
 	food_tray.visible = mode == "food"
 	mode_bar.visible = mode in ["bath", "play", "sleep", "eat"]
 	wardrobe_panel.visible = mode == "wardrobe"
@@ -764,18 +772,44 @@ func _build_plant_bar() -> PanelContainer:
 
 func _build_patio_exit_bar() -> PanelContainer:
 	var card := PanelContainer.new()
-	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	card.add_theme_stylebox_override("panel", UiKit.glass(0.82, 28, 10))
+	card.add_theme_stylebox_override("panel", UiKit.glass(0.82, 28, 12))
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 8)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	_patio_exit_lbl = UiKit.small("")
 	_patio_exit_lbl.add_theme_font_size_override("font_size", 24)
+	_patio_exit_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(_patio_exit_lbl)
 	var out := UiKit.chip("Salir", true, func() -> void: immersive_closed.emit(), Color("d96b59"))
+	out.size_flags_horizontal = Control.SIZE_SHRINK_END
 	row.add_child(out)
-	card.add_child(row)
+	col.add_child(row)
+	_gym_scroll = ScrollContainer.new()
+	_gym_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_gym_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	_gym_scroll.custom_minimum_size.y = 54
+	_gym_row = HBoxContainer.new()
+	_gym_row.add_theme_constant_override("separation", 8)
+	_gym_scroll.add_child(_gym_row)
+	col.add_child(_gym_scroll)
+	card.add_child(col)
 	card.visible = false
+	set_gym_style(_gym_style)
 	return card
+
+
+func set_gym_style(id: String) -> void:
+	_gym_style = id
+	if _gym_row == null:
+		return
+	UiKit.clear(_gym_row)
+	for g: Dictionary in DanceLibrary.list_gym():
+		var gid := str(g["id"])
+		var b := UiKit.chip(str(g["name"]), gid == id, func() -> void: gym_picked.emit(gid), Color("e07b5a"))
+		b.size_flags_horizontal = Control.SIZE_FILL
+		b.add_theme_font_size_override("font_size", 21)
+		_gym_row.add_child(b)
 
 
 # --- Barra de cuartos --------------------------------------------------------------
