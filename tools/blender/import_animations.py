@@ -13,6 +13,7 @@ Características:
 - Genera `dance_manifest.json` para que `DanceLibrary` en Godot liste cada baile automáticamente.
 """
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -24,6 +25,19 @@ from pathlib import Path
 
 ANIM_EXTS = {".fbx", ".glb", ".gltf", ".bvh"}
 ARCH_EXTS = {".zip", ".7z", ".rar"}
+
+
+def categorize(stem: str) -> str:
+    s = stem.lower()
+    if any(k in s for k in ("danc", "twerk", "hip hop", "salsa", "wave", "break")):
+        return "dance"
+    if any(k in s for k in ("stretch", "box", "speedbag", "snatch", "jog", "workout", "squat", "pushup", "lift")):
+        return "gym"
+    if any(k in s for k in ("lay", "sleep", "yawn")):
+        return "rest"
+    if any(k in s for k in ("walk", "run", "crouch", "turn")):
+        return "move"
+    return "gesture"
 
 
 def parse_args():
@@ -151,6 +165,7 @@ def convert_one(bpy, src: Path, out_dir: Path, fps: int, in_place: bool):
     return {
         "id": cid,
         "name": pretty_name(src.stem),
+        "category": categorize(src.stem),
         "path": f"res://assets/animations/dance/{cid}.glb",
         "source": str(src.name),
         "duration": round(duration, 2),
@@ -191,7 +206,13 @@ def main():
                 raw_files.append(f)
 
         seen = set()
+        seen_hashes = set()
         for src in raw_files:
+            # Salta duplicados exactos (p. ej. "Praying(1).fbx").
+            digest = hashlib.sha256(src.read_bytes()).hexdigest()
+            if digest in seen_hashes:
+                continue
+            seen_hashes.add(digest)
             res = convert_one(bpy, src, out_dir, args.fps, args.in_place)
             if "error" in res:
                 manifest["errors"].append(f"{src.name}: {res['error']}")
