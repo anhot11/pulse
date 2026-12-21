@@ -405,6 +405,13 @@ func _calc_aabb(root: Node, parent_xf := Transform3D.IDENTITY) -> AABB:
 	return total if has_box else AABB(Vector3.ZERO, Vector3.ZERO)
 
 
+func _disable_shadows(root: Node) -> void:
+	if root is GeometryInstance3D:
+		(root as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for ch in root.get_children():
+		_disable_shadows(ch)
+
+
 func _window(x: float, y: float, w: float, h: float) -> void:
 	var frame_mat := _mat(Color("fffaf3"), 0.6)
 	_box(Vector3(w + 0.15, h + 0.15, 0.06), frame_mat, Vector3(x, y, BACK_Z + 0.02))
@@ -1041,6 +1048,20 @@ func _build_patio(cx: float) -> void:
 	# Manta para acostarse a mirar estrellas (con cielo nocturno y eventos raros).
 	_build_patio_stargaze(cx - 0.85)
 	_cat_pet = _place_prop("res://assets/props/cat_pet.glb", Vector3(cx - 0.08, 0.0, 0.86), 0.3, -25.0)
+	# Matas de pasto real (BlenderKit: Grass Generic Small, gltf_godot) en bordes del patio.
+	for gp: Array in [
+		[Vector3(cx - 1.85, 0.0, -0.55), 0.22, 15.0],
+		[Vector3(cx - 1.55, 0.0, -1.35), 0.26, 70.0],
+		[Vector3(cx - 0.55, 0.0, -1.38), 0.2, 140.0],
+		[Vector3(cx + 0.55, 0.0, -1.38), 0.24, 210.0],
+		[Vector3(cx + 1.68, 0.0, -1.35), 0.25, 300.0],
+		[Vector3(cx - 1.75, 0.0, 1.35), 0.22, 45.0],
+		[Vector3(cx + 0.35, 0.0, 1.38), 0.2, 195.0],
+		[Vector3(cx + 1.92, 0.0, 1.15), 0.23, 255.0],
+	]:
+		var gt := _place_prop("res://assets/props/grass_tuft.glb", gp[0], float(gp[1]), float(gp[2]))
+		if gt:
+			_disable_shadows(gt)
 	_build_sky_fx(cx)
 
 
