@@ -1015,7 +1015,7 @@ func _build_patio(cx: float) -> void:
 	# Suelo exterior: césped con textura orgánica + losas de piedra PBR.
 	var grass := PlaneMesh.new()
 	grass.size = Vector2(HALF * 2.0 + 0.8, 7.2)
-	var grass_mat := _pbr_mat(Color("5f9a52"), "fabric", 0.96, 1.8, 1.2)
+	var grass_mat := _pbr_mat(Color("5d9c4f"), "stone", 0.96, 2.2, 0.28)
 	_add(grass, grass_mat, Vector3(cx, 0.0, BACK_Z + 3.5))
 	var stone := _pbr_mat(Color("c9c0b2"), "stone", 0.88, 1.4, 1.1)
 	for i in 4:
@@ -1031,25 +1031,25 @@ func _build_patio(cx: float) -> void:
 	_skies.append(sky_mat)
 	_add(sky, sky_mat, Vector3(cx, 8.6, BACK_Z - 2.6))
 	# Fondo escénico detrás de la valla (colinas verdes, árboles y siluetas de casas).
-	var hill_m := _pbr_mat(Color("4f8449"), "fabric", 0.98, 2.2, 0.8)
-	var hill_far := _pbr_mat(Color("5c8d72"), "fabric", 0.98, 2.5, 0.6)
+	var hill_m := _pbr_mat(Color("4f8449"), "stone", 0.98, 2.6, 0.22)
+	var hill_far := _pbr_mat(Color("5c8d72"), "stone", 0.98, 3.0, 0.18)
 	_sphere(2.8, hill_m, Vector3(cx - 1.6, -1.2, BACK_Z - 1.6), Vector3(1.5, 0.85, 0.6))
 	_sphere(2.6, hill_m, Vector3(cx + 1.8, -1.1, BACK_Z - 1.7), Vector3(1.4, 0.82, 0.6))
 	_sphere(3.4, hill_far, Vector3(cx + 0.1, -1.0, BACK_Z - 2.2), Vector3(1.6, 0.9, 0.55))
 	var trunk_m := _pbr_mat(Color("6c4c34"), "wood", 0.92, 1.0, 1.0)
-	var leaf_m := _pbr_mat(Color("3f7a42"), "fabric", 0.95, 1.5, 0.9)
+	var leaf_m := _pbr_mat(Color("3f7a42"), "stone", 0.95, 2.4, 0.28)
 	for tx: float in [-2.05, -0.75, 0.95, 2.1]:
 		_cyl(0.08, 0.12, 1.8, trunk_m, Vector3(cx + tx, 0.9, BACK_Z - 0.85))
 		_sphere(0.62, leaf_m, Vector3(cx + tx, 2.05, BACK_Z - 0.85), Vector3(1.1, 0.95, 0.9))
-		_sphere(0.45, _pbr_mat(Color("4c8f4c"), "fabric", 0.94, 1.5, 0.8), Vector3(cx + tx + 0.25, 1.85, BACK_Z - 0.72), Vector3(1.0, 0.85, 0.9))
+		_sphere(0.45, _pbr_mat(Color("4c8f4c"), "stone", 0.94, 2.4, 0.25), Vector3(cx + tx + 0.25, 1.85, BACK_Z - 0.72), Vector3(1.0, 0.85, 0.9))
 	# Valla de madera con textura PBR real y seto frondoso al fondo.
 	var fence_mat := _pbr_mat(Color("9d6f45"), "wood", 0.86, 1.6, 1.25)
 	_box(Vector3(HALF * 2.0, 0.08, 0.06), fence_mat, Vector3(cx, 0.45, BACK_Z + 0.02))
 	_box(Vector3(HALF * 2.0, 0.08, 0.06), fence_mat, Vector3(cx, 1.0, BACK_Z + 0.02))
 	for i in 12:
 		_box(Vector3(0.28, 1.15, 0.045), fence_mat, Vector3(cx - 1.98 + i * 0.36, 0.58, BACK_Z + 0.05))
-	var hedge_m := _pbr_mat(Color("478443"), "fabric", 0.94, 1.6, 1.2)
-	var hedge_hi := _pbr_mat(Color("5d9f51"), "fabric", 0.92, 1.6, 1.0)
+	var hedge_m := _pbr_mat(Color("478443"), "stone", 0.95, 2.2, 0.28)
+	var hedge_hi := _pbr_mat(Color("5d9f51"), "stone", 0.93, 2.2, 0.25)
 	for i in 7:
 		_sphere(0.32, hedge_m if i % 2 == 0 else hedge_hi, Vector3(cx - 1.6 + i * 0.55, 0.38, BACK_Z + 0.25), Vector3(1.12, 1.05, 0.78))
 		_sphere(0.18, hedge_hi, Vector3(cx - 1.48 + i * 0.55, 0.56, BACK_Z + 0.32), Vector3(1.2, 0.85, 0.8))
@@ -1084,7 +1084,7 @@ func _build_patio(cx: float) -> void:
 		_disable_shadows(_cat_pet)
 	_place_prop("res://assets/props/cat_statue.glb", Vector3(cx - 1.72, 0.0, 0.42), 0.42, 32.0)
 	# Matas de hierba estilizadas suaves (sin el GLB negro/espinoso).
-	var tuft_m := _pbr_mat(Color("4c8f47"), "fabric", 0.94, 1.2, 0.8)
+	var tuft_m := _pbr_mat(Color("4c8f47"), "stone", 0.95, 1.8, 0.25)
 	for gp: Array in [
 		[Vector3(cx - 1.85, 0.04, -0.55), 0.14],
 		[Vector3(cx - 1.55, 0.04, -1.35), 0.16],
@@ -1102,9 +1102,9 @@ func _build_patio(cx: float) -> void:
 func _build_patio_gym(gx: float) -> void:
 	var steel := _mat(Color("343b45"), 0.28, 0.82)
 	var chrome := _mat(Color("cfd6de"), 0.2, 0.9)
-	var rubber := _pbr_mat(Color("26292e"), "stone", 0.9, 1.8, 0.7)
+	var rubber := _pbr_mat(Color("26292e"), "stone", 0.88, 2.2, 0.25)
 	var accent := _mat(Color("e06a4a"), 0.45, 0.25)
-	var mat_c := _pbr_mat(Color("4d86b8"), "fabric", 0.9, 1.4, 0.6)
+	var mat_c := _pbr_mat(Color("4d86b8"), "stone", 0.9, 2.0, 0.18)
 	# Suelo modular de caucho negro para todo el rincón de gym.
 	_box(Vector3(1.38, 0.025, 1.85), rubber, Vector3(gx, 0.012, 0.35))
 	# Esterilla de yoga/estiramientos encima.
@@ -1123,13 +1123,13 @@ func _build_patio_gym(gx: float) -> void:
 		_cyl(0.19, 0.19, 0.04, rubber, Vector3(gx + sx, 1.24, 0.08)).rotation.z = PI * 0.5
 		_cyl(0.14, 0.14, 0.035, accent, Vector3(gx + sx * 1.08, 1.24, 0.08)).rotation.z = PI * 0.5
 	# Banco de press con respaldo acolchado e inclinable.
-	_box(Vector3(0.32, 0.065, 0.78), _pbr_mat(Color("2b2d34"), "fabric", 0.72, 1.0), Vector3(gx - 0.12, 0.44, 0.55))
-	_box(Vector3(0.32, 0.065, 0.42), _pbr_mat(Color("2b2d34"), "fabric", 0.72, 1.0), Vector3(gx - 0.12, 0.58, 0.18)).rotation.x = 0.65
+	_box(Vector3(0.32, 0.065, 0.78), _mat(Color("2b2d34"), 0.58), Vector3(gx - 0.12, 0.44, 0.55))
+	_box(Vector3(0.32, 0.065, 0.42), _mat(Color("2b2d34"), 0.58), Vector3(gx - 0.12, 0.58, 0.18)).rotation.x = 0.65
 	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.12, 0.21, 0.3))
 	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.12, 0.21, 0.82))
 	# Saco de boxeo colgante a un lado del rack.
 	_cyl(0.012, 0.012, 0.45, chrome, Vector3(gx + 0.58, 1.8, -0.25))
-	_cyl(0.14, 0.14, 0.82, _pbr_mat(Color("b83834"), "fabric", 0.75, 1.2), Vector3(gx + 0.58, 1.18, -0.25))
+	_cyl(0.14, 0.14, 0.82, _mat(Color("b83834"), 0.52), Vector3(gx + 0.58, 1.18, -0.25))
 	_box(Vector3(0.34, 0.05, 0.06), steel, Vector3(gx + 0.46, 2.02, -0.25))
 	# Rack compacto con par de mancuernas.
 	_box(Vector3(0.46, 0.04, 0.26), steel, Vector3(gx - 0.44, 0.28, 1.04))

@@ -62,11 +62,16 @@ void fragment() {
 	float night_amt = clamp(1.0 - luma * 3.0, 0.0, 1.0);
 	vec2 p = vec2(wp.x + wp.z * 0.25, wp.y);
 
-	// Nubes en movimiento (blancas de día, grises oscuras si llueve, tenues de noche).
-	float cl = clouds(p, TIME) * smoothstep(0.12, 0.45, k);
+	// Nubes en movimiento claramente visibles también en las ventanas interiores.
+	float cl = clouds(p, TIME) * smoothstep(0.0, 0.18, k);
 	vec3 cl_col = mix(vec3(1.0, 0.99, 0.97), vec3(0.38, 0.43, 0.52), rain * 0.85);
 	cl_col = mix(cl_col, vec3(0.18, 0.22, 0.34), night_amt * 0.8);
-	c = mix(c, cl_col, cl * (0.45 + 0.38 * rain));
+	c = mix(c, cl_col, cl * (0.68 + 0.28 * rain));
+	// Halo cálido de sol en días despejados.
+	if (night_amt < 0.3 && rain < 0.35) {
+		float sun = smoothstep(0.58, 0.0, length(vec2(fract(p.x * 0.15) - 0.55, k - 0.48)));
+		c = mix(c, vec3(1.0, 0.95, 0.78), sun * 0.32 * (1.0 - rain));
+	}
 
 	// Estrellas visibles a través de las ventanas cuando es de noche y no llueve.
 	if (night_amt > 0.25 && rain < 0.4) {

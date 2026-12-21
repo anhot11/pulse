@@ -32,9 +32,9 @@ const PRESETS := {
 		"particles": 1.0, "mip_bias": 0.0, "wet_normal": true, "physics_hz": 60.0, "physics_full": true,
 		"glow": true, "soft_shadow": 1, "tonemap": 1, "exposure": 0.88, "contrast": 1.03,
 		"reflections": true, "spec": 0.75, "wet_spec": 0.5, "window_light": false},
-	HIGH: {"name": "Alto", "fps": 60, "scale": 1.0, "msaa": 2, "shadow": 2048, "skin": "full",
+	HIGH: {"name": "Alto", "fps": 60, "scale": 1.0, "msaa": 0, "shadow": 2048, "skin": "full",
 		"particles": 1.0, "mip_bias": 0.0, "wet_normal": true, "physics_hz": 60.0, "physics_full": true,
-		"glow": true, "soft_shadow": 2, "tonemap": 2, "exposure": 0.84, "contrast": 1.05,
+		"glow": false, "soft_shadow": 1, "tonemap": 2, "exposure": 0.84, "contrast": 1.05,
 		"reflections": true, "spec": 0.9, "wet_spec": 0.85, "window_light": true},
 }
 const FPS_CHOICES := [30, 45, 60]

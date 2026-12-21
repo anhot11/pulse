@@ -1491,6 +1491,17 @@ func _update_skeleton(delta: float) -> void:
 		for bn: String in deltas:
 			_add(own, bn, deltas[bn])
 	_fk(own, _pelvis_off)
+	# Mantiene el pie más bajo apoyado al suelo durante bailes/gym/gestos Mixamo.
+	if action in ["dance", "workout", "gesture"] and _clip_active and _has("foot_l") and _has("foot_r"):
+		var min_fy := minf(_P[_bones["foot_l"]].y, _P[_bones["foot_r"]].y)
+		var rest_fy := minf(_rest_o[_bones["foot_l"]].y, _rest_o[_bones["foot_r"]].y)
+		if min_fy > rest_fy + 0.01:
+			var grounded_off := _pelvis_off
+			grounded_off.y -= (min_fy - rest_fy)
+			_fk(own, grounded_off)
+			_write_pose(grounded_off)
+			_measure_a_pose()
+			return
 	_write_pose(_pelvis_off)
 	_measure_a_pose()
 
