@@ -14,6 +14,8 @@ un informe JSON con conteos y presupuesto de tamaño para el APK.
 import argparse
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -56,7 +58,7 @@ def discover_inputs(in_dir: Path):
     for entry in sorted(in_dir.rglob("*")):
         if not entry.is_file() or entry.name.lower() == "readme.md":
             continue
-        if entry.suffix.lower() in SUPPORTED_EXTS or entry.suffix.lower() == ".zip":
+        if entry.suffix.lower() in SUPPORTED_EXTS or entry.suffix.lower() in {".zip", ".7z"}:
             found.append(entry)
     return found
 
@@ -213,6 +215,27 @@ def main():
                         if str(target).startswith(str(dest.resolve())):
                             zf.extract(member, dest)
                 expanded.extend(discover_inputs(dest))
+            elif f.suffix.lower() == ".7z":
+                dest = Path(tmp) / f.stem
+                dest.mkdir(parents=True, exist_ok=True)
+                seven = shutil.which("7z") or shutil.which("7za")
+                if not seven:
+                    report["warnings"].append(f"{f.name}: falta 7z/7za para extraer")
+                    continue
+                subprocess.run([seven, "x", "-y", f"-o{dest}", str(f)], check=True)
+                # Procesa también zips anidados dentro del .7z.
+                for inner in discover_inputs(dest):
+                    if inner.suffix.lower() == ".zip":
+                        zdest = dest / inner.stem
+                        zdest.mkdir(parents=True, exist_ok=True)
+                        with zipfile.ZipFile(inner, "r") as zf:
+                            for member in zf.namelist():
+                                target = (zdest / member).resolve()
+                                if str(target).startswith(str(zdest.resolve())):
+                                    zf.extract(member, zdest)
+                        expanded.extend(discover_inputs(zdest))
+                    elif inner.suffix.lower() in SUPPORTED_EXTS:
+                        expanded.append(inner)
             else:
                 expanded.append(f)
 

@@ -1,0 +1,75 @@
+name: Importar Assets Crudos (Blender)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag del GitHub Release con los archivos crudos"
+        required: true
+        default: "raw-assets-v1"
+      target_tris:
+        description: "Triángulos objetivo por modelo"
+        required: false
+        default: "22000"
+      max_tex:
+        description: "Resolución máxima de textura (px)"
+        required: false
+        default: "1024"
+
+env:
+  BLENDER_VERSION: 5.2.6
+  MPFB_VERSION: 2.0.18
+
+jobs:
+  import:
+    name: Optimizar raw assets a GLB
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Dependencias del sistema (Blender + 7z)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxkbcommon0 libxrender1 libsm6 libgl1 libegl1 p7zip-full unzip >/dev/null
+
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pulse-blender
+          key: blender-${{ env.BLENDER_VERSION }}-mh-system-assets-v1
+
+      - name: Instalar Blender
+        run: bash tools/ci/setup_blender.sh
+
+      - name: Descargar assets crudos desde Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          mkdir -p assets_raw game/assets/imported
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets_raw --clobber
+          ls -lh assets_raw
+
+      - name: Listar contenido de archivos 7z/zip
+        run: |
+          for f in assets_raw/*.7z; do
+            [ -f "$f" ] && echo "=== $f ===" && 7z l "$f" | tail -n 60
+          done
+          for f in assets_raw/*.zip; do
+            [ -f "$f" ] && echo "=== $f ===" && unzip -l "$f" | tail -n 40
+          done
+
+      - name: Convertir y optimizar en Blender headless
+        run: |
+          set -o pipefail
+          "$BLENDER" -b --python-exit-code 1 -P tools/blender/import_raw_assets.py -- \
+            --in-dir assets_raw \
+            --out-dir game/assets/imported \
+            --target-tris "${{ github.event.inputs.target_tris }}" \
+            --max-tex "${{ github.event.inputs.max_tex }}" 2>&1 | tee game/assets/imported/import.log
+          cat game/assets/imported/import_report.json
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: imported-raw-assets
+          path: game/assets/imported/
+          if-no-files-found: warn
