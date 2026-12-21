@@ -149,7 +149,9 @@ def process_file(bpy, src: Path, out_dir: Path, args):
     shape_keys_after = sum(len(o.data.shape_keys.key_blocks) for o in meshes if o.data.shape_keys)
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_glb = out_dir / (src.stem.lower().replace(" ", "_") + ".glb")
+    base_stem = src.parent.name if src.stem.lower() == "scene" else src.stem
+    safe_stem = "".join(ch if (ch.isalnum() or ch in "-_") else "_" for ch in base_stem.lower()).strip("_") or "asset"
+    out_glb = out_dir / (safe_stem + ".glb")
     bpy.ops.object.select_all(action="DESELECT")
     for o in meshes + armatures:
         try:
