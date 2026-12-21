@@ -523,6 +523,173 @@ def dance_beat(rng):
     return normalize(out, 0.34)
 
 
+# --- Juegos y recompensas (v0.9.0) -----------------------------------------------------
+
+def tone(freq, dur, attack=0.004, decay=0.15, partials=((1.0, 1.0),), bend=0.0, vib=0.0):
+    """Nota con parciales (múltiplo, ganancia), ligero bend (fracción) y vibrato."""
+    n = int(dur * SR)
+    e = env_ad(n, attack, decay)
+    out = []
+    phases = [0.0] * len(partials)
+    for i in range(n):
+        t = i / SR
+        f = freq * (1.0 + bend * math.exp(-t * 30.0)) * (1.0 + vib * math.sin(TAU * 5.5 * t))
+        v = 0.0
+        for k, (mul, g) in enumerate(partials):
+            phases[k] += TAU * f * mul / SR
+            v += math.sin(phases[k]) * g
+        out.append(v * e[i])
+    return out
+
+
+def tick(rng, freq, dur=0.03, gain=1.0):
+    """Clic seco: ráfaga de ruido resonante muy corta."""
+    n = int(dur * SR)
+    e = env_ad(n, 0.0004, dur * 0.18)
+    return [v * e[i] * gain for i, v in enumerate(bandpass(noise(n, rng), freq, freq * 0.35))]
+
+
+def slot_lever(rng):
+    """Tirón mecánico de la palanca: trinquete, fricción grave y clac del muelle."""
+    out = silence(0.01)
+    # Trinquete al bajar: clics cada vez más seguidos.
+    t = 0.0
+    for k in range(7):
+        place(out, tick(rng, 2400 - k * 120, 0.025), t, 0.8)
+        t += 0.045 - k * 0.004
+    # Fricción del brazo metálico.
+    n = int(0.3 * SR)
+    fr = bandpass(noise(n, rng), 520, 300)
+    fe = [math.sin(math.pi * i / n) for i in range(n)]
+    place(out, [v * e * 0.9 for v, e in zip(fr, fe)], 0.0)
+    # Clac de tope y muelle que vibra.
+    place(out, tick(rng, 1300, 0.05, 2.2), t + 0.02)
+    thud = [math.sin(TAU * 90 * i / SR) * math.exp(-i / (0.03 * SR)) for i in range(int(0.12 * SR))]
+    place(out, thud, t + 0.02, 0.9)
+    spring = tone(310, 0.45, 0.002, 0.12, ((1.0, 1.0), (2.7, 0.25)), 0.0, 0.06)
+    place(out, spring, t + 0.04, 0.35)
+    return fade(normalize(out, 0.7), 0.002, 0.05)
+
+
+def slot_tick(rng):
+    """Rodillo que se detiene: clic retro seco con un golpecito grave."""
+    out = tick(rng, 3100, 0.035, 1.0)
+    knock = [math.sin(TAU * 180 * i / SR) * math.exp(-i / (0.012 * SR)) for i in range(int(0.06 * SR))]
+    out = mix(out, [v * 0.6 for v in knock])
+    return fade(normalize(out, 0.6), 0.0005, 0.01)
+
+
+BRIGHT = ((1.0, 1.0), (2.0, 0.35), (3.0, 0.18), (4.0, 0.06))
+
+
+def slot_win(rng):
+    """Premio (par): arpegio brillante de 3 notas (Do-Mi-Sol agudos)."""
+    out = silence(0.02)
+    for k, f in enumerate((1046.5, 1318.5, 1568.0)):
+        place(out, tone(f, 0.32 if k == 2 else 0.18, 0.003, 0.09 if k < 2 else 0.16, BRIGHT), 0.01 + k * 0.085)
+    return fade(normalize(lowpass(out, 7000), 0.62), 0.002, 0.06)
+
+
+def slot_jackpot(rng):
+    """Jackpot: fanfarria arcade alegre de 6 notas que acaba en acorde."""
+    out = silence(0.02)
+    notes = (523.25, 659.25, 783.99, 1046.5, 1318.5, 1568.0)
+    t = 0.01
+    for k, f in enumerate(notes):
+        last = k == len(notes) - 1
+        place(out, tone(f, 0.9 if last else 0.16, 0.003, 0.35 if last else 0.07, BRIGHT, 0.0, 0.012 if last else 0.0), t)
+        t += 0.095
+    # Acorde final de respaldo y destellos de monedas.
+    for f in (523.25, 659.25, 783.99):
+        place(out, tone(f, 0.95, 0.02, 0.4, ((1.0, 1.0), (2.0, 0.2))), t - 0.095, 0.35)
+    for k in range(5):
+        place(out, tone(2637.0 + 300 * rng.random(), 0.12, 0.001, 0.03, ((1.0, 1.0), (2.76, 0.3))), t + k * 0.07, 0.25)
+    return fade(normalize(lowpass(out, 8000), 0.7), 0.002, 0.2)
+
+
+def gym_rep(rng):
+    """Repetición perfecta: campana nítida (parciales inarmónicos) con brillo motivador."""
+    bell = tone(1318.5, 0.75, 0.0015, 0.22, ((1.0, 1.0), (2.76, 0.42), (5.4, 0.18), (8.93, 0.06)))
+    ping = tone(2637.0, 0.2, 0.001, 0.05, ((1.0, 1.0),))
+    out = mix(bell, [v * 0.25 for v in ping])
+    return fade(normalize(out, 0.6), 0.001, 0.12)
+
+
+def spank(rng):
+    """Palmada cartoon: chasquido de ruido y pop grave con el tono bajando."""
+    n = int(0.22 * SR)
+    slap = highpass(bandpass(noise(int(0.04 * SR), rng), 1900, 1600), 500)
+    se = env_ad(len(slap), 0.0005, 0.008)
+    slap = [v * e for v, e in zip(slap, se)]
+    pop = []
+    ph = 0.0
+    for i in range(n):
+        t = i / SR
+        f = 260.0 + 300.0 * math.exp(-t * 32.0)
+        ph += TAU * f / SR
+        pop.append(math.sin(ph) * math.exp(-t * 22.0) * min(1.0, i / 20.0))
+    out = mix([v * 0.8 for v in pop], [v * 1.6 for v in slap])
+    return fade(normalize(out, 0.7), 0.0005, 0.04)
+
+
+def plant_water(rng):
+    """Chorrito suave de regadera sobre tierra húmeda: rumor líquido y gotitas."""
+    dur = 1.0
+    n = int(dur * SR)
+    src = noise(n, rng)
+    r = Resonator(900, 500)
+    stream = []
+    for i, v in enumerate(src):
+        t = i / SR
+        r.set(800 + 380 * math.sin(TAU * 7.0 * t) + 160 * math.sin(TAU * 13.0 * t), 500)
+        env = min(1.0, t / 0.08) * min(1.0, (dur - t) / 0.3)
+        stream.append(r(v) * env)
+    drops = [0.0] * n
+    for _ in range(16):
+        at = rng.randrange(0, n - 900)
+        f0 = rng.uniform(500, 1100)
+        a = rng.uniform(0.15, 0.35)
+        for i in range(800):
+            drops[at + i] += math.sin(TAU * f0 * (1.0 + i / 1200.0) * i / SR) * math.exp(-i / 160.0) * a
+    soil = lowpass(noise(n, rng), 300)
+    se = [min(1.0, i / (0.2 * SR)) * math.exp(-i / (0.6 * SR)) for i in range(n)]
+    out = [a + b * 0.6 + c * 0.5 * e for a, b, c, e in zip(stream, drops, soil, se)]
+    return fade(normalize(lowpass(out, 4200), 0.45), 0.02, 0.2)
+
+
+def xp_startup(rng):
+    """Arranque de escritorio: acorde nostálgico y cálido de 4 notas que entran escalonadas."""
+    out = silence(0.02)
+    warm = ((1.0, 1.0), (2.0, 0.3), (3.0, 0.1))
+    for k, f in enumerate((311.13, 466.16, 622.25, 783.99)):
+        n = int((2.3 - k * 0.15) * SR)
+        a = int(0.12 * SR)
+        voice = []
+        ph1 = 0.0
+        ph2 = 0.0
+        for i in range(n):
+            t = i / SR
+            env = (i / a if i < a else math.exp(-(i - a) / (0.9 * SR)))
+            ph1 += TAU * f / SR
+            ph2 += TAU * f * 1.004 / SR
+            v = 0.0
+            for mul, g in warm:
+                v += (math.sin(ph1 * mul) + math.sin(ph2 * mul)) * 0.5 * g
+            voice.append(v * env)
+        place(out, voice, 0.02 + k * 0.16, 0.8 - 0.08 * k)
+    # Chispa final.
+    place(out, tone(1567.98, 0.6, 0.01, 0.25, ((1.0, 1.0), (2.0, 0.2))), 0.7, 0.25)
+    return fade(normalize(lowpass(out, 5000), 0.5), 0.01, 0.4)
+
+
+def coin(rng):
+    """Moneda: tintineo metálico limpio de dos notas (Si - Mi agudos)."""
+    metal = ((1.0, 1.0), (2.0, 0.15), (2.92, 0.2), (4.1, 0.08))
+    out = tone(987.77, 0.08, 0.001, 0.04, metal)
+    place(out, tone(1318.5, 0.42, 0.001, 0.13, metal), 0.065)
+    return fade(normalize(out, 0.55), 0.0008, 0.06)
+
+
 def main():
     out_dir = sys.argv[1]
     os.makedirs(out_dir, exist_ok=True)
@@ -549,6 +716,16 @@ def main():
     sounds["amb_rain"] = ambient_rain(random.Random(20261223))
     sounds["thunder"] = thunder(random.Random(20261224))
     sounds["dance_beat"] = dance_beat(random.Random(20261225))
+    # Juegos y recompensas (v0.9.0), también con semilla propia cada uno.
+    sounds["slot_lever"] = slot_lever(random.Random(20261226))
+    sounds["slot_tick"] = slot_tick(random.Random(20261227))
+    sounds["slot_win"] = slot_win(random.Random(20261228))
+    sounds["slot_jackpot"] = slot_jackpot(random.Random(20261229))
+    sounds["gym_rep"] = gym_rep(random.Random(20261230))
+    sounds["spank"] = spank(random.Random(20261231))
+    sounds["plant_water"] = plant_water(random.Random(20270101))
+    sounds["xp_startup"] = xp_startup(random.Random(20270102))
+    sounds["coin"] = coin(random.Random(20270103))
     for name, x in sounds.items():
         write_wav(os.path.join(out_dir, name + ".wav"), x)
         print("%-12s %.2f s" % (name, len(x) / SR))

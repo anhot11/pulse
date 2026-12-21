@@ -42,6 +42,8 @@ var _gym_reps := 0
 var _gym_combo := 0
 var _gym_phase := 0.0
 var _eat_combo := 0
+## Toques rítmicos durante la comida (cada 2 dan +$1).
+var _eat_taps := 0
 var _paused_at := 0.0
 var _spank_count := 0
 var room := "living"
@@ -193,6 +195,7 @@ func _boot() -> void:
 	hud.gesture_picked.connect(play_gesture)
 	hud.set_led_fx(bool(settings.get("led_fx", false)))
 	hud.shop_buy.connect(buy_shop_item)
+	hud.pc_coins.connect(_on_pc_coins)
 	hud.pc_game.connect(_on_pc_game)
 	hud.plant_action.connect(on_plant_action)
 	hud.immersive_closed.connect(close_immersive)
@@ -348,6 +351,9 @@ func _process_main(delta: float) -> void:
 		var bp := ball.global_position + ball.pos
 		if ball.vel.y < 0.0 and bp.y < human.height() + 0.1 and bp.y > 0.9:
 			human.reach(bp, 0.15)
+	if mode == "tv":
+		# Ver la tele relajado en el sofá recupera diversión poco a poco.
+		sim.add("fun", delta * 0.025)
 	_tickle_cd = maxf(0.0, _tickle_cd - delta)
 	if _finger_down:
 		_finger_t += delta
@@ -795,6 +801,7 @@ func do_action(id: String) -> void:
 					hud.say("Necesitas 1 moneda para dormir rápido", 1.5)
 					return
 				sim.coins -= 1
+				Sfx.play("coin")
 				sim.needs["sleep"] = 1.0
 				sim.needs["energy"] = 1.0
 				sim.asleep = false
@@ -854,6 +861,7 @@ func _serve_food() -> void:
 	if food and is_instance_valid(food):
 		food.queue_free()
 	food = FoodModel.create(_food_id)
+	_eat_taps = 0
 	add_child(food)
 	food.global_position = house.plate_global() - food.center_xz()
 	_food_bites = food.bites_total
@@ -947,6 +955,7 @@ func on_plant_action(slot: int, op: String) -> void:
 		p["stage"] = 1
 		p["growth"] = 0.0
 		p["water"] = 0.4
+		Sfx.play("plant_water", -2.0, 0.9)
 		hud.say("Plantaste %s" % Catalog.PLANT_NAMES[next_type], 1.4)
 		sim.add("fun", 0.03)
 	elif op == "water":
@@ -957,6 +966,7 @@ func on_plant_action(slot: int, op: String) -> void:
 		p["growth"] = float(p.get("growth", 0.0)) + 0.85
 		p["stage"] = clampi(1 + int(float(p["growth"])), 1, 3)
 		sim.add("fun", 0.025)
+		Sfx.play("plant_water")
 		hud.say("¡Regada! Crece rápido", 1.2)
 	house.set_plants(plants)
 	save()
@@ -992,8 +1002,12 @@ func open_pc() -> void:
 		human.set_yaw(PI * 0.78)
 		human.sit_seat = 0.46
 		human.sit = 1.0
-		cam.define_shot("pc_sit", Vector3(1.1, 1.54, 1.8), Vector3(1.42, 1.54, -0.74), 46.0)
+		# Cámara centrada en la X del escritorio: el monitor XP arriba y la chica sentada
+		# justo debajo, tecleando.
+		cam.follow_x = House.room_x("living")
+		cam.define_shot("pc_sit", Vector3(1.48, 1.48, 1.65), Vector3(1.48, 1.46, -0.74), 50.0)
 		cam.set_shot("pc_sit")
+		human.set_action("type")
 	hud.pc_overlay.open(sim.coins, owned_items)
 
 
@@ -1001,6 +1015,15 @@ func open_tv() -> void:
 	if busy or mode != "main":
 		return
 	_set_mode("tv")
+	# Sentada relajada en el sofá de la sala mirando la Smart TV (mitad superior).
+	if room == "living":
+		human.position = Vector3(House.room_x("living") + 0.15, 0.0, House.BACK_Z + 0.56)
+		human.set_yaw(-0.55)
+		human.sit_seat = 0.42
+		human.sit = 1.0
+		cam.follow_x = House.room_x("living")
+		cam.define_shot("tv_sit", Vector3(0.15, 1.48, 1.85), Vector3(0.15, 1.46, -0.95), 48.0)
+		cam.set_shot("tv_sit")
 	hud.tv_overlay.open()
 
 
@@ -1035,10 +1058,14 @@ func close_immersive() -> void:
 		return
 	if mode not in ["pc", "tv", "slots"]:
 		return
-	if mode == "pc":
+	if mode in ["pc", "tv"]:
+		if mode == "pc":
+			hud.pc_overlay.stop_track()
+		human.set_action("")
 		human.sit = 0.0
-		human.position = House.spot(room)
+		human.position = House.spot("living")
 		human.set_yaw(0.0)
+		cam.set_shot("full")
 	_set_mode("main")
 	_fit_camera()
 
@@ -1105,9 +1132,10 @@ func _do_gym_pulse() -> void:
 		sim.add("fun", 0.04)
 		sim.add("energy", -0.008)
 		fx.burst_sparkles(human.chest_global_position())
-		Sfx.play("ball", -2.0, 1.15 + float(mini(_gym_combo, 6)) * 0.06)
+		Sfx.play("gym_rep", -2.0, 1.0 + float(mini(_gym_combo, 6)) * 0.03)
 		if _gym_reps % 5 == 0:
 			sim.coins += 5
+			Sfx.play("coin", -1.0)
 			hud.say("¡PERFECTO x%d! +$5" % _gym_combo, 1.4)
 			save()
 		else:
@@ -1221,6 +1249,19 @@ func buy_shop_item(item_id: String, price: int) -> void:
 	sim.add("fun", 0.05)
 	hud.pc_overlay.update_wallet(sim.coins, owned_items)
 	hud.say("¡Comprado!", 1.4)
+	save()
+
+
+## Monedas ganadas jugando en el PC (Pulso rápido).
+func _on_pc_coins(amount: int, msg: String) -> void:
+	if amount <= 0:
+		return
+	sim.coins += amount
+	sim.add("fun", 0.02)
+	hud.pc_overlay.update_wallet(sim.coins, owned_items)
+	if msg != "":
+		hud.say(msg, 1.3)
+	hud.update_state(sim)
 	save()
 
 
@@ -1653,20 +1694,28 @@ func tap(pos: Vector2) -> void:
 			scrub(pos, 0.0)
 		"eat":
 			# Comer interactivo: bocado perfecto al acercar/morder o masticar más rápido.
+			# El ritmo automático sigue igual; tocar solo lo acelera y da propina.
 			var res := human.boost_bite()
 			if res == "perfect":
 				_eat_combo += 1
 				sim.add("hunger", 0.06)
 				sim.add("fun", 0.04)
-				sim.coins += 1
 				_flush = maxf(_flush, 0.16)
 				fx.burst_sparkles(human.mouth_global_position())
 				Sfx.play("chew", -2.0, randf_range(1.0, 1.18))
-				hud.say("¡Bocado perfecto x%d! +$1" % _eat_combo, 1.0)
+				hud.say("¡Bocado perfecto x%d!" % _eat_combo, 0.8)
 			elif res == "chew":
 				sim.add("hunger", 0.02)
 				Sfx.play("chew", -3.0, randf_range(0.92, 1.12))
 				hud.say("¡Ñam!", 0.6)
+			if res == "perfect" or res == "chew":
+				# Cada 2 toques rítmicos: +$1 con destellos en la boca.
+				_eat_taps += 1
+				if _eat_taps % 2 == 0:
+					sim.coins += 1
+					fx.burst_sparkles(human.mouth_global_position())
+					Sfx.play("coin", -3.0)
+					hud.say("¡Qué rico! +$1", 0.9)
 			hud.update_state(sim)
 		"gym":
 			_do_gym_pulse()
@@ -1710,7 +1759,7 @@ func spank_wardrobe(point_global: Vector3) -> void:
 	human.react_spank(side, point_global, mood_kind)
 	fx.burst_impact(point_global, mood_kind == "angry")
 	_flush = maxf(_flush, 0.65)
-	Sfx.play("ball", -1.5, 0.85 if mood_kind == "angry" else randf_range(1.22, 1.48))
+	Sfx.play("spank", -1.5, 0.88 if mood_kind == "angry" else randf_range(1.0, 1.14))
 	match mood_kind:
 		"angry":
 			hud.say("¡Oye! Primero dame de comer 😤", 1.5)

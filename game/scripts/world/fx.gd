@@ -51,13 +51,13 @@ func _ready() -> void:
 	zzz.pixel_size = 0.0011
 	zzz.visible = false
 	add_child(zzz)
-	# Toalla compacta doblada, de algodón suave terracota-durazno.
+	# Toalla compacta doblada, de algodón terracota-coral (contrasta con la piel).
 	towel = MeshInstance3D.new()
 	var tm := BoxMesh.new()
-	tm.size = Vector3(0.28, 0.085, 0.032)
+	tm.size = Vector3(0.26, 0.095, 0.04)
 	towel.mesh = tm
 	var tmat := StandardMaterial3D.new()
-	tmat.albedo_color = Color("e4937e")
+	tmat.albedo_color = Color("b85648")
 	tmat.roughness = 0.94
 	Pbr.apply_std(tmat, "cotton", 0.18, 0.6)
 	# La toalla se mueve con las manos: textura anclada al objeto, no al mundo.
@@ -171,13 +171,13 @@ func set_towel(on: bool, a := Vector3.ZERO, b := Vector3.ZERO) -> void:
 	var x := (b - a)
 	if x.length() < 0.01:
 		x = Vector3.RIGHT
-	# Justo entre ambas manos (a la altura del pecho), un poco por delante.
-	towel.global_position = mid + Vector3(0.0, 0.0, 0.025)
+	# Justo entre ambas manos (a la altura del pecho), por delante del bañador sin hundirse.
+	towel.global_position = mid + Vector3(0.0, 0.0, 0.055)
 	var xn := x.normalized()
 	var up := Vector3.UP - xn * Vector3.UP.dot(xn)
 	if up.length() < 0.01:
 		up = Vector3.UP
-	towel.global_basis = Basis(xn, up.normalized(), xn.cross(up.normalized())) * Basis.from_scale(Vector3(clampf(x.length() / 0.28, 0.75, 1.2), 1.0, 1.0))
+	towel.global_basis = Basis(xn, up.normalized(), xn.cross(up.normalized())) * Basis.from_scale(Vector3(clampf(x.length() / 0.26, 0.75, 1.2), 1.0, 1.0))
 
 
 func _make_splash() -> CPUParticles3D:

@@ -1704,16 +1704,16 @@ func _apply_light() -> void:
 	key_light.light_energy = lerpf(lerpf(0.88, 0.1, _night) * overcast * (1.0 - 0.25 * dusk), 0.0, _sleep_dim) + fl * 1.4
 	key_light.light_color = Color("ffe1c2").lerp(Color("ff9a5a"), dusk * 0.75).lerp(Color("c9d3e6"), wet * 0.6) \
 			.lerp(Color("8fa8ff"), _night).lerp(Color("eef2ff"), fl)
-	fill_light.light_energy = lerpf(lerpf(0.48, 0.22, _night) * (1.0 - 0.15 * dark), 0.02, _sleep_dim)
+	fill_light.light_energy = lerpf(lerpf(0.48, 0.22, _night) * (1.0 - 0.15 * dark), 0.05, _sleep_dim)
 	fill_light.light_color = Color("b9d4ff").lerp(Color("ffc7a8"), dusk * 0.5).lerp(Color("5a6fd6"), _night)
 	rim_light.light_energy = lerpf(lerpf(0.48, 0.28, _night), 0.03, _sleep_dim)
 	rim_light.light_color = Color("fff1dd").lerp(Color("ffb27a"), dusk * 0.6).lerp(Color("7f9cff"), _night)
 	# Las lámparas se encienden de noche, pero al DORMIR se apagan (solo lamparita tenue).
 	var lamps := maxf(_night, maxf(dusk * 0.45, dark * 0.35))
-	lamp_light.light_energy = lerpf(lerpf(0.0, 1.3, lamps), 0.07, _sleep_dim)
+	lamp_light.light_energy = lerpf(lerpf(0.0, 1.3, lamps), 0.16, _sleep_dim)
 	env.ambient_light_energy = lerpf(lerpf(0.38, 0.15, _night) * (1.0 - 0.15 * dark), 0.03, _sleep_dim) + fl * 0.25
-	# Dormitorio inequívocamente oscuro con las luces apagadas (la cara sigue apenas legible).
-	env.adjustment_brightness = lerpf(1.0, 0.38, _sleep_dim)
+	# Penumbra nocturna acogedora al dormir: oscuro, pero la cara y la manta se leen suaves.
+	env.adjustment_brightness = lerpf(1.0, 0.50, _sleep_dim)
 	# El cielo del entorno (luz ambiental y reflejos) baja a medianoche profunda: sin
 	# esto el cuarto seguía iluminado como de día aunque las luces estuvieran apagadas.
 	if _sky_mat:

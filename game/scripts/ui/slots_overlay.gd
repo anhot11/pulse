@@ -272,7 +272,7 @@ func pull_lever() -> void:
 	_status_lbl.text = "…"
 	# Baja la palanca real y la vuelve a subir.
 	_lever_tex.texture = TEX_LEVER_DOWN
-	Sfx.play("click", -1.0, 0.72)
+	Sfx.play("slot_lever", -1.0)
 
 	var syms: Array = _packs[_pack]["syms"]
 	var finals: Array[Dictionary] = []
@@ -288,7 +288,7 @@ func pull_lever() -> void:
 				_reel_nodes[i].texture = syms[_rng.randi_range(0, syms.size() - 1)]["tex"]
 			elif step == stops[i]:
 				_reel_nodes[i].texture = finals[i]["tex"]
-				Sfx.play("click_soft", -3.0, 0.9 + i * 0.16)
+				Sfx.play("slot_tick", -2.0, 0.94 + i * 0.08)
 		await get_tree().create_timer(0.06).timeout
 
 	var a := str(finals[0]["id"])
@@ -300,11 +300,11 @@ func pull_lever() -> void:
 		var mult := int(finals[0]["mult"])
 		prize = _bet * mult
 		msg = "¡JACKPOT x%d! +$%d" % [mult, prize]
-		Sfx.play("ball", 0.0, 1.48)
+		Sfx.play("slot_jackpot", 0.0)
 	elif a == b or b == c or a == c:
 		prize = _bet * 2
 		msg = "¡PAR! +$%d" % prize
-		Sfx.play("ball", -2.0, 1.25)
+		Sfx.play("slot_win", -1.0)
 	else:
 		msg = "Casi · ¡tira otra vez!"
 

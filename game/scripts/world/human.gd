@@ -1099,6 +1099,9 @@ func zone_probe(zone: String, side := "r") -> Vector3:
 		"side":
 			var sg := 1.0 if side == "l" else -1.0
 			p = _P[_bones["spine_02"]].lerp(_P[_bones["spine_03"]], 0.5) + _left * sg * 0.135 * k + _fwd * 0.03 * k
+		"glute":
+			var sg2 := 1.0 if side == "l" else -1.0
+			p = _P[_bones["pelvis"]].lerp(_P[_bones["thigh_" + side]], 0.55) - _fwd * 0.11 * k - _up * 0.04 * k + _left * sg2 * 0.02 * k
 		_:
 			p = _P[_bones["spine_02"]]
 	return skeleton.global_transform * p
@@ -1870,6 +1873,9 @@ func _wrist_goal(side: String) -> Vector3:
 			return sh + _frame(side, Vector3(0.3, 0.1 + p * 0.72, 0.34) * L)
 		"gesture":
 			return sh + _frame(side, Vector3(0.24, -0.82, 0.1) * L)
+		"type":
+			# Tecleando en el escritorio: ambas manos a la altura del teclado, con ritmo.
+			return chest + _up * -0.14 + _left * s * 0.12 + _fwd * 0.34 + _up * sin(_t * 14.0 + s * 2.1) * 0.015
 	match pose:
 		Pose.HAPPY:
 			if side == "r":

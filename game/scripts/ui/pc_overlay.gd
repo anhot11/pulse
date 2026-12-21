@@ -7,6 +7,7 @@ extends Control
 
 signal buy_item(item_id: String, price: int)
 signal launch_game(game_id: String)
+signal earned_coins(amount: int, msg: String)
 signal closed
 
 const XP_BLISS := preload("res://shaders/xp_bliss.gdshader")
@@ -63,6 +64,8 @@ var _clock_lbl: Label
 var _reflex_score := 0
 var _reflex_best := 0
 var _reflex_lbl: Label
+## Pista de Media Player sonando (bucle dance_beat).
+var _track_on := false
 
 
 func _ready() -> void:
@@ -288,7 +291,9 @@ func _ready() -> void:
 	off.add_theme_stylebox_override("hover", osb)
 	off.add_theme_color_override("font_color", Color.WHITE)
 	off.add_theme_font_size_override("font_size", 18)
-	off.pressed.connect(func() -> void: closed.emit())
+	off.pressed.connect(func() -> void:
+		stop_track()
+		closed.emit())
 	brow.add_child(off)
 	bar.add_child(brow)
 	outer.add_child(bar)
@@ -306,6 +311,14 @@ func open(coins: int, owned: Array) -> void:
 	_desktop.visible = true
 	_refresh_tray()
 	visible = true
+	Sfx.play("xp_startup", -3.0)
+
+
+## Detiene la pista del Media Player (al salir de la PC o lanzar otro juego).
+func stop_track() -> void:
+	if _track_on:
+		_track_on = false
+		Sfx.set_loop("dance_beat", false)
 
 
 func update_wallet(coins: int, owned: Array) -> void:
@@ -332,6 +345,7 @@ func _refresh_tray() -> void:
 
 func _open_app(aid: String) -> void:
 	if aid == "slots":
+		stop_track()
 		launch_game.emit("slots")
 		return
 	_app = aid
@@ -355,6 +369,13 @@ func _fill_app() -> void:
 			for n: Array in NEWS:
 				_add_card(n[0], n[1])
 		"videos":
+			_add_card("Reproductor", "Pista Lo-fi de la sala · pulsa para escucharla.")
+			var track_btn := UiKit.chip("Parar pista" if _track_on else "Escuchar pista", _track_on, func() -> void:
+				_track_on = not _track_on
+				Sfx.set_loop("dance_beat", _track_on, -6.0)
+				_fill_app(), Color("e070a8"))
+			track_btn.add_theme_font_size_override("font_size", 18)
+			_win_body.add_child(track_btn)
 			for v: Array in VIDEOS:
 				_add_card(v[0], v[1])
 		"leisure":
@@ -395,7 +416,8 @@ func _fill_shop() -> void:
 		vb.add_child(nm)
 		var btn_txt := "Comprado" if owned else "Comprar $%d" % price
 		var btn := UiKit.chip(btn_txt, not owned and _coins >= price, func() -> void:
-			if not owned:
+			if not owned and _coins >= price:
+				Sfx.play("coin")
 				buy_item.emit(iid, price), XP_GREEN if not owned else Color("8a8a8a"))
 		btn.disabled = owned or _coins < price
 		btn.add_theme_font_size_override("font_size", 18)
@@ -407,18 +429,28 @@ func _fill_shop() -> void:
 
 func _fill_games() -> void:
 	_add_card("Tragaperras JACKPOT", "Máquina arcade real con palanca y packs Día/Noche.")
-	_win_body.add_child(UiKit.chip("Abrir Tragaperras", true, func() -> void: launch_game.emit("slots"), Color("d83838")))
+	_win_body.add_child(UiKit.chip("Abrir Tragaperras", true, func() -> void:
+		stop_track()
+		launch_game.emit("slots"), Color("d83838")))
 	_add_card("Bailar en la sala", "Pon música y usa las 19 animaciones Mixamo.")
-	_win_body.add_child(UiKit.chip("Bailar", true, func() -> void: launch_game.emit("dance"), Color("e070a8")))
+	_win_body.add_child(UiKit.chip("Bailar", true, func() -> void:
+		stop_track()
+		launch_game.emit("dance"), Color("e070a8")))
 	_add_card("Pelota en el patio", "Suma monedas dando toques en el patio.")
-	_win_body.add_child(UiKit.chip("Ir al patio", true, func() -> void: launch_game.emit("ball"), XP_GREEN))
+	_win_body.add_child(UiKit.chip("Ir al patio", true, func() -> void:
+		stop_track()
+		launch_game.emit("ball"), XP_GREEN))
+	_add_card("Pulso rápido", "Cada 10 pulsaciones ganas +$2.")
 	_reflex_lbl = UiKit.small("Pulso rápido: %d (récord %d)" % [_reflex_score, _reflex_best])
 	_win_body.add_child(_reflex_lbl)
 	_win_body.add_child(UiKit.chip("Pulsar", true, func() -> void:
 		_reflex_score += 1
 		_reflex_best = maxi(_reflex_best, _reflex_score)
 		if _reflex_lbl and is_instance_valid(_reflex_lbl):
-			_reflex_lbl.text = "Pulso rápido: %d (récord %d)" % [_reflex_score, _reflex_best], XP_BLUE))
+			_reflex_lbl.text = "Pulso rápido: %d (récord %d)" % [_reflex_score, _reflex_best]
+		if _reflex_score % 10 == 0:
+			Sfx.play("coin")
+			earned_coins.emit(2, "¡Pulso rápido! +$2"), XP_BLUE))
 
 
 func _add_card(title: String, desc: String) -> void:

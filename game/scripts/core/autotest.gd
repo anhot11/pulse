@@ -261,6 +261,14 @@ func _run() -> void:
 		main._on_wardrobe("equip", id)
 		_check_outfit("full:" + id)
 		await _wait(0.05)
+	# Camisón (pijama en masculino): la falda satinada debe caer suelta, no como tubo.
+	var gown := "f_nightgown" if g == "f" else "m_pajama"
+	if gown in fulls:
+		main._on_wardrobe("equip", gown)
+		_check_outfit("camison:" + gown)
+	await _wait(1.0)
+	await _shot("10c_armario_camison")
+	# Vuelve a la ropa de calle del conjunto para los pasos siguientes.
 	main._on_wardrobe("clear_slot", "full_body")
 	if tops.size() > 0:
 		main._on_wardrobe("equip", tops[0])
@@ -310,6 +318,15 @@ func _run() -> void:
 		await _wait(0.03)
 	await _wait(0.4)
 	await _shot("13_armario_giro")
+	# Nalgada en el armario (de espaldas): pose de reacción + anillo de impacto.
+	var spanks0: int = main._spank_count
+	main.spank_wardrobe(main.human.zone_probe("glute", "r"))
+	await _wait(0.16)
+	await _shot("13b_armario_nalgada")
+	if main._spank_count != spanks0 + 1 or main.human.react_zone == "":
+		_fail("la nalgada del armario no reacciona")
+	# Deja terminar la reacción antes de seguir (dormir, ducha…).
+	await _wait(1.4)
 	main._on_wardrobe("hair_color", "natural")
 	# El armario no obliga a vestirse de calle: se puede salir en bañador.
 	main._on_wardrobe("set", "swim")
@@ -512,6 +529,10 @@ func _check_patio_and_living() -> void:
 	await _wait(0.25)
 	if main.hud.top_row.visible or main.hud.action_bar.visible:
 		_fail("al abrir la PC no se oculta el HUD")
+	if main.human.action != "type" or main.cam.shot != "pc_sit":
+		_fail("en la PC no se sienta a teclear (%s, %s)" % [main.human.action, main.cam.shot])
+	# Asentamiento: la cámara termina de centrar el encuadre sentado.
+	await _wait(0.9)
 	await _shot("03c_pc")
 	main.buy_shop_item("deco_cuadro", 18)
 	if not ("deco_cuadro" in main.owned_items):
@@ -519,13 +540,23 @@ func _check_patio_and_living() -> void:
 	main.close_immersive()
 	if not main.hud.top_row.visible or not main.hud.action_bar.visible:
 		_fail("al salir de la PC no vuelve el HUD")
+	if main.human.action != "" or main.human.sit > 0.0:
+		_fail("al salir de la PC sigue sentada o tecleando")
 	main.open_tv()
 	await _wait(0.25)
 	if main.hud.top_row.visible or main.hud.action_bar.visible:
 		_fail("al abrir la TV no se oculta el HUD")
+	if main.human.sit < 1.0 or main.cam.shot != "tv_sit":
+		_fail("en la TV no se sienta en el sofá (%s)" % main.cam.shot)
 	main.hud.tv_overlay.set_channel(2)
+	if main.hud.tv_overlay.current_channel() != "weather":
+		_fail("la TV no cambia al canal del clima")
+	# Asentamiento del encuadre sentado y fin de la estática del zap.
+	await _wait(0.9)
 	await _shot("03d_tv")
 	main.close_immersive()
+	if main.human.sit > 0.0 or main.mode != "main":
+		_fail("al salir de la TV sigue sentada en el sofá")
 	# Tragaperras inmersiva (packs de Día y Noche, con icono panty en Noche).
 	main.open_slots("day")
 	await _wait(0.25)

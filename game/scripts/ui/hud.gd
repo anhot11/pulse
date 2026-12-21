@@ -23,6 +23,7 @@ signal gym_picked(style_id: String)
 signal gym_pulse
 signal gesture_picked(id: String)
 signal shop_buy(item_id: String, price: int)
+signal pc_coins(amount: int, msg: String)
 signal pc_game(game_id: String)
 signal plant_action(slot: int, op: String)
 signal immersive_closed
@@ -185,6 +186,7 @@ func _ready() -> void:
 	pc_overlay = PcOverlay.new()
 	pc_overlay.buy_item.connect(func(id: String, price: int) -> void: shop_buy.emit(id, price))
 	pc_overlay.launch_game.connect(func(id: String) -> void: pc_game.emit(id))
+	pc_overlay.earned_coins.connect(func(amount: int, msg: String) -> void: pc_coins.emit(amount, msg))
 	pc_overlay.closed.connect(func() -> void: immersive_closed.emit())
 	root.add_child(pc_overlay)
 	tv_overlay = TvOverlay.new()
