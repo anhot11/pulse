@@ -8,8 +8,8 @@ extends Node
 const DIR := "res://assets/gen/sfx/"
 const NAMES := ["step_1", "step_2", "step_3", "key", "door_open", "door_close", "shower", "scrub",
 	"dry", "chew", "ball", "click", "click_soft", "giggle_hi", "giggle_lo", "amb_day", "amb_night",
-	"amb_rain", "thunder"]
-const LOOPS := ["shower", "dry", "amb_day", "amb_night", "amb_rain"]
+	"amb_rain", "thunder", "dance_beat"]
+const LOOPS := ["shower", "dry", "amb_day", "amb_night", "amb_rain", "dance_beat"]
 const BUS_FX := "Efectos"
 const BUS_AMB := "Ambiente"
 const POOL := 8

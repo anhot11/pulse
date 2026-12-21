@@ -655,8 +655,21 @@ func set_pose(p: Pose) -> void:
 		action = ""
 
 
+var dance_style := "pop"
+var dance_bpm := 120.0
+var dance_t := 0.0
+
 func set_action(a: String) -> void:
 	action = a
+	if a == "dance":
+		dance_t = 0.0
+
+
+func set_dance_style(id: String) -> void:
+	var d := DanceLibrary.find(id)
+	dance_style = str(d.get("id", "pop"))
+	dance_bpm = float(d.get("bpm", 120.0))
+	dance_t = 0.0
 
 
 func set_look(target_global: Vector3) -> void:
@@ -1183,6 +1196,9 @@ func _update_face(delta: float) -> void:
 	elif action == "rinse":
 		closed = maxf(closed, 0.85)
 		target["smile"] = maxf(target["smile"], 0.45)
+	elif action == "dance":
+		target["smile"] = maxf(target["smile"], 0.85)
+		target["brows_up"] = maxf(target["brows_up"], 0.25)
 	elif pose == Pose.BATH:
 		closed = maxf(closed, 0.3)
 		target["smile"] = maxf(target["smile"], 0.4)
@@ -1338,6 +1354,32 @@ func _update_skeleton(delta: float) -> void:
 		_add(own, "spine_02", Quaternion(_left, lean * 0.5) * Quaternion(_fwd, roll * 0.6))
 		_add(own, "spine_03", Quaternion(_fwd, roll * 0.4))
 	_add(own, "spine_03", Quaternion(_left, -breath * 0.02))
+	if action == "dance":
+		dance_t += delta
+		var beat := dance_t * (dance_bpm / 60.0) * TAU
+		var sway := 0.0
+		var twist := 0.0
+		var bounce := 0.0
+		match dance_style:
+			"hiphop":
+				bounce = absf(sin(beat * 0.5)) * 0.032
+				sway = sin(beat * 0.25) * 0.08
+				twist = sin(beat * 0.5) * 0.14
+			"salsa":
+				bounce = absf(sin(beat)) * 0.018
+				sway = sin(beat * 0.5) * 0.16
+				twist = cos(beat * 0.5) * 0.2
+			"wave":
+				bounce = sin(beat * 0.5) * 0.016
+				sway = sin(beat * 0.25) * 0.11
+				twist = sin(beat * 0.5) * 0.12
+			_:
+				bounce = absf(sin(beat * 0.5)) * 0.025
+				sway = sin(beat * 0.5) * 0.1
+				twist = sin(beat * 0.5) * 0.11
+		_pelvis_off += _left * (sway * 0.35) - _up * bounce
+		_add(own, "pelvis", Quaternion(_fwd, sway * 0.6) * Quaternion(_up, twist * 0.7))
+		_add(own, "spine_03", Quaternion(_fwd, -sway * 0.55) * Quaternion(_up, -twist * 0.85))
 
 	# Mirada: la cabeza (y algo el cuello) se orienta hacia el objetivo, con límites.
 	_fk(own, _pelvis_off)
@@ -1361,6 +1403,9 @@ func _update_skeleton(delta: float) -> void:
 		want = (_fwd + _left * sin(_t * 0.37) * 0.16 + _up * sin(_t * 0.23) * 0.06).normalized()
 	if action == "rinse":
 		want = (_fwd * 0.6 + _up * 0.8).normalized()
+	elif action == "dance":
+		var db := dance_t * (dance_bpm / 60.0) * TAU
+		want = (_fwd + _left * sin(db * 0.5) * 0.18 + _up * absf(sin(db * 0.5)) * 0.1).normalized()
 	_look_dir = _look_dir.slerp(want, clampf(delta * 4.0, 0.0, 1.0)).normalized()
 	var yaw := clampf(atan2(_look_dir.dot(_left), _look_dir.dot(_fwd)), -0.9, 0.9)
 	var pitch := clampf(asin(clampf(_look_dir.dot(_up), -1.0, 1.0)), -0.5, 0.4)
@@ -1610,6 +1655,21 @@ func _wrist_goal(side: String) -> Vector3:
 			if side == "l":
 				return sh + _frame(side, Vector3(-0.06, -0.46, 0.64) * L) + rock
 			return sh + _frame(side, Vector3(-0.2, -0.6, 0.56) * L) + rock
+		"dance":
+			var db := dance_t * (dance_bpm / 60.0) * TAU
+			var ph := 0.0 if side == "l" else PI
+			match dance_style:
+				"hiphop":
+					var pump := sin(db + ph)
+					return sh + _frame(side, Vector3(0.28 + pump * 0.14, -0.25 + absf(pump) * 0.55, 0.48 + cos(db) * 0.14) * L)
+				"salsa":
+					return sh + _frame(side, Vector3(0.32 + sin(db * 0.5 + ph) * 0.18, -0.18 + cos(db + ph) * 0.32, 0.52) * L)
+				"wave":
+					var w := sin(db * 0.5 + (0.0 if side == "l" else 1.2))
+					return sh + _frame(side, Vector3(0.55 + w * 0.18, 0.15 + w * 0.55, 0.3) * L)
+				_:
+					var lift := sin(db * 0.5 + ph)
+					return sh + _frame(side, Vector3(0.36 + sin(db) * 0.14, 0.25 + lift * 0.62, 0.24 + cos(db + ph) * 0.14) * L)
 	match pose:
 		Pose.HAPPY:
 			if side == "r":

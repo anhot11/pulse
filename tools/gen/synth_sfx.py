@@ -473,6 +473,56 @@ def thunder(rng):
     return fade(normalize(out, 0.6), 0.01, 0.6)
 
 
+def dance_beat(rng):
+    """Ritmo limpio en bucle (120 BPM, 4 compases = 8 s): bombo suave, palmas, charles y acorde."""
+    bpm = 120.0
+    beat = 60.0 / bpm
+    dur = beat * 16.0  # 4 compases exactos (8.0 s)
+    n = int(dur * SR)
+    out = [0.0] * n
+    # Bombo en cada pulso.
+    for b in range(16):
+        m = int(0.18 * SR)
+        kick = []
+        ph = 0.0
+        for i in range(m):
+            t = i / SR
+            f = 52.0 + 115.0 * math.exp(-t * 28.0)
+            ph += TAU * f / SR
+            kick.append(math.sin(ph) * math.exp(-t * 16.0) * min(1.0, i / 18.0))
+        place(out, kick, b * beat, 0.55)
+    # Palma suave en pulsos 2 y 4.
+    for b in range(1, 16, 2):
+        m = int(0.09 * SR)
+        clap = bandpass(noise(m, rng), 1300, 900)
+        env = env_ad(m, 0.002, 0.032)
+        place(out, [v * e for v, e in zip(clap, env)], b * beat, 0.22)
+    # Charles discreto a contratiempo.
+    for b in range(16):
+        m = int(0.04 * SR)
+        hat = bandpass(noise(m, rng), 5200, 1800)
+        env = env_ad(m, 0.001, 0.012)
+        place(out, [v * e for v, e in zip(hat, env)], (b + 0.5) * beat, 0.09)
+    # Bajo y pad cálido (progresión I - vi - IV - V en Do).
+    roots = [130.81, 110.0, 87.31, 98.0]
+    for bar in range(4):
+        f = roots[bar]
+        t0 = bar * 4.0 * beat
+        for step in (0.0, 1.5, 2.0, 3.0):
+            m = int(0.32 * SR)
+            bass = [math.sin(TAU * f * i / SR) * math.exp(-i / (0.14 * SR)) * min(1.0, i / 40.0) for i in range(m)]
+            place(out, bass, t0 + step * beat, 0.26)
+        cm = int(4.0 * beat * SR)
+        chord = [
+            (math.sin(TAU * (f * 2.0) * i / SR) + 0.6 * math.sin(TAU * (f * 2.5) * i / SR) + 0.5 * math.sin(TAU * (f * 3.0) * i / SR))
+            * math.sin(math.pi * i / cm)
+            for i in range(cm)
+        ]
+        place(out, chord, t0, 0.06)
+    out = lowpass(highpass(out, 38), 5800)
+    return normalize(out, 0.34)
+
+
 def main():
     out_dir = sys.argv[1]
     os.makedirs(out_dir, exist_ok=True)
@@ -498,6 +548,7 @@ def main():
     sounds["amb_night"] = ambient_night(random.Random(20261222))
     sounds["amb_rain"] = ambient_rain(random.Random(20261223))
     sounds["thunder"] = thunder(random.Random(20261224))
+    sounds["dance_beat"] = dance_beat(random.Random(20261225))
     for name, x in sounds.items():
         write_wav(os.path.join(out_dir, name + ".wav"), x)
         print("%-12s %.2f s" % (name, len(x) / SR))

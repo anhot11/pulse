@@ -186,6 +186,8 @@ func _fill_shop() -> void:
 
 
 func _fill_games() -> void:
+	_add_card("Bailar en la sala", "Pon música junto a la compu y elige un estilo de baile (carga también clips .fbx importados).")
+	_body.add_child(UiKit.chip("¡Bailar!", true, func() -> void: launch_game.emit("dance"), Color("e070a8")))
 	_add_card("Pelota en el patio", "Sal al patio y consigue monedas dando toques sin dejar caer la pelota.")
 	_body.add_child(UiKit.chip("Jugar en el patio", true, func() -> void: launch_game.emit("ball"), Color("4caf7a")))
 	_add_card("Pulso rápido", "Toca el botón verde para sumar puntos mientras estás en la PC.")

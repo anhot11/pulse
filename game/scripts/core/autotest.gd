@@ -499,6 +499,22 @@ func _check_patio_and_living() -> void:
 	main.hud.tv_overlay.set_channel(2)
 	await _shot("03d_tv")
 	main.close_immersive()
+	# Modo Baile en la sala de la compu: oculta HUD principal, cambia estilos y sube diversión.
+	var fun0: float = main.sim.get_need("fun")
+	main.open_dance("pop")
+	await _wait(0.8)
+	if main.hud.top_row.visible or main.hud.action_bar.visible:
+		_fail("al bailar no se oculta el HUD principal")
+	main.set_dance_style("hiphop")
+	await _wait(0.6)
+	main.set_dance_style("salsa")
+	await _wait(0.6)
+	await _shot("03e_bailando")
+	if main.sim.get_need("fun") <= fun0:
+		_fail("bailar no sube la diversión")
+	main.close_immersive()
+	if main.mode != "main" or main.human.action != "":
+		_fail("al salir del baile no vuelve al modo normal")
 
 
 ## El personaje (cabeza y pelvis) dentro de la pantalla en esa captura.

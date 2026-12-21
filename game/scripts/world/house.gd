@@ -65,6 +65,7 @@ var flash_count := 0
 var _window_lights: Array[SpotLight3D] = []
 var _tv_mat: StandardMaterial3D
 var _pc_mat: StandardMaterial3D
+var _dance_lights: Array[OmniLight3D] = []
 var _doors: Array[Dictionary] = []
 var _rain_fx: CPUParticles3D
 var _hail_fx: CPUParticles3D
@@ -880,6 +881,17 @@ func _build_living(cx: float) -> void:
 	_cyl(0.22, 0.22, 0.05, _mat(Color("52658f"), 0.7), Vector3(dx, 0.46, BACK_Z + 0.86))
 	_cyl(0.03, 0.03, 0.44, dark, Vector3(dx, 0.22, BACK_Z + 0.86))
 	_box(Vector3(0.42, 0.38, 0.05), _mat(Color("52658f"), 0.7), Vector3(dx, 0.72, BACK_Z + 1.05))
+	# Luces suaves de baile (apagadas normalmente; en Ultra Bajo no se encienden).
+	_dance_lights.clear()
+	for pair: Array in [[Vector3(cx - 1.1, 2.35, 0.35), Color("ff7eb6")], [Vector3(cx + 1.1, 2.35, 0.35), Color("7cb8ff")]]:
+		var dl := OmniLight3D.new()
+		dl.position = pair[0]
+		dl.light_color = pair[1]
+		dl.light_energy = 0.0
+		dl.omni_range = 4.5
+		dl.visible = false
+		add_child(dl)
+		_dance_lights.append(dl)
 
 
 # --- Cocina ----------------------------------------------------------------------------
@@ -1198,3 +1210,18 @@ func _apply_light() -> void:
 
 func get_night() -> float:
 	return _night
+
+
+## Luces rítmicas de la Sala durante el modo Baile (ligeras; apagadas en Ultra Bajo).
+func set_dance_mode(on: bool, beat_t := 0.0) -> void:
+	var use_lights := on and int(Graphics.q()["shadow"]) > 0
+	var pulse := 0.55 + 0.45 * absf(sin(beat_t * TAU * 2.0))
+	for i in _dance_lights.size():
+		var dl := _dance_lights[i]
+		dl.visible = use_lights
+		if use_lights:
+			dl.light_energy = (0.75 if i == 0 else 0.65) * (pulse if i == 0 else (1.15 - pulse * 0.5))
+	if _pc_mat:
+		_pc_mat.emission_energy_multiplier = lerpf(0.45, 0.95, pulse if on else 0.0)
+	if _tv_mat:
+		_tv_mat.emission_energy_multiplier = lerpf(0.25, 0.8, pulse if on else 0.0)

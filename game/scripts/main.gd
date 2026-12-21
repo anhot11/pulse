@@ -51,6 +51,8 @@ var plants: Array[Dictionary] = [
 	{"type": "herb", "stage": 0, "growth": 0.0, "water": 0.0},
 ]
 var _puddle_t := 0.0
+var _dance_t := 0.0
+var _dance_coin_t := 0.0
 var settings := {"pajamas": true, "vol_fx": 0.8, "vol_amb": 0.5, "mute": false}
 var food: FoodModel
 var bath_step := ""
@@ -170,6 +172,8 @@ func _boot() -> void:
 	hud.intro_confirmed.connect(hospital_confirm)
 	hud.enter_pc.connect(open_pc)
 	hud.enter_tv.connect(open_tv)
+	hud.enter_dance.connect(open_dance)
+	hud.dance_picked.connect(set_dance_style)
 	hud.shop_buy.connect(buy_shop_item)
 	hud.pc_game.connect(_on_pc_game)
 	hud.plant_action.connect(on_plant_action)
@@ -306,6 +310,7 @@ func _process_main(delta: float) -> void:
 	_update_lying(delta)
 	_update_bath(delta)
 	_update_outdoors_and_plants(delta)
+	_update_dance(delta)
 	_update_look()
 	_update_weather(delta)
 	Sfx.ambient("amb_rain" if raining else ("amb_night" if house.get_night() > 0.5 else "amb_day"))
@@ -905,10 +910,66 @@ func open_tv() -> void:
 
 
 func close_immersive() -> void:
+	if mode == "dance":
+		close_dance()
+		return
 	if mode not in ["pc", "tv"]:
 		return
 	_set_mode("main")
 	_fit_camera()
+
+
+func open_dance(style_id := "") -> void:
+	if busy or mode not in ["main", "pc"]:
+		return
+	if room != "living":
+		go_to_room("living", func() -> void: open_dance(style_id))
+		return
+	_dance_t = 0.0
+	_dance_coin_t = 0.0
+	_set_mode("dance")
+	cam.follow_x = House.room_x("living")
+	cam.set_shot("full")
+	human.position = House.spot("living")
+	human.set_yaw(0.0)
+	human.set_pose(Human.Pose.IDLE)
+	human.set_action("dance")
+	if style_id != "":
+		set_dance_style(style_id)
+	else:
+		hud.set_dance_style(human.dance_style)
+	Sfx.set_loop("dance_beat", true, -5.0)
+	house.set_dance_mode(true, 0.0)
+
+
+func set_dance_style(id: String) -> void:
+	human.set_dance_style(id)
+	hud.set_dance_style(human.dance_style)
+
+
+func close_dance() -> void:
+	if mode != "dance":
+		return
+	Sfx.set_loop("dance_beat", false)
+	house.set_dance_mode(false)
+	human.set_action("")
+	_set_mode("main")
+	_fit_camera()
+
+
+func _update_dance(delta: float) -> void:
+	if mode != "dance":
+		return
+	_dance_t += delta
+	_dance_coin_t += delta
+	house.set_dance_mode(true, _dance_t)
+	sim.add("fun", delta * 0.04)
+	sim.add("energy", -delta * 0.005)
+	if _dance_coin_t >= 8.0:
+		_dance_coin_t = 0.0
+		sim.coins += 1
+		fx.burst_sparkles(human.chest_global_position())
+		hud.say("¡Qué ritmo! +1 moneda", 1.2)
 
 
 func buy_shop_item(item_id: String, price: int) -> void:
@@ -926,6 +987,9 @@ func _on_pc_game(game_id: String) -> void:
 	if game_id == "ball":
 		close_immersive()
 		do_action("play")
+	elif game_id == "dance":
+		close_immersive()
+		open_dance()
 
 
 # --- Pelota en el patio ------------------------------------------------------------

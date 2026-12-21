@@ -1,0 +1,64 @@
+name: Importar Animaciones de Baile (FBX → GLB)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag del GitHub Release con los .fbx / .zip / .rar"
+        required: true
+        default: "raw-anims-v1"
+      in_place:
+        description: "Fijar desplazamiento horizontal en la alfombra"
+        required: false
+        type: boolean
+        default: true
+
+env:
+  BLENDER_VERSION: 5.2.6
+  MPFB_VERSION: 2.0.18
+
+jobs:
+  anims:
+    name: Optimizar bailes FBX a GLB
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Dependencias del sistema (Blender + extractores)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxkbcommon0 libxrender1 libsm6 libgl1 libegl1 p7zip-full unar unzip >/dev/null
+
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pulse-blender
+          key: blender-${{ env.BLENDER_VERSION }}-mh-system-assets-v1
+
+      - name: Instalar Blender
+        run: bash tools/ci/setup_blender.sh
+
+      - name: Descargar animaciones desde Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          mkdir -p assets_raw/animations game/assets/animations/dance
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets_raw/animations --clobber
+          ls -lh assets_raw/animations
+
+      - name: Convertir animaciones en Blender headless
+        run: |
+          set -o pipefail
+          EXTRA=""
+          if [ "${{ github.event.inputs.in_place }}" = "true" ]; then EXTRA="--in-place"; fi
+          "$BLENDER" -b --python-exit-code 1 -P tools/blender/import_animations.py -- \
+            --in-dir assets_raw/animations \
+            --out-dir game/assets/animations/dance \
+            --fps 30 $EXTRA 2>&1 | tee game/assets/animations/dance/import_anims.log
+          cat game/assets/animations/dance/dance_manifest.json
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dance-animations-glb
+          path: game/assets/animations/dance/
+          if-no-files-found: warn
