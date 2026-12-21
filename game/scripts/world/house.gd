@@ -74,6 +74,8 @@ var _puddles: Array[Dictionary] = []
 var _puddle_mat: StandardMaterial3D
 const MAX_PUDDLES := 18
 var _stars_root: Node3D
+var _space_skybox: Node3D
+var _cat_pet: Node3D
 var _star_mats: Array[StandardMaterial3D] = []
 var _sky_events: Array[Dictionary] = []
 var _sky_event_t := 4.0
@@ -359,6 +361,50 @@ func _sphere(r: float, mat: Material, pos: Vector3, scale_v := Vector3.ONE, pare
 	return mi
 
 
+## Carga un modelo .glb opcional de game/assets/props/, lo autoescala a `target_h` metros
+## y apoya su base exactamente en `pos.y` (seguro si el archivo no existe).
+func _place_prop(path: String, pos: Vector3, target_h: float, yaw_deg := 0.0, parent: Node = null) -> Node3D:
+	if not ResourceLoader.exists(path):
+		return null
+	var packed := load(path) as PackedScene
+	if packed == null:
+		return null
+	var holder := Node3D.new()
+	holder.position = pos
+	holder.rotation_degrees.y = yaw_deg
+	(parent if parent else self).add_child(holder)
+	var inst := packed.instantiate() as Node3D
+	if inst == null:
+		holder.queue_free()
+		return null
+	holder.add_child(inst)
+	var aabb := _calc_aabb(inst)
+	if aabb.size.y > 0.001:
+		var k := target_h / aabb.size.y
+		inst.scale = Vector3.ONE * k
+		var c := aabb.get_center() * k
+		inst.position = Vector3(-c.x, -aabb.position.y * k, -c.z)
+	return holder
+
+
+func _calc_aabb(root: Node, parent_xf := Transform3D.IDENTITY) -> AABB:
+	var has_box := false
+	var total := AABB()
+	var xf := parent_xf * ((root as Node3D).transform if root is Node3D else Transform3D.IDENTITY)
+	if root is MeshInstance3D:
+		var mi := root as MeshInstance3D
+		if mi.mesh != null:
+			var b := xf * mi.mesh.get_aabb()
+			total = b if not has_box else total.merge(b)
+			has_box = true
+	for ch in root.get_children():
+		var cb := _calc_aabb(ch, xf)
+		if cb.size != Vector3.ZERO:
+			total = cb if not has_box else total.merge(cb)
+			has_box = true
+	return total if has_box else AABB(Vector3.ZERO, Vector3.ZERO)
+
+
 func _window(x: float, y: float, w: float, h: float) -> void:
 	var frame_mat := _mat(Color("fffaf3"), 0.6)
 	_box(Vector3(w + 0.15, h + 0.15, 0.06), frame_mat, Vector3(x, y, BACK_Z + 0.02))
@@ -585,6 +631,9 @@ func _build_bath(cx: float) -> void:
 	_box(Vector3(0.42, 0.55, 0.03), _mat(Color("ff9e8a"), 0.95), Vector3(cx - 1.35, 1.1, BACK_Z + 0.1))
 	# Planta y alfombrilla.
 	_box(Vector3(0.6, 0.012, 0.4), _mat(Color("7fc8a9"), 1.0), Vector3(cx + 0.95, 0.006, 0.55))
+	# Modelos 3D optimizados de Sketchfab (inodoro y pack de detergente).
+	_place_prop("res://assets/props/toilet.glb", Vector3(cx - 1.52, 0.0, BACK_Z + 0.52), 0.78, 0.0)
+	_place_prop("res://assets/props/detergent.glb", Vector3(cx + 1.66, 0.0, BACK_Z + 0.52), 0.28, -22.0)
 
 
 # --- Dormitorio ------------------------------------------------------------------------
@@ -889,6 +938,7 @@ func _build_living(cx: float) -> void:
 	_cyl(0.03, 0.03, 0.44, dark, Vector3(dx, 0.22, BACK_Z + 0.86))
 	_box(Vector3(0.42, 0.38, 0.05), _mat(Color("52658f"), 0.7), Vector3(dx, 0.72, BACK_Z + 1.05))
 	# Luces suaves de baile (apagadas normalmente; en Ultra Bajo no se encienden).
+	_place_prop("res://assets/props/speaker.glb", Vector3(cx - 1.82, 0.0, BACK_Z + 0.36), 0.85, 18.0)
 	_dance_lights.clear()
 	for pair: Array in [[Vector3(cx - 1.1, 2.35, 0.35), Color("ff7eb6")], [Vector3(cx + 1.1, 2.35, 0.35), Color("7cb8ff")]]:
 		var dl := OmniLight3D.new()
@@ -990,6 +1040,7 @@ func _build_patio(cx: float) -> void:
 	_build_patio_gym(cx + 1.48)
 	# Manta para acostarse a mirar estrellas (con cielo nocturno y eventos raros).
 	_build_patio_stargaze(cx - 0.85)
+	_cat_pet = _place_prop("res://assets/props/cat_pet.glb", Vector3(cx - 0.08, 0.0, 0.86), 0.3, -25.0)
 	_build_sky_fx(cx)
 
 
@@ -1047,6 +1098,16 @@ func _build_sky_fx(cx: float) -> void:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_star_mats.append(sm)
 	_stars_root.visible = false
+	# Skybox espacial real (Sketchfab) montado en el fondo del patio para las noches.
+	if ResourceLoader.exists("res://assets/props/deep_space_skybox.glb"):
+		var sp := load("res://assets/props/deep_space_skybox.glb") as PackedScene
+		if sp != null:
+			_space_skybox = sp.instantiate() as Node3D
+			if _space_skybox != null:
+				_space_skybox.position = Vector3(cx, 2.4, -0.5)
+				_space_skybox.scale = Vector3.ONE * 14.0
+				_space_skybox.visible = false
+				add_child(_space_skybox)
 
 
 ## Lanza un evento celeste en el cielo del patio: "shooting_star", "rocket" o "missile".
@@ -1098,11 +1159,16 @@ func trigger_sky_event(kind: String) -> void:
 
 
 func _update_sky_events(delta: float) -> void:
+	var now := Time.get_ticks_msec() * 0.001
+	if _cat_pet:
+		var br := 1.0 + sin(now * 2.2) * 0.025
+		_cat_pet.scale = Vector3(1.0, br, 1.0)
 	var night_vis := _night > 0.35
+	if _space_skybox:
+		_space_skybox.visible = night_vis and _rain < 0.35
 	if _stars_root:
 		_stars_root.visible = night_vis
 		if night_vis:
-			var now := Time.get_ticks_msec() * 0.001
 			var sky_fade := clampf((_night - 0.35) / 0.45, 0.0, 1.0) * (1.0 - 0.7 * _rain)
 			for sm in _star_mats:
 				var tw := 0.55 + 0.45 * sin(now * float(sm.get_meta("spd")) + float(sm.get_meta("phase")))
