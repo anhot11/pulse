@@ -16,7 +16,7 @@ const TOUCH_SAY := {
 	"leg": ["¡Uy, casi me caigo!", "¡Jiji, la pierna!", "¿Damos un paseo?"],
 }
 ## Dónde está cada actividad.
-const ACTIVITY_ROOM := {"eat": "kitchen", "play": "living", "bath": "bath", "sleep": "bedroom"}
+const ACTIVITY_ROOM := {"eat": "kitchen", "play": "patio", "bath": "bath", "sleep": "bedroom"}
 ## Encuadre del armario por pestaña (cada zona se encuadra en la mitad superior).
 const WR_SHOT := {"hair": "wr_face", "underwear": "wr_torso", "top": "wr_torso",
 	"accessories": "wr_torso", "colors": "wr_torso", "bottom": "wr_legs", "full_body": "wr_body",
@@ -44,6 +44,13 @@ var names := {}  # personaje -> nombre
 var identity := {}  # rasgos permanentes fijados en el hospital
 var identity_locked := false
 var onboarding_done := false
+var owned_items: Array[String] = []
+var plants: Array[Dictionary] = [
+	{"type": "daisy", "stage": 0, "growth": 0.0, "water": 0.0},
+	{"type": "tulip", "stage": 0, "growth": 0.0, "water": 0.0},
+	{"type": "herb", "stage": 0, "growth": 0.0, "water": 0.0},
+]
+var _puddle_t := 0.0
 var settings := {"pajamas": true, "vol_fx": 0.8, "vol_amb": 0.5, "mute": false}
 var food: FoodModel
 var bath_step := ""
@@ -108,6 +115,14 @@ func _boot() -> void:
 	identity = data.get("identity", {})
 	onboarding_done = bool(data.get("onboarding_done", not data.is_empty()))
 	identity_locked = bool(data.get("identity_locked", not data.is_empty()))
+	owned_items.clear()
+	for oi in data.get("owned_items", []):
+		owned_items.append(str(oi))
+	if data.has("plants") and data["plants"] is Array:
+		var saved_p: Array = data["plants"]
+		for i in mini(saved_p.size(), plants.size()):
+			if saved_p[i] is Dictionary:
+				plants[i].merge(saved_p[i], true)
 	settings.merge(data.get("settings", {}), true)
 	sim.from_dict(data.get("sim", {}))
 	if data.has("saved_at"):
@@ -131,11 +146,12 @@ func _boot() -> void:
 
 	house = House.new()
 	add_child(house)
+	house.set_plants(plants)
 	fx = Fx.new()
 	add_child(fx)
 	ball = BallGame.new()
 	add_child(ball)
-	ball.position = House.spot("living")
+	ball.position = House.spot("patio")
 	cam = CameraRig.new()
 	add_child(cam)
 	cam.make_current()
@@ -152,6 +168,12 @@ func _boot() -> void:
 	hud.weather_picked.connect(set_weather_state)
 	hud.intro_changed.connect(hospital_preview)
 	hud.intro_confirmed.connect(hospital_confirm)
+	hud.enter_pc.connect(open_pc)
+	hud.enter_tv.connect(open_tv)
+	hud.shop_buy.connect(buy_shop_item)
+	hud.pc_game.connect(_on_pc_game)
+	hud.plant_action.connect(on_plant_action)
+	hud.immersive_closed.connect(close_immersive)
 	hud.set_settings(settings)
 	hud.set_weather(weather_kind())
 	ball.hit.connect(_on_ball_hit)
@@ -244,7 +266,7 @@ func _place_in(id: String) -> void:
 
 func _update_room_bar() -> void:
 	var i := House.ROOMS.find(room)
-	hud.set_room(House.ROOM_NAMES[room], i > 0, i < House.ROOMS.size() - 1)
+	hud.set_room(House.ROOM_NAMES[room], i > 0, i < House.ROOMS.size() - 1, room)
 
 
 ## Coste de la lógica de main en el último fotograma (µs), para el autotest.
@@ -281,6 +303,7 @@ func _process_main(delta: float) -> void:
 
 	_update_lying(delta)
 	_update_bath(delta)
+	_update_outdoors_and_plants(delta)
 	_update_look()
 	_update_weather(delta)
 	Sfx.ambient("amb_rain" if raining else ("amb_night" if house.get_night() > 0.5 else "amb_day"))
@@ -486,7 +509,8 @@ func save() -> void:
 	styles[character_id] = human.style.duplicate(true)
 	SaveStore.save_data({"sim": sim.to_dict(), "saved_at": SaveStore.now_utc(), "character": character_id,
 		"styles": styles, "names": names, "identity": identity, "identity_locked": identity_locked,
-		"onboarding_done": onboarding_done, "settings": settings, "graphics": gfx.to_dict()})
+		"onboarding_done": onboarding_done, "owned_items": owned_items, "plants": plants,
+		"settings": settings, "graphics": gfx.to_dict()})
 
 
 func _notification(what: int) -> void:
@@ -690,7 +714,7 @@ func do_action(id: String) -> void:
 				hud.say("Estoy demasiado cansado para jugar")
 				return
 			_set_mode("busy")
-			go_to_room("living", _start_play)
+			go_to_room("patio", _start_play)
 		"bath":
 			_set_mode("busy")
 			go_to_room("bath", _start_bath, Vector3(House.room_x("bath"), 0.0, -0.15), 0.0)
@@ -800,7 +824,109 @@ func _finish_eating() -> void:
 	get_tree().create_timer(0.8).timeout.connect(_calm_down)
 
 
-# --- Pelota en la sala -----------------------------------------------------------------
+# --- Patio: plantas, lluvia y charcos ------------------------------------------------
+
+func _update_outdoors_and_plants(delta: float) -> void:
+	# En el patio bajo lluvia/tormenta/granizo se moja la piel y la ropa.
+	if mode != "bath":
+		if room == "patio" and precip != "clear":
+			_wet_goal = 0.85
+		else:
+			_wet_goal = 0.0
+	# Si entra a casa estando mojado, deja marcas/charcos suaves que se secan bajo techo.
+	if room != "patio" and human.wetness > 0.25 and human.is_walking():
+		_puddle_t -= delta
+		if _puddle_t <= 0.0:
+			house.spawn_puddle(human.global_position)
+			_puddle_t = 0.35
+	else:
+		_puddle_t = 0.0
+	# Crecimiento de las macetas (la lluvia riega automáticamente).
+	var changed := false
+	for p: Dictionary in plants:
+		var stage := int(p.get("stage", 0))
+		if stage <= 0:
+			continue
+		if precip != "clear":
+			p["water"] = minf(1.0, float(p.get("water", 0.0)) + delta * 0.2)
+		var water := float(p.get("water", 0.0))
+		if stage < 3 and water > 0.0:
+			p["growth"] = float(p.get("growth", 0.0)) + delta * (0.04 + 0.08 * water)
+			p["water"] = maxf(0.0, water - delta * 0.01)
+			var next_stage := clampi(1 + int(float(p["growth"])), 1, 3)
+			if next_stage != stage:
+				p["stage"] = next_stage
+				changed = true
+	if changed:
+		house.set_plants(plants)
+
+
+func on_plant_action(slot: int, op: String) -> void:
+	if slot < 0 or slot >= plants.size():
+		return
+	var p: Dictionary = plants[slot]
+	if op == "plant":
+		var next_type := str(Catalog.PLANT_TYPES[(Catalog.PLANT_TYPES.find(str(p.get("type", "daisy"))) + 1) % Catalog.PLANT_TYPES.size()])
+		p["type"] = next_type
+		p["stage"] = 1
+		p["growth"] = 0.0
+		p["water"] = 0.4
+		hud.say("Plantaste %s" % Catalog.PLANT_NAMES[next_type], 1.4)
+		sim.add("fun", 0.03)
+	elif op == "water":
+		if int(p.get("stage", 0)) <= 0:
+			hud.say("Primero planta una semilla", 1.2)
+			return
+		p["water"] = 1.0
+		p["growth"] = float(p.get("growth", 0.0)) + 0.85
+		p["stage"] = clampi(1 + int(float(p["growth"])), 1, 3)
+		sim.add("fun", 0.025)
+		hud.say("¡Regada! Crece rápido", 1.2)
+	house.set_plants(plants)
+	save()
+
+
+# --- Sala de Computadora / TV (modo inmersivo) -------------------------------------
+
+func open_pc() -> void:
+	if busy or mode != "main":
+		return
+	_set_mode("pc")
+	hud.pc_overlay.open(sim.coins, owned_items)
+
+
+func open_tv() -> void:
+	if busy or mode != "main":
+		return
+	_set_mode("tv")
+	hud.tv_overlay.open()
+
+
+func close_immersive() -> void:
+	if mode not in ["pc", "tv"]:
+		return
+	_set_mode("main")
+	_fit_camera()
+
+
+func buy_shop_item(item_id: String, price: int) -> void:
+	if item_id in owned_items or sim.coins < price:
+		return
+	sim.coins -= price
+	owned_items.append(item_id)
+	sim.add("fun", 0.05)
+	hud.pc_overlay.update_wallet(sim.coins, owned_items)
+	hud.say("¡Comprado!", 1.4)
+	save()
+
+
+func _on_pc_game(game_id: String) -> void:
+	if game_id == "ball":
+		close_immersive()
+		do_action("play")
+
+
+# --- Pelota en el patio ------------------------------------------------------------
 
 func _start_play() -> void:
 	_set_mode("play")

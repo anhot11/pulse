@@ -52,6 +52,23 @@ const WEATHER_INFO := {
 }
 
 
+## Artículos de la tienda interna de la computadora (Sala).
+const SHOP_ITEMS := [
+	{"id": "ropa_saten", "name": "Bata de satén", "category": "ropa", "price": 25, "desc": "Brillo suave y tacto sedoso para descansar."},
+	{"id": "ropa_deportiva", "name": "Sudadera urbana", "category": "ropa", "price": 30, "desc": "Cómoda y moderna para salir al patio."},
+	{"id": "tel_pulse_lite", "name": "Pulse Phone Lite", "category": "telefono", "price": 45, "desc": "Pantalla nítida y batería para todo el día."},
+	{"id": "tel_pulse_pro", "name": "Pulse Phone Pro", "category": "telefono", "price": 85, "desc": "Cámara de retrato y acabado metálico."},
+	{"id": "mueble_sillon", "name": "Sillón lounge", "category": "mueble", "price": 60, "desc": "Cojín mullido para ver la tele."},
+	{"id": "mueble_estante", "name": "Estantería nórdica", "category": "mueble", "price": 40, "desc": "Madera clara con tres baldas."},
+	{"id": "deco_lampara", "name": "Lámpara cálida", "category": "deco", "price": 20, "desc": "Luz acogedora para el escritorio."},
+	{"id": "deco_cuadro", "name": "Cuadro botánico", "category": "deco", "price": 18, "desc": "Ilustración minimalista en verde."},
+]
+
+## Tipos de plantas para las macetas del patio.
+const PLANT_TYPES := ["daisy", "tulip", "herb"]
+const PLANT_NAMES := {"daisy": "Margarita", "tulip": "Tulipán", "herb": "Aromática"}
+
+
 static func icon(id: String) -> Texture2D:
 	return load("res://ui/icons/%s.svg" % id) as Texture2D
 

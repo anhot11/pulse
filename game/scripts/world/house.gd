@@ -10,9 +10,9 @@ const TILE_SHADER := preload("res://shaders/tiles.gdshader")
 const SHADOW_SHADER := preload("res://shaders/contact_shadow.gdshader")
 const SKY_SHADER := preload("res://shaders/window_sky.gdshader")
 
-const ROOMS := ["bath", "bedroom", "living", "kitchen"]
-const ROOM_NAMES := {"bath": "Baño", "bedroom": "Dormitorio", "living": "Sala", "kitchen": "Cocina"}
-const CENTER := {"bath": -9.0, "bedroom": -4.5, "living": 0.0, "kitchen": 4.5}
+const ROOMS := ["bath", "bedroom", "living", "kitchen", "patio"]
+const ROOM_NAMES := {"bath": "Baño", "bedroom": "Dormitorio", "living": "Sala", "kitchen": "Cocina", "patio": "Patio"}
+const CENTER := {"bath": -9.0, "bedroom": -4.5, "living": 0.0, "kitchen": 4.5, "patio": 9.0}
 const HALF := 2.25
 const BACK_Z := -1.8
 const WALL_H := 4.4  # alto: en pantallas cortas la cámara se aleja y no debe verse el fondo
@@ -64,7 +64,14 @@ var _weather := "clear"
 var flash_count := 0
 var _window_lights: Array[SpotLight3D] = []
 var _tv_mat: StandardMaterial3D
+var _pc_mat: StandardMaterial3D
 var _doors: Array[Dictionary] = []
+var _rain_fx: CPUParticles3D
+var _hail_fx: CPUParticles3D
+var _planters: Array[Node3D] = []
+var _puddles: Array[Dictionary] = []
+var _puddle_mat: StandardMaterial3D
+const MAX_PUDDLES := 18
 ## Vidrio de cada ventana: muestra el cielo exterior (shader window_sky).
 var _windows: Array[ShaderMaterial] = []
 ## Todo lo que muestra el exterior: ventanas y fondo del porche.
@@ -87,6 +94,7 @@ func _ready() -> void:
 	_build_bedroom(CENTER["bedroom"])
 	_build_living(CENTER["living"])
 	_build_kitchen(CENTER["kitchen"])
+	_build_patio(CENTER["patio"])
 	contact_shadow = MeshInstance3D.new()
 	var quad := PlaneMesh.new()
 	quad.size = Vector2(0.95, 0.75)
@@ -170,6 +178,9 @@ func refresh_quality() -> void:
 	if _tv_mat:
 		_tv_mat.roughness = lerpf(0.5, 0.06, spec)
 		_tv_mat.metallic_specular = lerpf(0.2, 0.95, spec)
+	if _pc_mat:
+		_pc_mat.roughness = lerpf(0.45, 0.08, spec)
+		_pc_mat.metallic_specular = lerpf(0.25, 0.95, spec)
 	_apply_light()
 
 
@@ -261,6 +272,7 @@ func _process(delta: float) -> void:
 		var k := smoothstep(0.0, 1.0, _closet_open)
 		for i in closet_doors.size():
 			closet_doors[i].rotation.y = (-1.0 if i == 0 else 1.0) * k * deg_to_rad(105.0)
+	_update_puddles(delta)
 
 
 func open_closet(on: bool) -> void:
@@ -372,6 +384,9 @@ func _build_room_shell(id: String) -> void:
 		"living":
 			floor_mat = _shader_mat(FLOOR_SHADER)
 			wall_mat = _shader_mat(WALL_SHADER)
+		"patio":
+			# El patio se construye aparte con césped, baldosas y cielo abierto.
+			return
 		_:
 			floor_mat = _shader_mat(TILE_SHADER, {"tile_a": Color("f3ead8"), "tile_b": Color("e6d9c0"), "tile_size": 0.35, "rough": 0.5})
 			wall_mat = _shader_mat(WALL_SHADER, {"top_color": Color("e8f6ec"), "bottom_color": Color("bfe3cb")})
@@ -446,24 +461,9 @@ func _build_entrance(wall_mat: Material, trim: Material, t: float, front: float)
 	# Bombín de la cerradura (por fuera, bajo el pomo).
 	_cyl(0.022, 0.022, 0.02, brass, Vector3(0.035, 0.9, DOOR_HALF * 2.0 - 0.12), hinge).rotation.z = PI * 0.5
 	front_door = hinge
-	# Porche.
-	var deck := PlaneMesh.new()
-	deck.size = Vector2(PORCH_W, 7.0)
-	_add(deck, _shader_mat(FLOOR_SHADER, {"wood_a": Color("a77b57"), "wood_b": Color("8a6244"), "plank_width": 0.16}),
-		Vector3(x + PORCH_W * 0.5, 0.0, BACK_Z + 3.5))
-	var sky := PlaneMesh.new()
-	sky.size = Vector2(PORCH_W, WALL_H)
-	sky.orientation = PlaneMesh.FACE_Z
-	var sky_mat := ShaderMaterial.new()
-	sky_mat.shader = SKY_SHADER
-	sky_mat.set_shader_parameter("sky_bottom", 0.0)
-	sky_mat.set_shader_parameter("sky_top", WALL_H)
-	_skies.append(sky_mat)
-	_add(sky, sky_mat, Vector3(x + PORCH_W * 0.5, WALL_H * 0.5, BACK_Z - 0.4))
-	var hedge := _mat(Color("5f9f5a"), 0.9)
-	for i in 6:
-		_sphere(0.36, hedge, Vector3(x + 0.35 + i * 0.5, 0.42, BACK_Z - 0.1), Vector3(1.0, 1.2, 0.7))
-	_box(Vector3(0.6, 0.012, 0.85), _mat(Color("8c5a3c"), 1.0), Vector3(x + 0.42, 0.006, 0.0))
+	_doors.append({"node": hinge, "x": x, "open": 0.0, "dir": -1.0})
+	# Felpudo exterior junto a la puerta.
+	_box(Vector3(0.6, 0.012, 0.85), _mat(Color("8c5a3c"), 1.0), Vector3(x + 0.42, 0.008, 0.0))
 	# Buzón sobre un poste; la tapa se abre para sacar la llave.
 	var post := _mat(Color("6b4a3a"), 0.7)
 	_box(Vector3(0.07, 1.0, 0.07), post, Vector3(MAILBOX.x, 0.5, MAILBOX.z - 0.02))
@@ -481,11 +481,6 @@ func _build_entrance(wall_mat: Material, trim: Material, t: float, front: float)
 	_lamp_mats.append(glow)
 	_box(Vector3(0.06, 0.06, 0.06), _mat(Color("2c2c30"), 0.5), Vector3(ox + 0.03, 2.25, DOOR_HALF + 0.35))
 	_box(Vector3(0.12, 0.2, 0.12), glow, Vector3(ox + 0.1, 2.15, DOOR_HALF + 0.35))
-	# Maceta.
-	_cyl(0.18, 0.13, 0.34, _mat(Color("c7643f"), 0.7), Vector3(x + 1.9, 0.17, -1.0))
-	for i in 5:
-		var a := TAU * i / 5.0
-		_sphere(0.14, hedge, Vector3(x + 1.9 + cos(a) * 0.1, 0.52 + (i % 2) * 0.08, -1.0 + sin(a) * 0.1), Vector3(1, 1.3, 1))
 	# Llave dentro del buzón.
 	key = make_key()
 	key.position = MAILBOX + Vector3(0.0, -0.06, 0.06)
@@ -806,66 +801,85 @@ func _rebuild(v: PackedVector3Array, idx: PackedInt32Array, _r: float) -> ArrayM
 	return st.commit()
 
 
-# --- Sala ------------------------------------------------------------------------------
+# --- Sala de Computadora / TV --------------------------------------------------------
 
 func _build_living(cx: float) -> void:
 	_window(cx - 1.05, 1.85, 1.1, 0.9)
 	var sofa := _pbr_mat(Color("ff9e7a"), "fabric", 0.9, 0.35)
 	var sofa_d := _pbr_mat(Color("e9805e"), "fabric", 0.9, 0.35)
-	# Sofá contra la pared.
+	# Sofá compacto centrado-derecha para dejar sitio al escritorio con PC.
 	var sofa_n := Node3D.new()
-	sofa_n.position = Vector3(cx + 1.0, 0, BACK_Z + 0.5)
+	sofa_n.position = Vector3(cx + 0.15, 0, BACK_Z + 0.5)
 	add_child(sofa_n)
 	var seat := MeshInstance3D.new()
-	seat.mesh = _rounded_box(Vector3(1.7, 0.42, 0.8), 0.06)
+	seat.mesh = _rounded_box(Vector3(1.25, 0.42, 0.76), 0.06)
 	seat.material_override = sofa
 	seat.position = Vector3(0, 0.25, 0.05)
 	sofa_n.add_child(seat)
 	var back := MeshInstance3D.new()
-	back.mesh = _rounded_box(Vector3(1.7, 0.6, 0.25), 0.06)
+	back.mesh = _rounded_box(Vector3(1.25, 0.58, 0.24), 0.06)
 	back.material_override = sofa_d
-	back.position = Vector3(0, 0.66, -0.3)
+	back.position = Vector3(0, 0.65, -0.28)
 	sofa_n.add_child(back)
 	for s: float in [-1.0, 1.0]:
 		var arm := MeshInstance3D.new()
-		arm.mesh = _rounded_box(Vector3(0.22, 0.55, 0.8), 0.06)
+		arm.mesh = _rounded_box(Vector3(0.2, 0.54, 0.76), 0.06)
 		arm.material_override = sofa_d
-		arm.position = Vector3(s * 0.85, 0.36, 0.05)
+		arm.position = Vector3(s * 0.62, 0.36, 0.05)
 		sofa_n.add_child(arm)
 	var cushion := MeshInstance3D.new()
-	cushion.mesh = _pillow_mesh(Vector3(0.4, 0.14, 0.4))
+	cushion.mesh = _pillow_mesh(Vector3(0.36, 0.13, 0.36))
 	cushion.material_override = _pbr_mat(Color("ffd36b"), "fabric", 0.9, 0.25)
-	cushion.position = Vector3(-0.5, 0.62, -0.1)
+	cushion.position = Vector3(-0.32, 0.6, -0.08)
 	cushion.rotation = Vector3(-1.2, 0.3, 0)
 	sofa_n.add_child(cushion)
-	# Alfombra redonda (zona de juego con la pelota).
-	_cyl(1.05, 1.05, 0.012, _pbr_mat(Color("7fc8a9"), "fabric", 1.0, 0.3, 1.4), Vector3(cx, 0.006, 0.15), null, 48)
-	_cyl(0.78, 0.78, 0.014, _pbr_mat(Color("a8dcc5"), "fabric", 1.0, 0.3, 1.4), Vector3(cx, 0.007, 0.15), null, 48)
-	# Planta.
-	_cyl(0.2, 0.15, 0.36, _mat(Color("e07a5f")), Vector3(cx - 1.75, 0.18, -1.2))
-	var leaf_mat := _mat(Color("5bab6b"), 0.7)
-	for i in 7:
-		var a := TAU * i / 7.0
-		var m := _sphere(0.16, leaf_mat, Vector3(cx - 1.75 + cos(a) * 0.12, 0.62 + (i % 3) * 0.08, -1.2 + sin(a) * 0.12), Vector3(1, 1.3, 1))
-		m.rotation = Vector3(sin(a) * 0.5, a, cos(a) * 0.5)
-	# Estantería con libros: a la derecha del marco de la ventana (que acaba en cx - 0.425),
-	# con un respiro de 12 cm para que no lo toque.
-	_box(Vector3(0.9, 0.04, 0.25), _mat(Color("c98f63")), Vector3(cx + 0.15, 1.55, BACK_Z + 0.13))
-	# Tele sobre un mueble bajo, debajo de la ventana: pantalla negra con brillo
-	# especular (en Alto refleja las luces; en Ultra Bajo queda mate).
-	var tv_x := cx - 0.98
-	var tv_frame := _mat(Color("2b2b30"), 0.45)
-	_box(Vector3(0.78, 0.42, 0.34), _mat(Color("c98f63"), 0.6), Vector3(tv_x, 0.21, BACK_Z + 0.19))
-	_box(Vector3(0.2, 0.04, 0.12), tv_frame, Vector3(tv_x, 0.44, BACK_Z + 0.16))
-	_box(Vector3(0.74, 0.44, 0.04), tv_frame, Vector3(tv_x, 0.68, BACK_Z + 0.14))
-	_tv_mat = _mat(Color("0a0c10"), 0.08)
-	_tv_mat.metallic_specular = 0.9
-	var screen := QuadMesh.new()
-	screen.size = Vector2(0.68, 0.38)
-	_add(screen, _tv_mat, Vector3(tv_x, 0.68, BACK_Z + 0.161))
+	# Alfombra acogedora frente al sofá y la TV.
+	_cyl(0.88, 0.88, 0.012, _pbr_mat(Color("7fc8a9"), "fabric", 1.0, 0.3, 1.4), Vector3(cx - 0.15, 0.006, 0.15), null, 40)
+	# Estantería con libros sobre el sofá.
+	_box(Vector3(0.9, 0.04, 0.24), _mat(Color("c98f63")), Vector3(cx + 0.15, 1.55, BACK_Z + 0.13))
 	for i in 8:
 		var c: Color = [Color("ff8a7a"), Color("7fb8ff"), Color("ffd36b"), Color("8fd3a8")][i % 4]
 		_box(Vector3(0.06, 0.2 + (i % 3) * 0.03, 0.18), _mat(c, 0.8), Vector3(cx - 0.2 + i * 0.09, 1.68 + (i % 3) * 0.015, BACK_Z + 0.13))
+	# Tele protagonista sobre mueble bajo a la izquierda (debajo de la ventana).
+	var tv_x := cx - 1.12
+	var tv_frame := _mat(Color("24262c"), 0.42)
+	_box(Vector3(0.96, 0.44, 0.36), _mat(Color("c98f63"), 0.6), Vector3(tv_x, 0.22, BACK_Z + 0.2))
+	_box(Vector3(0.24, 0.04, 0.14), tv_frame, Vector3(tv_x, 0.46, BACK_Z + 0.18))
+	_box(Vector3(0.94, 0.56, 0.04), tv_frame, Vector3(tv_x, 0.76, BACK_Z + 0.16))
+	_tv_mat = _mat(Color("101824"), 0.08)
+	_tv_mat.metallic_specular = 0.9
+	_tv_mat.emission_enabled = true
+	_tv_mat.emission = Color("2a528a")
+	_tv_mat.emission_energy_multiplier = 0.25
+	var screen := QuadMesh.new()
+	screen.size = Vector2(0.86, 0.48)
+	_add(screen, _tv_mat, Vector3(tv_x, 0.76, BACK_Z + 0.182))
+	# Escritorio con computadora (monitor, teclado, ratón y silla) a la derecha.
+	var dx := cx + 1.48
+	var wood := _mat(Color("d7b189"), 0.55)
+	var dark := _mat(Color("2f333b"), 0.4)
+	_box(Vector3(0.98, 0.045, 0.54), wood, Vector3(dx, 0.74, BACK_Z + 0.32))
+	for sx: float in [-0.42, 0.42]:
+		_box(Vector3(0.05, 0.74, 0.05), dark, Vector3(dx + sx, 0.37, BACK_Z + 0.12))
+		_box(Vector3(0.05, 0.74, 0.05), dark, Vector3(dx + sx, 0.37, BACK_Z + 0.52))
+	# Monitor de PC con pantalla brillante.
+	_box(Vector3(0.18, 0.02, 0.14), dark, Vector3(dx, 0.77, BACK_Z + 0.22))
+	_box(Vector3(0.05, 0.16, 0.04), dark, Vector3(dx, 0.85, BACK_Z + 0.2))
+	_box(Vector3(0.62, 0.38, 0.03), dark, Vector3(dx, 1.04, BACK_Z + 0.21))
+	_pc_mat = _mat(Color("16263a"), 0.12)
+	_pc_mat.emission_enabled = true
+	_pc_mat.emission = Color("4c84c9")
+	_pc_mat.emission_energy_multiplier = 0.45
+	var pc_q := QuadMesh.new()
+	pc_q.size = Vector2(0.56, 0.32)
+	_add(pc_q, _pc_mat, Vector3(dx, 1.04, BACK_Z + 0.228))
+	# Teclado y ratón.
+	_box(Vector3(0.36, 0.018, 0.13), _mat(Color("e8ecf0"), 0.5), Vector3(dx - 0.04, 0.772, BACK_Z + 0.42))
+	_box(Vector3(0.05, 0.022, 0.08), _mat(Color("3a404a"), 0.35), Vector3(dx + 0.24, 0.774, BACK_Z + 0.42))
+	# Silla de escritorio.
+	_cyl(0.22, 0.22, 0.05, _mat(Color("52658f"), 0.7), Vector3(dx, 0.46, BACK_Z + 0.86))
+	_cyl(0.03, 0.03, 0.44, dark, Vector3(dx, 0.22, BACK_Z + 0.86))
+	_box(Vector3(0.42, 0.38, 0.05), _mat(Color("52658f"), 0.7), Vector3(dx, 0.72, BACK_Z + 1.05))
 
 
 # --- Cocina ----------------------------------------------------------------------------
@@ -903,6 +917,156 @@ func _build_kitchen(cx: float) -> void:
 	_cyl(0.14, 0.09, 0.07, _mat(Color("e07a5f"), 0.6), Vector3(cx + 0.55, COUNTER_H + 0.035, COUNTER_Z + 0.05))
 	for i in 3:
 		_sphere(0.045, _mat([Color("ff5a4a"), Color("ffd34a"), Color("8fd34a")][i], 0.5), Vector3(cx + 0.5 + i * 0.05, COUNTER_H + 0.09, COUNTER_Z + 0.03 + (i % 2) * 0.04))
+
+
+# --- Patio exterior: juegos, macetas y clima real ---------------------------------
+
+func _build_patio(cx: float) -> void:
+	# Suelo exterior: césped suave + camino de losas desde la puerta de entrada.
+	var grass := PlaneMesh.new()
+	grass.size = Vector2(HALF * 2.0 + 0.4, 7.0)
+	_add(grass, _mat(Color("74b06b"), 0.95), Vector3(cx, 0.0, BACK_Z + 3.5))
+	var stone := _mat(Color("d6cfc2"), 0.82)
+	for i in 4:
+		_box(Vector3(0.55, 0.016, 0.5), stone, Vector3(cx - 1.6 + i * 0.72, 0.008, 0.0))
+	# Cielo abierto del patio sincronizado con el clima y los relámpagos.
+	var sky := PlaneMesh.new()
+	sky.size = Vector2(HALF * 2.0 + 1.0, WALL_H)
+	sky.orientation = PlaneMesh.FACE_Z
+	var sky_mat := ShaderMaterial.new()
+	sky_mat.shader = SKY_SHADER
+	sky_mat.set_shader_parameter("sky_bottom", 0.0)
+	sky_mat.set_shader_parameter("sky_top", WALL_H)
+	_skies.append(sky_mat)
+	_add(sky, sky_mat, Vector3(cx, WALL_H * 0.5, BACK_Z - 0.35))
+	# Valla de madera y seto verde al fondo.
+	var fence_mat := _mat(Color("a97d55"), 0.85)
+	_box(Vector3(HALF * 2.0, 0.08, 0.06), fence_mat, Vector3(cx, 0.45, BACK_Z + 0.02))
+	_box(Vector3(HALF * 2.0, 0.08, 0.06), fence_mat, Vector3(cx, 1.0, BACK_Z + 0.02))
+	for i in 12:
+		_box(Vector3(0.28, 1.15, 0.04), fence_mat, Vector3(cx - 1.98 + i * 0.36, 0.58, BACK_Z + 0.05))
+	var hedge := _mat(Color("5b9c56"), 0.9)
+	for i in 7:
+		_sphere(0.32, hedge, Vector3(cx - 1.6 + i * 0.55, 0.38, BACK_Z + 0.25), Vector3(1.1, 1.05, 0.75))
+	# Tres macetas donde el jugador puede plantar y regar.
+	_planters.clear()
+	var pot_mat := _mat(Color("c96b45"), 0.75)
+	var soil_mat := _mat(Color("5a4030"), 0.98)
+	for idx in 3:
+		var px := cx - 1.1 + idx * 1.1
+		var p_root := Node3D.new()
+		p_root.position = Vector3(px, 0.0, -1.05)
+		add_child(p_root)
+		_cyl(0.24, 0.18, 0.34, pot_mat, Vector3(0, 0.17, 0), p_root)
+		_cyl(0.21, 0.21, 0.03, soil_mat, Vector3(0, 0.33, 0), p_root)
+		var plant := Node3D.new()
+		plant.name = "Plant"
+		plant.position = Vector3(0, 0.34, 0)
+		p_root.add_child(plant)
+		_planters.append(plant)
+	# Partículas de lluvia y granizo SOLO en el patio (nunca dentro de la casa).
+	_rain_fx = _build_precip_fx(cx, false)
+	_hail_fx = _build_precip_fx(cx, true)
+
+
+func _build_precip_fx(cx: float, is_hail: bool) -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	p.position = Vector3(cx, 3.6, 0.1)
+	p.amount = 140 if not is_hail else 70
+	p.lifetime = 0.65 if not is_hail else 0.55
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	p.emission_box_extents = Vector3(2.2, 0.15, 2.0)
+	p.direction = Vector3(-0.08, -1.0, 0.0).normalized()
+	p.spread = 4.0
+	p.initial_velocity_min = 6.5 if not is_hail else 7.8
+	p.initial_velocity_max = 8.2 if not is_hail else 9.5
+	p.gravity = Vector3(0, -4.0, 0)
+	var m := BoxMesh.new()
+	m.size = Vector3(0.012, 0.24, 0.012) if not is_hail else Vector3(0.038, 0.038, 0.038)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.8, 0.9, 1.0, 0.65) if not is_hail else Color(0.95, 0.98, 1.0, 0.9)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.material = mat
+	p.mesh = m
+	p.emitting = false
+	add_child(p)
+	return p
+
+
+## Actualiza visualmente las 3 macetas del patio según el estado de cada planta.
+func set_plants(plants: Array) -> void:
+	for i in mini(plants.size(), _planters.size()):
+		var plant_node := _planters[i]
+		for ch in plant_node.get_children():
+			ch.queue_free()
+		var d: Dictionary = plants[i]
+		var stage := int(d.get("stage", 0))
+		if stage <= 0:
+			continue
+		var ptype := str(d.get("type", "daisy"))
+		var stem_mat := _mat(Color("58a85c"), 0.8)
+		var flower_col := Color("fff0a6")
+		if ptype == "tulip":
+			flower_col = Color("ff6f8c")
+		elif ptype == "herb":
+			flower_col = Color("76d18a")
+		if stage == 1:
+			_sphere(0.03, _mat(Color("8c6340"), 0.9), Vector3(0, 0.02, 0), Vector3(1.2, 0.7, 1.2), plant_node)
+		elif stage == 2:
+			_cyl(0.012, 0.016, 0.16, stem_mat, Vector3(0, 0.08, 0), plant_node)
+			_sphere(0.055, stem_mat, Vector3(-0.04, 0.14, 0), Vector3(1.4, 0.6, 0.8), plant_node)
+			_sphere(0.055, stem_mat, Vector3(0.04, 0.16, 0), Vector3(1.4, 0.6, 0.8), plant_node)
+		else:
+			_cyl(0.015, 0.02, 0.28, stem_mat, Vector3(0, 0.14, 0), plant_node)
+			for k in 3:
+				var a := TAU * k / 3.0
+				_sphere(0.065, stem_mat, Vector3(cos(a) * 0.06, 0.16, sin(a) * 0.06), Vector3(1.3, 0.6, 0.9), plant_node)
+			_sphere(0.075, _mat(flower_col, 0.55), Vector3(0, 0.3, 0), Vector3(1.1, 0.85, 1.1), plant_node)
+
+
+## Deja una pequeña marca/charco de agua suave en el suelo interior al entrar mojado.
+func spawn_puddle(pos: Vector3) -> void:
+	if _puddle_mat == null:
+		_puddle_mat = StandardMaterial3D.new()
+		_puddle_mat.albedo_color = Color(0.7, 0.86, 0.96, 0.42)
+		_puddle_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_puddle_mat.roughness = 0.08
+		_puddle_mat.metallic_specular = 0.9
+	while _puddles.size() >= MAX_PUDDLES:
+		var old: Dictionary = _puddles.pop_front()
+		if is_instance_valid(old["node"]):
+			(old["node"] as Node).queue_free()
+	var mi := MeshInstance3D.new()
+	var c := CylinderMesh.new()
+	c.top_radius = randf_range(0.09, 0.14)
+	c.bottom_radius = c.top_radius
+	c.height = 0.004
+	c.radial_segments = 16
+	mi.mesh = c
+	var mat := _puddle_mat.duplicate() as StandardMaterial3D
+	mi.material_override = mat
+	mi.position = Vector3(pos.x, 0.012, pos.z)
+	mi.scale = Vector3(randf_range(0.9, 1.3), 1.0, randf_range(0.8, 1.1))
+	add_child(mi)
+	_puddles.append({"node": mi, "mat": mat, "life": 10.0, "max_life": 10.0})
+
+
+func puddle_count() -> int:
+	return _puddles.size()
+
+
+func _update_puddles(delta: float) -> void:
+	for i in range(_puddles.size() - 1, -1, -1):
+		var d: Dictionary = _puddles[i]
+		d["life"] = float(d["life"]) - delta
+		var k := clampf(float(d["life"]) / float(d["max_life"]), 0.0, 1.0)
+		if k <= 0.0 or not is_instance_valid(d["node"]):
+			if is_instance_valid(d["node"]):
+				(d["node"] as Node).queue_free()
+			_puddles.remove_at(i)
+		else:
+			(d["mat"] as StandardMaterial3D).albedo_color.a = 0.42 * k
 
 
 # --- Día / noche -------------------------------------------------------------------------
@@ -1025,6 +1189,11 @@ func _apply_light() -> void:
 		l.visible = on and e > 0.01
 	for m in _lamp_mats:
 		m.emission_energy_multiplier = lerpf(0.0, 2.5, lamps)
+	# Lluvia y granizo físicos: solo en el patio exterior.
+	if _rain_fx:
+		_rain_fx.emitting = _weather in ["rain", "storm"]
+	if _hail_fx:
+		_hail_fx.emitting = _weather == "hail"
 
 
 func get_night() -> float:

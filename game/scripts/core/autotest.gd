@@ -165,9 +165,11 @@ func _run() -> void:
 		_fail("zonas táctiles mal detectadas: " + ", ".join(wrong))
 	_check_clip("touch")
 
-	# Pelota en la sala: nunca en A-pose mientras juega.
+	# Pelota en el patio: nunca en A-pose mientras juega.
 	main.do_action("play")
-	await _until(func() -> bool: return main.mode == "play", 8.0)
+	await _until(func() -> bool: return main.mode == "play", 15.0)
+	if main.room != "patio":
+		_fail("la pelota no se juega en el patio (%s)" % main.room)
 	await _wait(0.8)
 	var ball: BallGame = main.ball
 	var min_arm := 999.0
@@ -188,6 +190,8 @@ func _run() -> void:
 	main.do_action("done")
 	await _wait(1.2)
 
+	# Patio: plantas, lluvia exterior, ropa/piel mojadas y charcos al entrar.
+	await _check_patio_and_living()
 	# Cocina: la comida 3D se ve en el plato y en la mano.
 	main.do_action("eat")
 	await _wait(0.6)
@@ -452,6 +456,49 @@ func _run() -> void:
 	await _shot("23_ajustes")
 	main.hud.open_settings(false)
 	_finish(_errors.is_empty(), "; ".join(_errors))
+
+
+## Patio (macetas, lluvia mojando piel/ropa y charcos interiores) + Sala PC/TV inmersiva.
+func _check_patio_and_living() -> void:
+	await _go("patio")
+	main.on_plant_action(0, "plant")
+	main.on_plant_action(0, "water")
+	if int(main.plants[0]["stage"]) < 1:
+		_fail("la maceta del patio no cambia al plantar/regar")
+	main.set_weather_state("rain")
+	await _wait(1.2)
+	var wet_out: float = main.human.wetness
+	_metrics["patio_wet_out"] = snappedf(wet_out, 0.01)
+	if wet_out < 0.3:
+		_fail("bajo la lluvia del patio no se moja (%.2f)" % wet_out)
+	await _shot("03b_patio_lluvia")
+	# Vuelve adentro mojado: debe dejar al menos un charco que luego se seca.
+	await _go("kitchen")
+	var puddles: int = main.house.puddle_count()
+	_metrics["indoor_puddles"] = puddles
+	if puddles <= 0:
+		_fail("al entrar mojado no deja charcos en el suelo")
+	main.set_weather_state("day")
+	# Sala de PC/TV inmersiva: oculta todo el HUD superior e inferior.
+	await _go("living")
+	main.open_pc()
+	await _wait(0.25)
+	if main.hud.top_row.visible or main.hud.action_bar.visible:
+		_fail("al abrir la PC no se oculta el HUD")
+	await _shot("03c_pc")
+	main.buy_shop_item("deco_cuadro", 18)
+	if not ("deco_cuadro" in main.owned_items):
+		_fail("la tienda de la PC no guarda la compra")
+	main.close_immersive()
+	if not main.hud.top_row.visible or not main.hud.action_bar.visible:
+		_fail("al salir de la PC no vuelve el HUD")
+	main.open_tv()
+	await _wait(0.25)
+	if main.hud.top_row.visible or main.hud.action_bar.visible:
+		_fail("al abrir la TV no se oculta el HUD")
+	main.hud.tv_overlay.set_channel(2)
+	await _shot("03d_tv")
+	main.close_immersive()
 
 
 ## El personaje (cabeza y pelvis) dentro de la pantalla en esa captura.

@@ -12,6 +12,12 @@ signal wardrobe_event(kind: String, value: Variant)
 signal weather_picked(kind: String)
 signal intro_changed(identity: Dictionary)
 signal intro_confirmed(identity: Dictionary)
+signal enter_pc
+signal enter_tv
+signal shop_buy(item_id: String, price: int)
+signal pc_game(game_id: String)
+signal plant_action(slot: int, op: String)
+signal immersive_closed
 
 const INK := UiKit.INK
 const CARD := UiKit.CARD
@@ -49,6 +55,11 @@ var wardrobe_panel: WardrobePanel
 var wardrobe_sheet: PanelContainer
 var hospital_panel: HospitalPanel
 var intro_panel: PanelContainer
+var pc_overlay: PcOverlay
+var tv_overlay: TvOverlay
+var living_bar: PanelContainer
+var plant_bar: PanelContainer
+var _room := "living"
 var _settings_box: VBoxContainer
 var _settings_scroll: ScrollContainer
 var _settings := {}
@@ -107,6 +118,10 @@ func _ready() -> void:
 	col.add_child(spacer)
 	food_tray = _build_food_tray()
 	col.add_child(food_tray)
+	living_bar = _build_living_bar()
+	col.add_child(living_bar)
+	plant_bar = _build_plant_bar()
+	col.add_child(plant_bar)
 	room_bar = _build_room_bar()
 	col.add_child(room_bar)
 	action_bar = _build_action_bar()
@@ -133,6 +148,14 @@ func _ready() -> void:
 	root.add_child(fps_label)
 	settings_panel = _build_settings()
 	root.add_child(settings_panel)
+	pc_overlay = PcOverlay.new()
+	pc_overlay.buy_item.connect(func(id: String, price: int) -> void: shop_buy.emit(id, price))
+	pc_overlay.launch_game.connect(func(id: String) -> void: pc_game.emit(id))
+	pc_overlay.closed.connect(func() -> void: immersive_closed.emit())
+	root.add_child(pc_overlay)
+	tv_overlay = TvOverlay.new()
+	tv_overlay.closed.connect(func() -> void: immersive_closed.emit())
+	root.add_child(tv_overlay)
 	_transition = _build_transition()
 	root.add_child(_transition)
 	set_weather(_weather_kind)
@@ -539,17 +562,22 @@ func update_state(sim: Biosim) -> void:
 	(buttons["sleep"] as RoundButton).set_highlight(sim.get_need("energy") < 0.3 or sim.get_need("sleep") < 0.3)
 
 
-## Modos: main, food, bath, play, sleep, wardrobe, intro, busy.
+## Modos: main, food, bath, play, sleep, wardrobe, intro, pc, tv, busy.
 func set_mode(mode: String) -> void:
 	_mode = mode
+	var immersive := mode in ["pc", "tv"]
 	action_bar.visible = mode == "main" or mode == "food"
 	room_bar.visible = mode == "main"
+	living_bar.visible = mode == "main" and _room == "living"
+	plant_bar.visible = mode == "main" and _room == "patio"
 	food_tray.visible = mode == "food"
 	mode_bar.visible = mode in ["bath", "play", "sleep", "eat"]
 	wardrobe_panel.visible = mode == "wardrobe"
-	top_row.visible = mode != "intro"
+	top_row.visible = mode != "intro" and not immersive
 	hospital_panel.visible = mode == "intro" and hospital_panel.visible
-	if mode in ["wardrobe", "intro"]:
+	pc_overlay.visible = mode == "pc"
+	tv_overlay.visible = mode == "tv"
+	if mode in ["wardrobe", "intro", "pc", "tv"]:
 		open_stats(false)
 		open_weather(false)
 	score_label.visible = mode == "play"
@@ -578,8 +606,12 @@ func set_bath_step(hint: String, button: String) -> void:
 	mode_button.text = button
 
 
-func set_room(room_name: String, can_left: bool, can_right: bool) -> void:
+func set_room(room_name: String, can_left: bool, can_right: bool, room_id := "") -> void:
 	room_label.text = room_name
+	if room_id != "":
+		_room = room_id
+	living_bar.visible = _mode == "main" and _room == "living"
+	plant_bar.visible = _mode == "main" and _room == "patio"
 	(room_bar.get_meta("left") as Button).disabled = not can_left
 	(room_bar.get_meta("right") as Button).disabled = not can_right
 	(room_bar.get_meta("left") as Button).modulate.a = 1.0 if can_left else 0.35
@@ -620,10 +652,45 @@ func top_ui_bottom() -> float:
 
 func bottom_ui_top() -> float:
 	var y := 1e9
-	for c: Control in [room_bar, action_bar, food_tray, mode_bar, wardrobe_panel, hospital_panel]:
+	for c: Control in [room_bar, action_bar, living_bar, plant_bar, food_tray, mode_bar, wardrobe_panel, hospital_panel]:
 		if c.visible:
 			y = minf(y, c.get_global_rect().position.y)
 	return y
+
+
+func _build_living_bar() -> PanelContainer:
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	card.add_theme_stylebox_override("panel", UiKit.glass(0.84, 28, 10))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	row.add_child(UiKit.chip("Computadora", true, func() -> void: enter_pc.emit(), Color("5b7fd6")))
+	row.add_child(UiKit.chip("Televisión", true, func() -> void: enter_tv.emit(), Color("8c6ad9")))
+	card.add_child(row)
+	card.visible = false
+	return card
+
+
+func _build_plant_bar() -> PanelContainer:
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	card.add_theme_stylebox_override("panel", UiKit.glass(0.84, 28, 10))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	for i in 3:
+		var slot := i
+		var vb := VBoxContainer.new()
+		vb.add_theme_constant_override("separation", 4)
+		var b_p := UiKit.chip("Plantar %d" % (i + 1), false, func() -> void: plant_action.emit(slot, "plant"), Color("5da86b"))
+		b_p.add_theme_font_size_override("font_size", 20)
+		var b_w := UiKit.chip("Regar %d" % (i + 1), true, func() -> void: plant_action.emit(slot, "water"), Color("4fa3e0"))
+		b_w.add_theme_font_size_override("font_size", 20)
+		vb.add_child(b_p)
+		vb.add_child(b_w)
+		row.add_child(vb)
+	card.add_child(row)
+	card.visible = false
+	return card
 
 
 # --- Barra de cuartos --------------------------------------------------------------

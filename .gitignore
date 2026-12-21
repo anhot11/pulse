@@ -32,3 +32,5 @@ __pycache__/
 game/assets/characters/*.png
 game/assets/characters/*.import
 game/assets/gen/
+assets_raw/*
+!assets_raw/README.md
