@@ -76,6 +76,7 @@ const MAX_PUDDLES := 18
 var _stars_root: Node3D
 var _space_skybox: Node3D
 var _cat_pet: Node3D
+var _fire_light: OmniLight3D
 var _star_mats: Array[StandardMaterial3D] = []
 var _sky_events: Array[Dictionary] = []
 var _sky_event_t := 4.0
@@ -1047,6 +1048,7 @@ func _build_patio(cx: float) -> void:
 	_build_patio_gym(cx + 1.48)
 	# Manta para acostarse a mirar estrellas (con cielo nocturno y eventos raros).
 	_build_patio_stargaze(cx - 0.85)
+	_build_patio_firepit(cx + 0.32)
 	_cat_pet = _place_prop("res://assets/props/cat_pet.glb", Vector3(cx - 0.08, 0.0, 0.86), 0.3, -25.0)
 	# Matas de pasto real (BlenderKit: Grass Generic Small, gltf_godot) en bordes del patio.
 	for gp: Array in [
@@ -1095,6 +1097,24 @@ func _build_patio_stargaze(bx: float) -> void:
 	pillow.material_override = _pbr_mat(Color("fff8f2"), "cotton", 0.92, 0.3)
 	pillow.position = Vector3(bx, 0.075, 0.22)
 	add_child(pillow)
+
+
+func _build_patio_firepit(fx: float) -> void:
+	# Hoguera pequeña de piedra con sprite animado de fuego (BlenderKit, 10 KB).
+	var stone := _mat(Color("7d7873"), 0.9)
+	for i in 8:
+		var a := TAU * i / 8.0
+		_sphere(0.085, stone, Vector3(fx + cos(a) * 0.22, 0.06, 1.25 + sin(a) * 0.22), Vector3(1.2, 0.8, 1.0))
+	_cyl(0.2, 0.2, 0.03, _mat(Color("3b2c26"), 0.98), Vector3(fx, 0.015, 1.25))
+	var fire := _place_prop("res://assets/props/campfire.glb", Vector3(fx, 0.04, 1.25), 0.38, 0.0)
+	if fire:
+		_disable_shadows(fire)
+	_fire_light = OmniLight3D.new()
+	_fire_light.position = Vector3(fx, 0.38, 1.25)
+	_fire_light.light_color = Color("ff9f4d")
+	_fire_light.light_energy = 0.0
+	_fire_light.omni_range = 3.2
+	add_child(_fire_light)
 
 
 func _build_sky_fx(cx: float) -> void:
@@ -1184,6 +1204,12 @@ func _update_sky_events(delta: float) -> void:
 	if _cat_pet:
 		var br := 1.0 + sin(now * 2.2) * 0.025
 		_cat_pet.scale = Vector3(1.0, br, 1.0)
+	if _fire_light:
+		var use_fl := int(Graphics.q()["shadow"]) > 0
+		_fire_light.visible = use_fl
+		if use_fl:
+			var flicker := 0.82 + 0.18 * sin(now * 11.0) + 0.08 * cos(now * 17.0)
+			_fire_light.light_energy = lerpf(0.25, 1.1, _night) * flicker
 	var night_vis := _night > 0.35
 	if _space_skybox:
 		_space_skybox.visible = night_vis and _rain < 0.35
