@@ -280,6 +280,8 @@ func _process(delta: float) -> void:
 
 
 func _process_main(delta: float) -> void:
+	if not loading_done or hud == null or human == null:
+		return
 	var was_asleep := sim.asleep
 	sim.advance(delta / 3600.0)
 	if was_asleep and not sim.asleep and mode == "sleep" and not busy:
@@ -1292,6 +1294,8 @@ func _on_wardrobe(kind: String, value: Variant) -> void:
 # --- Entrada táctil ------------------------------------------------------------------------
 
 func _unhandled_input(event: InputEvent) -> void:
+	if not loading_done or hud == null or human == null:
+		return
 	if event is InputEventScreenTouch:
 		var t := event as InputEventScreenTouch
 		if t.pressed and (t.position.y > hud.bottom_ui_top() or hud.settings_panel.visible):
