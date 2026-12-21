@@ -1,7 +1,8 @@
 extends SceneTree
 ## Genera las texturas PBR procedurales de la casa (512 px, cíclicas): albedo, normal y
-## rugosidad para suelo de madera, pared, azulejos, tela del sofá, ropa de cama y
-## encimera. Se ejecuta en la CI antes de importar (tools/ci/gen_assets.sh):
+## rugosidad para suelo de madera, pared, azulejos, tela del sofá, ropa de cama,
+## encimera y las telas de la ropa de dormir (algodón del pijama y satén del camisón).
+## Se ejecuta en la CI antes de importar (tools/ci/gen_assets.sh):
 ##   godot --headless -s res://tools/gen_textures.gd
 ## Escribe también los .import con compresión VRAM (ETC2/ASTC en Android).
 ## El albedo es neutro (gris): el color lo pone el material, así la misma textura
@@ -9,7 +10,7 @@ extends SceneTree
 
 const N := 512
 const OUT := "res://assets/gen/tex"
-const KINDS := ["wood", "wall", "tiles", "fabric", "bed", "stone"]
+const KINDS := ["wood", "wall", "tiles", "fabric", "bed", "stone", "cotton", "satin"]
 
 var _rng := RandomNumberGenerator.new()
 
@@ -241,6 +242,65 @@ func _stone() -> Dictionary:
 		h[i] = 0.5 + 0.1 * low[i] - 0.15 * dark
 		r[i] = 0.26 + 0.08 * low[i] + 0.12 * dark
 	return {"albedo": alb, "height": h, "rough": r, "strength": 0.8}
+
+
+## Algodón de pijama (popelín/franela fina): tafetán 1×1 de hilo grueso, pelusa suave y
+## arrugas de uso muy suaves. Mate, con algo menos de rugosidad en la cresta del hilo.
+func _cotton() -> Dictionary:
+	var fuzz := _fbm(128, 128, 2, 0.6)
+	var slub := _fbm(64, 4, 2)
+	var wr := _norm(_fbm(3, 4, 3, 0.5))
+	var alb := PackedFloat32Array()
+	var h := PackedFloat32Array()
+	var r := PackedFloat32Array()
+	alb.resize(N * N)
+	h.resize(N * N)
+	r.resize(N * N)
+	const P := 4
+	for y in N:
+		for x in N:
+			var fx := float(x % P) / P
+			var fy := float(y % P) / P
+			var warp := (x / P + y / P) % 2 == 0
+			var prof := sin(PI * (fx if warp else fy))
+			var along := 0.8 + 0.2 * sin(PI * (fy if warp else fx))
+			var i := y * N + x
+			var v := prof * along
+			# Hilo irregular (slub) en la trama y arrugas: crestas anchas del ruido.
+			var irr := 0.85 + 0.3 * (slub[i] - 0.5)
+			var wrinkle := 1.0 - absf(wr[i] * 2.0 - 1.0)
+			h[i] = 0.55 * v * irr + 0.15 * fuzz[i] + 0.3 * wrinkle * wrinkle
+			alb[i] = clampf(0.86 + 0.08 * v + 0.05 * (fuzz[i] - 0.5) + 0.04 * (irr - 0.85), 0.0, 1.0)
+			r[i] = 0.84 + 0.1 * (1.0 - v) + 0.04 * fuzz[i]
+	return {"albedo": alb, "height": h, "rough": r, "strength": 2.4}
+
+
+## Satén de camisón: raso de 5 (los hilos de urdimbre flotan sobre 4 de trama), muy
+## fino y liso; vetas largas de brillo en la dirección del hilo y ondulación suave.
+func _satin() -> Dictionary:
+	var streak := _fbm(64, 2, 3, 0.55)
+	var low := _fbm(4, 3, 2)
+	var alb := PackedFloat32Array()
+	var h := PackedFloat32Array()
+	var r := PackedFloat32Array()
+	alb.resize(N * N)
+	h.resize(N * N)
+	r.resize(N * N)
+	const P := 2
+	for y in N:
+		for x in N:
+			var cx := x / P
+			var cy := y / P
+			var fy := float(y % P) / P
+			# Punto de ligadura del raso: un cruce de cada 5, desplazado 2 por fila.
+			var tie := (cx * 2 + cy) % 5 == 0
+			var i := y * N + x
+			var float_v := 0.75 + 0.25 * sin(PI * fy)
+			var v := 0.35 if tie else float_v
+			h[i] = 0.25 * v + 0.35 * streak[i] + 0.4 * low[i]
+			alb[i] = clampf(0.9 + 0.05 * (streak[i] - 0.5) + 0.03 * (v - 0.7), 0.0, 1.0)
+			r[i] = clampf(0.24 + 0.12 * (1.0 - v) + 0.1 * (streak[i] - 0.5), 0.0, 1.0)
+	return {"albedo": alb, "height": h, "rough": r, "strength": 0.9}
 
 
 # --- Salida ---------------------------------------------------------------------------

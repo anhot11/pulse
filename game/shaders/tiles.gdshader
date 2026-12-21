@@ -31,7 +31,9 @@ void fragment() {
 		float g = smoothstep(0.45, 0.8, r);
 		ALBEDO = mix(c, grout, g) * (alb * 1.04);
 		ROUGHNESS = mix(rough + (r - 0.19) * 0.5, r, g);
-		SPECULAR = 0.5;
+		// Esmalte: brillante en Alto, satinado en los perfiles bajos (sin reflejos nítidos).
+		ROUGHNESS = mix(max(ROUGHNESS, 0.55), ROUGHNESS, spec_k);
+		SPECULAR = 0.5 * spec_k;
 		if (use_normal) {
 			NORMAL = pbr_normal(uv, tu, tv, wn, VIEW_MATRIX);
 		}
@@ -44,7 +46,7 @@ void fragment() {
 		float e = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
 		float g = 1.0 - smoothstep(grout_w * 0.5, grout_w, e);
 		ALBEDO = mix(c, grout, g);
-		ROUGHNESS = mix(rough, 0.85, g);
-		SPECULAR = 0.5;
+		ROUGHNESS = mix(max(mix(rough, 0.85, g), 0.55), mix(rough, 0.85, g), spec_k);
+		SPECULAR = 0.5 * spec_k;
 	}
 }

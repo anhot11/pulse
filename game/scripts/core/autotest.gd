@@ -26,6 +26,8 @@ var _last_chest := Vector3.INF
 const JUMP_MAX := 0.1
 const JUMP_SPEED := 3.0
 const ARM_CLIP_MAX := 0.012
+## Distancia máxima (m) entre el punto de bocado de la comida y la boca al morder.
+const EAT_GAP_MAX := 0.06
 const TOUCH_ZONES := ["head", "face", "shoulders", "chest", "belly", "arm", "leg"]
 
 
@@ -202,7 +204,25 @@ func _run() -> void:
 	if not in_hand:
 		_fail("la comida no se ve en la mano")
 	await _shot("06_comiendo")
-	await _until(func() -> bool: return main.mode == "main", 10.0)
+	# Bocados: la comida (no la mano) llega delante de la boca y la muñeca no se dobla
+	# más de lo anatómico.
+	var gap := INF
+	var bend := 0.0
+	var t_eat := 0.0
+	while main.mode != "main" and t_eat < 10.0:
+		if main.human.eat_stage() == "bite":
+			gap = minf(gap, main.human.bite_gap())
+		bend = maxf(bend, main.human.wrist_bend())
+		await get_tree().process_frame
+		t_eat += get_process_delta_time()
+	_metrics["eat_bite_gap_mm"] = gap * 1000.0 if gap < INF else -1.0
+	_metrics["eat_wrist_deg"] = bend
+	if gap == INF:
+		_fail("no se vio ningún bocado")
+	elif gap > EAT_GAP_MAX:
+		_fail("la comida no llega a la boca (%.0f mm)" % (gap * 1000.0))
+	if bend > rad_to_deg(Human.WRIST_MAX) + 1.0:
+		_fail("la muñeca se dobla demasiado al comer (%.0f°)" % bend)
 	_clip_phase = ""
 	_check_clip("eat")
 	await _wait(0.6)
@@ -281,6 +301,20 @@ func _run() -> void:
 	await _wait(0.4)
 	await _shot("13_armario_giro")
 	main._on_wardrobe("hair_color", "natural")
+	# El armario no obliga a vestirse de calle: se puede salir en bañador.
+	main._on_wardrobe("set", "swim")
+	main._on_wardrobe("close", null)
+	await _wait(0.6)
+	_metrics["wardrobe_close_set"] = main.human.current_set
+	if main.human.current_set != "swim":
+		_fail("al cerrar el armario cambia el conjunto elegido (%s)" % main.human.current_set)
+	await _go("living")
+	await _go("bedroom")
+	if main.human.current_set != "swim":
+		_fail("no deja pasear en bañador (%s)" % main.human.current_set)
+	main.open_wardrobe()
+	await _wait(0.3)
+	main._on_wardrobe("set", "daily")
 	main._on_wardrobe("close", null)
 	await _wait(1.0)
 
@@ -319,6 +353,9 @@ func _run() -> void:
 	await _shot("15_despierto")
 	await _until(func() -> bool: return main.is_idle(), 10.0)
 	_metrics["awake_set"] = main.human.current_set
+	# Al despertar vuelve a lo que llevaba antes de acostarse.
+	if main.human.current_set != "daily":
+		_fail("al despertar no recupera su ropa (%s)" % main.human.current_set)
 
 	# Baño: bañador, agua, espuma con el dedo, aclarado y secado.
 	main.do_action("bath")
@@ -348,6 +385,10 @@ func _run() -> void:
 	await _shot("19_secado")
 	await _until(func() -> bool: return main.mode == "main", 6.0)
 	await _wait(1.5)
+	# Sale de la ducha con el bañador puesto: nada le obliga a vestirse.
+	_metrics["after_bath_set"] = main.human.current_set
+	if main.human.current_set != "swim":
+		_fail("al salir del baño le cambian la ropa (%s)" % main.human.current_set)
 	await _shot("20_baño")
 
 	await _check_secondary("alto")
@@ -424,7 +465,7 @@ func _check_on_screen(tag: String) -> void:
 
 ## Física secundaria: pecho y glúteos se han movido al andar (sin pasarse del tope) y
 ## vuelven al reposo al quedarse quieto. En Ultra bajo, pelo y falda quedan fijos.
-## Las texturas PBR deben estar cargadas (6 materiales × albedo, normal, rugosidad).
+## Las texturas PBR deben estar cargadas (8 materiales × albedo, normal, rugosidad).
 func _check_secondary(tag: String) -> void:
 	var h: Human = main.human
 	for k: String in h.jiggle_peak:
@@ -453,7 +494,7 @@ func _check_secondary(tag: String) -> void:
 		_fail("texturas PBR cargadas: %d de %d" % [Pbr.loaded(), Pbr.KINDS.size() * Pbr.MAPS.size()])
 
 
-## Sonido: los 17 efectos cargados, cada acción ha sonado y los ajustes de volumen
+## Sonido: los 18 efectos cargados, cada acción ha sonado y los ajustes de volumen
 ## (Efectos, Ambiente, Silenciar) llegan a los buses de audio.
 func _check_sound() -> void:
 	var sx := Sfx.instance()
@@ -482,6 +523,17 @@ func _check_sound() -> void:
 		miss.append("risa")
 	if Sfx.ambient_name() == "":
 		miss.append("ambiente")
+	# Lluvia: el ambiente cambia (con fundido) y vuelve al de siempre al escampar.
+	var amb_before := Sfx.ambient_name()
+	main.set_rain(true)
+	await _wait(0.2)
+	res["ambient_rain"] = Sfx.ambient_name()
+	if Sfx.ambient_name() != "amb_rain" or int(c.get("amb_rain", 0)) == 0:
+		miss.append("lluvia")
+	main.set_rain(false)
+	await _wait(0.2)
+	if Sfx.ambient_name() != amb_before:
+		_fail("tras la lluvia el ambiente no vuelve (%s)" % Sfx.ambient_name())
 	if not miss.is_empty():
 		_fail("no suenan: " + ", ".join(miss))
 	var saved := Sfx.to_dict()

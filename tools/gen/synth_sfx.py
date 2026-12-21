@@ -326,50 +326,123 @@ def giggle(rng, f0, vowels):
     return fade(normalize(lowpass(out, 5000), 0.6), 0.005, 0.05)
 
 
+# --- Ambientes -------------------------------------------------------------------------
+# Antes el fondo era ruido blanco filtrado normalizado a pico: sonaba a radio mal
+# sintonizada. Ahora cada ambiente es una capa muy suave (brisa, lluvia) con eventos
+# naturales encima, sin agudos sobrantes (paso bajo final) ni continua (paso alto), y
+# con un fundido largo entre el final y el principio para que el bucle no haga clic.
+
+AMB_XFADE = 1.5
+
+
+def slow_curve(n, rng, rate, lo=0.0, hi=1.0):
+    """Curva aleatoria suave (interpolación coseno entre puntos cada 1/rate s)."""
+    step = max(1, int(SR / rate))
+    pts = [rng.uniform(lo, hi) for _ in range(n // step + 3)]
+    out = []
+    for i in range(n):
+        k, f = divmod(i, step)
+        u = 0.5 - 0.5 * math.cos(math.pi * f / step)
+        out.append(pts[k] + (pts[k + 1] - pts[k]) * u)
+    return out
+
+
+def soft_noise(n, rng, lo_hz, hi_hz):
+    """Ruido de banda limitada con pendiente suave (dos polos a cada lado)."""
+    x = noise(n, rng)
+    x = lowpass(lowpass(x, hi_hz), hi_hz)
+    return highpass(highpass(x, lo_hz), lo_hz)
+
+
+def bird_call(rng, f0):
+    """Canto corto de pájaro: 2-5 notas con glissando y vibrato, sin ataques secos."""
+    out = []
+    notes = rng.randint(2, 5)
+    shape = rng.choice((1.0, -1.0))
+    for j in range(notes):
+        dur = rng.uniform(0.06, 0.13)
+        m = int(dur * SR)
+        ph = 0.0
+        f = f0 * (1.0 + 0.06 * rng.uniform(-1, 1)) * (1.0 - 0.04 * j)
+        note = []
+        for i in range(m):
+            u = i / m
+            ff = f * (1.0 + 0.18 * shape * (u - 0.5)) * (1.0 + 0.012 * math.sin(TAU * 38 * i / SR))
+            ph += ff / SR
+            env = math.sin(math.pi * u) ** 2
+            # Segundo armónico muy flojo: más pájaro y menos pitido.
+            note.append((math.sin(TAU * ph) + 0.12 * math.sin(2.0 * TAU * ph)) * env)
+        out.extend(note)
+        out.extend([0.0] * int(rng.uniform(0.04, 0.09) * SR))
+    return out
+
+
+def finish_ambient(x, peak, top_hz):
+    """Paso bajo final (sin siseo), bucle sin clic y nivel."""
+    x = lowpass(lowpass(x, top_hz), top_hz)
+    x = highpass(x, 45)
+    return normalize(loopify(x, AMB_XFADE), peak)
+
+
 def ambient_day(rng):
-    dur = 8.0
+    dur = 12.0 + AMB_XFADE
     n = int(dur * SR)
-    # Fondo de habitación: ruido muy grave y suave.
-    room = lowpass(noise(n, rng), 180)
-    room = [v * 0.6 for v in room]
-    out = room[:]
-    # Pájaros lejanos al otro lado de la ventana.
-    for _ in range(7):
-        at = rng.uniform(0.3, dur - 1.0)
-        notes = rng.randint(2, 4)
-        f = rng.uniform(2600, 3600)
-        for j in range(notes):
-            m = int(0.07 * SR)
-            chirp = []
-            ph = 0.0
-            for i in range(m):
-                u = i / m
-                ff = f * (1.0 + 0.25 * math.sin(math.pi * u)) * (1.0 - 0.05 * j)
-                ph += ff / SR
-                chirp.append(math.sin(TAU * ph) * math.sin(math.pi * u) ** 2)
-            place(out, chirp, at + j * 0.11, 0.05)
-    return normalize(loopify(out, 1.0), 0.3)
+    # Brisa suave: banda 120-700 Hz con ráfagas lentas (sin el "shhh" de los agudos).
+    gust = slow_curve(n, rng, 0.35, 0.25, 1.0)
+    breeze = soft_noise(n, rng, 120, 700)
+    out = [v * g * g * 0.9 for v, g in zip(breeze, gust)]
+    # Hojas: un poco de banda media solo cuando la ráfaga sube.
+    leaves = soft_noise(n, rng, 600, 1800)
+    out = [o + v * max(0.0, g - 0.6) * 0.5 for o, v, g in zip(out, leaves, gust)]
+    rms = math.sqrt(sum(v * v for v in out) / n)
+    # Pájaros lejanos al otro lado de la ventana: pocos y espaciados.
+    t = rng.uniform(0.4, 1.2)
+    while t < dur - 1.0:
+        call = bird_call(rng, rng.uniform(1900, 3200))
+        place(out, call, t, rms * rng.uniform(1.4, 2.6))
+        t += rng.uniform(1.1, 2.8)
+    return finish_ambient(out[:n], 0.26, 4200)
 
 
 def ambient_night(rng):
-    dur = 6.0
+    dur = 10.0 + AMB_XFADE
     n = int(dur * SR)
-    out = [v * 0.5 for v in lowpass(noise(n, rng), 140)]
-    # Grillos: tono agudo con pulsos rápidos en grupos.
-    for c in range(3):
-        f = 4300 + 300 * c
-        start = rng.uniform(0, 1.0)
-        t = start
-        while t < dur - 0.4:
-            m = int(0.22 * SR)
-            chirp = []
-            for i in range(m):
-                u = i / SR
-                pulse = 0.5 + 0.5 * math.sin(TAU * 32 * u)
-                chirp.append(math.sin(TAU * f * u) * pulse * math.sin(math.pi * i / m))
-            place(out, chirp, t, 0.035)
-            t += rng.uniform(0.7, 1.4)
-    return normalize(loopify(out, 0.8), 0.25)
+    # Fondo casi mudo: aire grave muy flojo.
+    air = soft_noise(n, rng, 90, 350)
+    gust = slow_curve(n, rng, 0.2, 0.5, 1.0)
+    out = [v * g * 0.5 for v, g in zip(air, gust)]
+    rms = math.sqrt(sum(v * v for v in out) / n)
+    # Grillos lejanos: trinos de 3-4 pulsos redondeados (sin bordes que piten).
+    for c, (f, gain) in enumerate(((4100, 1.0), (3700, 0.6))):
+        t = rng.uniform(0.0, 0.8)
+        while t < dur - 0.5:
+            pulses = rng.randint(3, 4)
+            for k in range(pulses):
+                m = int(0.022 * SR)
+                ff = f * (1.0 + 0.004 * rng.uniform(-1, 1))
+                chirp = [math.sin(TAU * ff * i / SR) * math.sin(math.pi * i / m) ** 2 for i in range(m)]
+                place(out, chirp, t + k * 0.034, rms * 0.9 * gain)
+            t += rng.uniform(0.55, 1.1) + 0.25 * c
+    return finish_ambient(out[:n], 0.16, 5200)
+
+
+def ambient_rain(rng):
+    dur = 9.0 + AMB_XFADE
+    n = int(dur * SR)
+    # Lluvia sobre el tejado: rumor grave y continuo con pequeñas variaciones.
+    swell = slow_curve(n, rng, 0.25, 0.75, 1.0)
+    roof = soft_noise(n, rng, 160, 1300)
+    drum = soft_noise(n, rng, 60, 260)
+    out = [(r * 0.8 + d * 0.5) * s for r, d, s in zip(roof, drum, swell)]
+    rms = math.sqrt(sum(v * v for v in out) / n)
+    # Gotas en el cristal de la ventana: golpecitos breves y amortiguados.
+    for _ in range(int(dur * 30)):
+        m = int(0.03 * SR)
+        f = rng.uniform(1100, 2600)
+        tau = rng.uniform(0.003, 0.008) * SR
+        drop = [math.sin(TAU * f * i / SR) * math.exp(-i / tau) * min(1.0, i / 12.0) for i in range(m)]
+        place(out, drop, rng.uniform(0.0, dur - 0.05), rms * rng.uniform(0.3, 1.1))
+    return finish_ambient(out[:n], 0.3, 3600)
 
 
 def main():
@@ -392,8 +465,10 @@ def main():
     # Vocales "i", "e" (F1, F2, F3): voz aguda (Lía, Maya) y más grave (Nico).
     sounds["giggle_hi"] = giggle(rng, 330, [(330, 2500, 3200), (420, 2250, 3000)])
     sounds["giggle_lo"] = giggle(rng, 175, [(300, 2100, 2800), (400, 1900, 2600)])
-    sounds["amb_day"] = ambient_day(rng)
-    sounds["amb_night"] = ambient_night(rng)
+    # Cada ambiente con su propia semilla: retocar uno no cambia los demás.
+    sounds["amb_day"] = ambient_day(random.Random(20261221))
+    sounds["amb_night"] = ambient_night(random.Random(20261222))
+    sounds["amb_rain"] = ambient_rain(random.Random(20261223))
     for name, x in sounds.items():
         write_wav(os.path.join(out_dir, name + ".wav"), x)
         print("%-12s %.2f s" % (name, len(x) / SR))

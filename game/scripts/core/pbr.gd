@@ -6,7 +6,7 @@ extends RefCounted
 ## procedural de siempre.
 
 const DIR := "res://assets/gen/tex/"
-const KINDS := ["wood", "wall", "tiles", "fabric", "bed", "stone"]
+const KINDS := ["wood", "wall", "tiles", "fabric", "bed", "stone", "cotton", "satin"]
 const MAPS := ["albedo", "normal", "rough"]
 ## El albedo de los materiales estándar se lee en sRGB (gris claro ≈ 0,8 lineal):
 ## este factor devuelve el color elegido a su tono original.
@@ -27,7 +27,7 @@ static func has(kind: String) -> bool:
 	return tex(kind, "albedo") != null and tex(kind, "normal") != null and tex(kind, "rough") != null
 
 
-## Texturas cargadas (de 18): lo comprueba el autotest.
+## Texturas cargadas (de 24): lo comprueba el autotest.
 static func loaded() -> int:
 	var n := 0
 	for k: String in KINDS:

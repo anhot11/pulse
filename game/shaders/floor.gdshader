@@ -20,7 +20,9 @@ void fragment() {
 		ALBEDO = c * mix(0.6, 1.0, smoothstep(0.02, 0.16, l));
 		// En Ultra bajo (sin normales) tampoco se lee la rugosidad: una muestra menos.
 		ROUGHNESS = use_normal ? texture(rough_tex, uv).r : 0.58;
-		SPECULAR = 0.4;
+		// Sin brillos (perfiles bajos) la madera es mate: nada de reflejos nítidos.
+		ROUGHNESS = mix(max(ROUGHNESS, 0.7), ROUGHNESS, spec_k);
+		SPECULAR = 0.4 * spec_k;
 		if (use_normal) {
 			vec3 n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
 			if (n.y > 0.9) {
@@ -38,6 +40,6 @@ void fragment() {
 		float seam = smoothstep(0.0, 0.04, f.x) * smoothstep(1.0, 0.96, f.x) * smoothstep(0.0, 0.01, f.y) * smoothstep(1.0, 0.99, f.y);
 		ALBEDO = c * mix(0.6, 1.0, seam);
 		ROUGHNESS = mix(0.45, 0.7, grain);
-		SPECULAR = 0.4;
+		SPECULAR = 0.4 * spec_k;
 	}
 }

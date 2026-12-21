@@ -8,6 +8,8 @@ uniform bool use_maps = false;
 uniform bool use_normal = true;
 uniform float tex_scale = 1.0;
 uniform float normal_depth = 1.0;
+// Brillo especular según el perfil gráfico (Ultra Bajo 0.25 … Alto 1.0).
+uniform float spec_k = 1.0;
 
 // uv: coordenadas de textura; t/b: ejes del mundo de u y v; n: normal del mundo.
 void pbr_frame(vec3 wp, vec3 n, out vec2 uv, out vec3 t, out vec3 b) {

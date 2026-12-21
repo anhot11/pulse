@@ -2,15 +2,19 @@ class_name Sfx
 extends Node
 ## Sonido del juego. Los .ogg se sintetizan en la CI (tools/gen/synth_sfx.py) y se
 ## reproducen por dos buses: "Efectos" (pasos, puerta, ducha, risas, clics…) y
-## "Ambiente" (fondo de día y de noche). Volúmenes y silencio desde Ajustes.
+## "Ambiente" (brisa y pájaros de día, grillos de noche, lluvia). Los ambientes se
+## cambian con un fundido cruzado. Volúmenes y silencio desde Ajustes.
 
 const DIR := "res://assets/gen/sfx/"
 const NAMES := ["step_1", "step_2", "step_3", "key", "door_open", "door_close", "shower", "scrub",
-	"dry", "chew", "ball", "click", "click_soft", "giggle_hi", "giggle_lo", "amb_day", "amb_night"]
-const LOOPS := ["shower", "dry", "amb_day", "amb_night"]
+	"dry", "chew", "ball", "click", "click_soft", "giggle_hi", "giggle_lo", "amb_day", "amb_night",
+	"amb_rain"]
+const LOOPS := ["shower", "dry", "amb_day", "amb_night", "amb_rain"]
 const BUS_FX := "Efectos"
 const BUS_AMB := "Ambiente"
 const POOL := 8
+## Duración (s) del fundido cruzado entre ambientes.
+const AMB_FADE := 2.0
 
 static var _inst: Sfx
 static var vol_fx := 0.8
@@ -23,7 +27,8 @@ var counts := {}
 var _pool: Array[AudioStreamPlayer] = []
 var _next := 0
 var _loops := {}
-var _amb: AudioStreamPlayer
+var _amb: AudioStreamPlayer  # ambiente que entra (o suena)
+var _amb_out: AudioStreamPlayer  # ambiente que se va apagando
 var _amb_name := ""
 var _last := {}
 var _step_i := 0
@@ -51,6 +56,9 @@ func _enter_tree() -> void:
 	_amb = AudioStreamPlayer.new()
 	_amb.bus = BUS_AMB
 	add_child(_amb)
+	_amb_out = AudioStreamPlayer.new()
+	_amb_out.bus = BUS_AMB
+	add_child(_amb_out)
 	# Clic en todos los botones de la interfaz, también en los que se creen después.
 	get_tree().node_added.connect(_on_node_added)
 	apply()
@@ -177,17 +185,51 @@ static func is_looping(sound: String) -> bool:
 	return p != null and p.playing
 
 
-## Fondo: "amb_day", "amb_night" o "" para quitarlo.
+## Fondo: "amb_day", "amb_night", "amb_rain" o "" para quitarlo. El anterior se
+## apaga mientras entra el nuevo (fundido cruzado de potencia constante).
 static func ambient(sound: String) -> void:
 	if _inst == null or sound == _inst._amb_name:
 		return
 	_inst._amb_name = sound
-	if sound == "" or not _inst.streams.has(sound):
-		_inst._amb.stop()
+	var s := _inst
+	# El que sonaba pasa a apagarse; el otro reproductor recibe el nuevo ambiente.
+	var old := s._amb
+	s._amb = s._amb_out
+	s._amb_out = old
+	s._amb_fade(old, 0.0)
+	if sound == "" or not s.streams.has(sound):
+		s._amb_fade(s._amb, 0.0)
 		return
-	_inst._amb.stream = _inst.streams[sound]
-	_inst._amb.play()
-	_inst.counts[sound] = int(_inst.counts.get(sound, 0)) + 1
+	var p := s._amb
+	_kill_fade(p)
+	p.stream = s.streams[sound]
+	p.volume_db = -60.0
+	p.play()
+	s._amb_fade(p, 1.0)
+	s.counts[sound] = int(s.counts.get(sound, 0)) + 1
+
+
+static func _kill_fade(p: AudioStreamPlayer) -> void:
+	if p.has_meta("fade"):
+		var old: Tween = p.get_meta("fade")
+		if old and old.is_valid():
+			old.kill()
+		p.remove_meta("fade")
+
+
+## Lleva la ganancia lineal de p hasta goal (0 = parar al terminar) en AMB_FADE s. La
+## curva seno en amplitud mantiene casi constante la potencia de la mezcla.
+func _amb_fade(p: AudioStreamPlayer, goal: float) -> void:
+	_kill_fade(p)
+	if not p.playing:
+		return
+	var from := db_to_linear(p.volume_db)
+	var tw := p.create_tween()
+	tw.tween_method(func(v: float) -> void: p.volume_db = linear_to_db(maxf(v, 0.001)), from, goal, AMB_FADE) \
+			.set_trans(Tween.TRANS_SINE)
+	if goal <= 0.0:
+		tw.tween_callback(p.stop)
+	p.set_meta("fade", tw)
 
 
 static func ambient_name() -> String:

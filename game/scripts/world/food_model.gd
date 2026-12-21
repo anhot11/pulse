@@ -3,6 +3,20 @@ extends Node3D
 ## Comida 3D low-poly hecha con primitivas (sin texturas), a escala real. Se sirve en
 ## el plato, pasa a la mano y mengua con cada bocado.
 
+## Cómo se coge cada pieza (local, origen en la base): grip = punto que queda en la
+## palma, bite = punto que va a la boca, turn = giro (euler) para que el bocado mire a
+## +X, que es hacia donde apunta la boca en el agarre de la mano (Human.food_grip).
+const HOLD := {
+	"apple": {"grip": Vector3(-0.032, 0.038, 0), "bite": Vector3(0.04, 0.038, 0)},
+	"banana": {"grip": Vector3(-0.04, 0.03, 0), "bite": Vector3(0.07, 0.032, 0)},
+	"carrot": {"grip": Vector3(0.045, 0.016, 0), "bite": Vector3(-0.075, 0.016, 0), "turn": Vector3(0, PI, 0)},
+	"milk": {"grip": Vector3(-0.034, 0.06, 0), "bite": Vector3(0.032, 0.12, 0), "turn": Vector3(0, 0, -0.5)},
+	"sandwich": {"grip": Vector3(-0.045, 0.026, 0), "bite": Vector3(0.05, 0.026, 0)},
+	"cupcake": {"grip": Vector3(-0.03, 0.024, 0), "bite": Vector3(0.032, 0.06, 0)},
+	"pizza": {"grip": Vector3(0.006, 0.012, 0), "bite": Vector3(0.14, 0.014, 0)},
+}
+const HOLD_DEFAULT := {"grip": Vector3(-0.035, 0.04, 0), "bite": Vector3(0.04, 0.04, 0)}
+
 var id := ""
 var bites_total := 3
 var bites_taken := 0
@@ -133,15 +147,37 @@ func _wedge(length: float, width: float, h: float) -> ArrayMesh:
 	return st.commit()
 
 
-## Tras un bocado, la pieza mengua (y se inclina un poco en la mano).
+## Tras un bocado, la pieza mengua alrededor del agarre (no se escurre de la mano).
 func take_bite() -> void:
 	bites_taken += 1
 	var left := 1.0 - float(bites_taken) / float(bites_total + 1)
 	var tw := create_tween()
-	tw.tween_property(_body, "scale", Vector3.ONE * maxf(0.3, left), 0.12)
+	tw.tween_method(_set_size, _body.scale.x, maxf(0.3, left), 0.12)
 	if bites_taken >= bites_total:
-		tw.tween_property(_body, "scale", Vector3.ONE * 0.01, 0.18)
+		tw.tween_method(_set_size, maxf(0.3, left), 0.01, 0.18)
 		tw.tween_callback(func() -> void: visible = false)
+
+
+func _set_size(s: float) -> void:
+	_body.scale = Vector3.ONE * s
+	_body.position = _hold_point("grip") * (1.0 - s)
+
+
+func _hold_point(key: String) -> Vector3:
+	return HOLD.get(id, HOLD_DEFAULT)[key]
+
+
+## Transformación dentro del agarre de la mano: el punto de agarre en la palma y el de
+## bocado hacia +X (la boca).
+func hold_transform() -> Transform3D:
+	var b := Basis.from_euler(HOLD.get(id, HOLD_DEFAULT).get("turn", Vector3.ZERO))
+	return Transform3D(b, -(b * _hold_point("grip")))
+
+
+## Punto (local) que va a la boca, con el tamaño actual tras los bocados.
+func bite_point() -> Vector3:
+	var g := _hold_point("grip")
+	return g + (_hold_point("bite") - g) * _body.scale.x
 
 
 func is_visible_food() -> bool:

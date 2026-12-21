@@ -260,6 +260,54 @@ def decimate_to(obj, max_tris):
     return len(me.loop_triangles)
 
 
+# Grosor del canto de la ropa MakeHuman (m): cuellos, puños y bajos dejan de ser una
+# lámina de papel. Solo se añade el borde, sin duplicar la cara interior.
+CLOTH_RIM = 0.0035
+
+
+def thicken_edges(obj, thickness=CLOTH_RIM):
+    """Da grosor solo al borde abierto de una prenda (Solidify con solo el canto).
+
+    El canto crece hacia dentro (hacia el cuerpo) para no inflar la silueta y hereda
+    los pesos de la armadura de su borde. Las mallas con shape keys se dejan igual.
+    """
+    me = obj.data
+    me.calc_loop_triangles()
+    tris = len(me.loop_triangles)
+    if me.shape_keys:
+        return tris
+    # Cada arista de borde (una sola cara) añade un quad: 2 triángulos. Si la prenda
+    # tiene demasiados bordes (malla rota o muy recortada), no se toca.
+    uses = {}
+    for poly in me.polygons:
+        for key in poly.edge_keys:
+            uses[key] = uses.get(key, 0) + 1
+    border = sum(1 for n in uses.values() if n == 1)
+    if border == 0 or border * 2 > tris * 0.25:
+        log(f"{obj.name}: sin canto ({border} aristas de borde, {tris} triángulos)")
+        return tris
+    set_active(obj)
+    mod = obj.modifiers.new("pulse_rim", "SOLIDIFY")
+    mod.solidify_mode = "EXTRUDE"
+    mod.thickness = thickness
+    mod.offset = -1.0
+    mod.use_even_offset = True
+    mod.use_quality_normals = True
+    mod.use_rim = True
+    mod.use_rim_only = True
+    mod.use_flip_normals = False
+    mod.material_offset_rim = 0
+    # Antes que la armadura: el canto se calcula en la pose de reposo.
+    while obj.modifiers.find(mod.name) > 0:
+        bpy.ops.object.modifier_move_up(modifier=mod.name)
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+    me.calc_loop_triangles()
+    added = len(me.loop_triangles) - tris
+    log(f"{obj.name}: canto de {thickness * 1000:.1f} mm en {border} aristas, "
+        f"+{added} triángulos ({tris} -> {tris + added})")
+    return tris + added
+
+
 def remove_body_masks(body):
     """Quita las máscaras de MPFB: el juego oculta la piel cubierta al cambiar de ropa,
     porque la ropa se cambia en tiempo real y el cuerpo debe estar completo.
@@ -539,6 +587,9 @@ def main():
             decimate_to(obj, args.max_hair_tris)
         elif obj.name == "Teeth":
             decimate_to(obj, 1600)
+        elif asset_type_of(obj) == "Clothes" and "suit" in obj.name:
+            # Conjuntos (no zapatos: su borde ya se recorta en el tobillo).
+            thicken_edges(obj)
 
     followers = [o for o in keep if o.type == "MESH" and asset_type_of(o) in FACE_FOLLOWERS]
     if len(followers) != len(FACE_FOLLOWERS):

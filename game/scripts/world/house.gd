@@ -50,6 +50,10 @@ var key: Node3D
 var _front_open := 0.0
 
 var _night := 0.0
+var _rain := 0.0  # 0 despejado … 1 lloviendo (transición lenta)
+var _rain_goal := 0.0
+var _window_lights: Array[SpotLight3D] = []
+var _tv_mat: StandardMaterial3D
 var _doors: Array[Dictionary] = []
 var _windows: Array[StandardMaterial3D] = []
 var _lamp_mats: Array[StandardMaterial3D] = []
@@ -78,6 +82,7 @@ func _ready() -> void:
 	contact_shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	contact_shadow.position = Vector3(0, 0.016, 0.02)
 	add_child(contact_shadow)
+	_build_window_lights()
 	set_night(0.0)
 	refresh_quality()
 
@@ -125,12 +130,34 @@ func shower_global() -> Vector3:
 	return shower_head.global_position if shower_head else Vector3(room_x("bath"), 2.0, -0.1)
 
 
+## Aplica el perfil gráfico: Ultra Bajo sin sombras dinámicas ni reflejos (solo la
+## sombra de contacto), Bajo/Medio intermedios y Alto con sombras suaves, luz cálida de
+## las ventanas, brillos especulares y tonemapping ACES.
 func refresh_quality() -> void:
 	Pbr.refresh(pbr_materials)
-	var sh := int(Graphics.q()["shadow"])
+	var q := Graphics.q()
+	var sh := int(q["shadow"])
 	key_light.shadow_enabled = sh > 0
+	key_light.shadow_blur = [1.0, 1.6, 2.6][clampi(int(q["soft_shadow"]), 0, 2)]
 	# Sin sombras dinámicas ("blob"), la sombra de contacto hace todo el trabajo.
-	(contact_shadow.material_override as ShaderMaterial).set_shader_parameter("strength", 0.55 if sh > 0 else 0.75)
+	(contact_shadow.material_override as ShaderMaterial).set_shader_parameter("strength", 0.55 if sh > 0 else 0.8)
+	contact_shadow.scale = Vector3.ONE if sh > 0 else Vector3(1.15, 1.0, 1.15)
+	env.tonemap_mode = [Environment.TONE_MAPPER_LINEAR, Environment.TONE_MAPPER_FILMIC,
+		Environment.TONE_MAPPER_ACES][clampi(int(q["tonemap"]), 0, 2)]
+	env.tonemap_exposure = float(q["exposure"])
+	env.adjustment_contrast = float(q["contrast"])
+	env.glow_enabled = bool(q["glow"])
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY if bool(q["reflections"]) \
+			else Environment.REFLECTION_SOURCE_DISABLED
+	# Brillo especular de suelos y azulejos (y de la pantalla de la tele).
+	var spec := float(q["spec"])
+	for m in pbr_materials:
+		if m is ShaderMaterial:
+			(m as ShaderMaterial).set_shader_parameter("spec_k", spec)
+	if _tv_mat:
+		_tv_mat.roughness = lerpf(0.5, 0.06, spec)
+		_tv_mat.metallic_specular = lerpf(0.2, 0.95, spec)
+	_apply_light()
 
 
 # --- Entorno y luces ---------------------------------------------------------------
@@ -202,6 +229,9 @@ func follow(x: float) -> void:
 
 
 func _process(delta: float) -> void:
+	if _rain != _rain_goal:
+		_rain = move_toward(_rain, _rain_goal, delta * 0.2)
+		_apply_light()
 	if watch:
 		var hx := watch.global_position.x
 		for d in _doors:
@@ -300,6 +330,7 @@ func _window(x: float, y: float, w: float, h: float) -> void:
 	glass_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	glass_mat.albedo_color = Color("cfe8ff")
 	_windows.append(glass_mat)
+	glass_mat.set_meta("light_at", Vector3(x, y, BACK_Z))
 	var glass := QuadMesh.new()
 	glass.size = Vector2(w, h)
 	_add(glass, glass_mat, Vector3(x, y, BACK_Z + 0.06))
@@ -800,6 +831,18 @@ func _build_living(cx: float) -> void:
 	# Estantería con libros: a la derecha del marco de la ventana (que acaba en cx - 0.425),
 	# con un respiro de 12 cm para que no lo toque.
 	_box(Vector3(0.9, 0.04, 0.25), _mat(Color("c98f63")), Vector3(cx + 0.15, 1.55, BACK_Z + 0.13))
+	# Tele sobre un mueble bajo, debajo de la ventana: pantalla negra con brillo
+	# especular (en Alto refleja las luces; en Ultra Bajo queda mate).
+	var tv_x := cx - 0.98
+	var tv_frame := _mat(Color("2b2b30"), 0.45)
+	_box(Vector3(0.78, 0.42, 0.34), _mat(Color("c98f63"), 0.6), Vector3(tv_x, 0.21, BACK_Z + 0.19))
+	_box(Vector3(0.2, 0.04, 0.12), tv_frame, Vector3(tv_x, 0.44, BACK_Z + 0.16))
+	_box(Vector3(0.74, 0.44, 0.04), tv_frame, Vector3(tv_x, 0.68, BACK_Z + 0.14))
+	_tv_mat = _mat(Color("0a0c10"), 0.08)
+	_tv_mat.metallic_specular = 0.9
+	var screen := QuadMesh.new()
+	screen.size = Vector2(0.68, 0.38)
+	_add(screen, _tv_mat, Vector3(tv_x, 0.68, BACK_Z + 0.161))
 	for i in 8:
 		var c: Color = [Color("ff8a7a"), Color("7fb8ff"), Color("ffd36b"), Color("8fd3a8")][i % 4]
 		_box(Vector3(0.06, 0.2 + (i % 3) * 0.03, 0.18), _mat(c, 0.8), Vector3(cx - 0.2 + i * 0.09, 1.68 + (i % 3) * 0.015, BACK_Z + 0.13))
@@ -844,10 +887,37 @@ func _build_kitchen(cx: float) -> void:
 
 # --- Día / noche -------------------------------------------------------------------------
 
+## Luz que entra por cada ventana (solo en Alto): foco sin sombras, cálido de día,
+## anaranjado al atardecer/amanecer, apagado de noche y gris con lluvia.
+func _build_window_lights() -> void:
+	for w in _windows:
+		var at: Vector3 = w.get_meta("light_at")
+		var l := SpotLight3D.new()
+		l.position = Vector3(at.x, at.y + 0.25, BACK_Z + 0.3)
+		l.basis = Basis.looking_at(Vector3(0.12, -0.62, 1.0).normalized(), Vector3.UP)
+		l.spot_range = 4.2
+		l.spot_angle = 44.0
+		l.spot_attenuation = 1.3
+		l.spot_angle_attenuation = 0.85
+		l.light_specular = 0.7
+		l.shadow_enabled = false
+		add_child(l)
+		_window_lights.append(l)
+
+
+func set_rain(on: bool) -> void:
+	_rain_goal = 1.0 if on else 0.0
+
+
 func set_night(t: float) -> void:
 	_night = clampf(t, 0.0, 1.0)
-	key_light.light_energy = lerpf(1.35, 0.12, _night)
-	key_light.light_color = Color("ffe1c2").lerp(Color("8fa8ff"), _night)
+	_apply_light()
+
+
+func _apply_light() -> void:
+	var overcast := 1.0 - 0.3 * _rain
+	key_light.light_energy = lerpf(1.35, 0.12, _night) * overcast
+	key_light.light_color = Color("ffe1c2").lerp(Color("c9d3e6"), _rain * 0.6).lerp(Color("8fa8ff"), _night)
 	fill_light.light_energy = lerpf(0.9, 0.35, _night)
 	fill_light.light_color = Color("b9d4ff").lerp(Color("5a6fd6"), _night)
 	rim_light.light_energy = lerpf(1.0, 0.5, _night)
@@ -856,7 +926,15 @@ func set_night(t: float) -> void:
 	env.ambient_light_energy = lerpf(0.55, 0.18, _night)
 	env.background_color = Color("fff6ec").lerp(Color("1d2340"), _night)
 	for w in _windows:
-		w.albedo_color = Color("cfe8ff").lerp(Color("243063"), _night)
+		w.albedo_color = Color("cfe8ff").lerp(Color("aab4c2"), _rain * 0.8).lerp(Color("243063"), _night)
+	var on := bool(Graphics.q()["window_light"])
+	var dusk := smoothstep(0.0, 0.55, _night)
+	var c := Color("ffdcab").lerp(Color("ff9a5a"), dusk).lerp(Color("b8c4d6"), _rain * 0.7)
+	var e := 1.1 * (1.0 - smoothstep(0.45, 0.95, _night)) * (1.0 - 0.55 * _rain)
+	for l in _window_lights:
+		l.light_color = c
+		l.light_energy = e
+		l.visible = on and e > 0.01
 	for m in _lamp_mats:
 		m.emission_energy_multiplier = lerpf(0.0, 2.5, _night)
 

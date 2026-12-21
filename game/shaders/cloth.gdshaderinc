@@ -27,6 +27,17 @@ uniform float sheer_opacity : hint_range(0.0, 1.0) = 0.42;
 uniform vec2 band = vec2(-9.0, 0.0);
 uniform float wet : hint_range(0.0, 1.0) = 0.0;
 uniform bool tube = false;
+// Tela con textura PBR (ropa de dormir: algodón del pijama, satén del camisón). Proyección
+// sobre las coordenadas del cuerpo (x + z, u); fab_scale = repeticiones por unidad del
+// cuerpo (cadera-cuello). El albedo es un factor neutro (≈ 0,9), como en la casa.
+uniform bool use_fab = false;
+uniform sampler2D fab_albedo : hint_default_white, filter_linear_mipmap, repeat_enable;
+uniform sampler2D fab_normal : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D fab_rough : hint_default_white, filter_linear_mipmap, repeat_enable;
+uniform float fab_scale = 4.0;
+uniform float fab_normal_k = 1.0;
+// Dobladillo en los bordes (cuello, mangas, bajos): anchura en unidades del cuerpo.
+uniform float hem_w = 0.022;
 
 varying vec4 v_g;
 varying vec4 v_p;
@@ -49,6 +60,41 @@ float lace(vec3 p) {
 	return clamp(flower + net + dotc, 0.0, 1.0);
 }
 
+// Ruido de valor suave (0..1) para repartir los pliegues sin que se vean regulares.
+float vnoise(vec2 q) {
+	vec2 i = floor(q);
+	vec2 f = fract(q);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = hash12(i);
+	float b = hash12(i + vec2(1.0, 0.0));
+	float c = hash12(i + vec2(0.0, 1.0));
+	float d = hash12(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// Pliegues de uso (0..1): ondas suaves casi horizontales, más marcadas en codos, rodillas
+// y cintura (donde la tela se comprime) y moduladas por ruido.
+float folds(vec3 p) {
+	float wob = 2.5 * sin(p.x * 21.0 + p.z * 17.0) + 1.5 * sin(p.z * 13.0 - p.x * 9.0);
+	float w = 0.5 + 0.5 * sin(p.y * 92.0 + wob);
+	float m = smoothstep(0.35, 0.8, vnoise(vec2(p.x * 7.0 + p.z * 5.0, p.y * 6.0)));
+	return w * m;
+}
+
+// Perfil del dobladillo según la distancia al borde d: el canto enrollado sube enseguida,
+// la vuelta cosida queda en relieve y cae al llegar a la tela.
+float hem_profile(float d) {
+	return smoothstep(0.0, hem_w * 0.3, d) * (1.0 - 0.6 * smoothstep(hem_w * 0.62, hem_w, d));
+}
+
+// Pespunte del dobladillo y de las costuras: d = distancia a la línea, along = posición a
+// lo largo; aa apaga las puntadas cuando miden menos de un píxel.
+float stitch(float d, float along, float aa) {
+	float line = 1.0 - smoothstep(0.0007, 0.0016, abs(d));
+	float dash = smoothstep(0.25, 0.35, fract(along)) * smoothstep(0.95, 0.85, fract(along));
+	return line * dash * aa;
+}
+
 #ifndef LITE
 // Relieve sin tangentes (gradiente de superficie con derivadas de pantalla): vale para
 // gl_compatibility y para mallas generadas sin UV ni tangentes.
@@ -59,7 +105,28 @@ vec3 bump_normal(vec3 n, vec3 pos, float h, float strength) {
 	vec3 r2 = cross(n, dpdx);
 	float det = dot(dpdx, r1);
 	vec3 grad = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
-	return normalize(abs(det) * n - strength * grad);
+	vec3 r = abs(det) * n - strength * grad;
+	// Derivadas degeneradas (píxeles de silueta): se queda la normal original.
+	return dot(r, r) > 1e-30 ? normalize(r) : n;
+}
+
+// Normal del mapa de la tela con un marco tangente sacado de las derivadas de pantalla
+// (las prendas no tienen UV ni tangentes). Solo RG, como pbr_normal() de la casa.
+vec3 fab_normal_at(vec3 n, vec3 pos, vec2 uv, float k) {
+	vec3 dp1 = dFdx(pos);
+	vec3 dp2 = dFdy(pos);
+	vec2 duv1 = dFdx(uv);
+	vec2 duv2 = dFdy(uv);
+	vec3 dp2perp = cross(dp2, n);
+	vec3 dp1perp = cross(n, dp1);
+	vec3 t = dp2perp * duv1.x + dp1perp * duv2.x;
+	vec3 b = dp2perp * duv1.y + dp1perp * duv2.y;
+	float inv = inversesqrt(max(max(dot(t, t), dot(b, b)), 1e-24));
+	vec2 xy = texture(fab_normal, uv).xy * 2.0 - 1.0;
+	float z = sqrt(max(1.0 - dot(xy, xy), 0.0));
+	xy *= k;
+	// El verde apunta hacia -v (convención OpenGL de tools/gen_textures.gd).
+	return normalize(t * inv * xy.x - b * inv * xy.y + n * max(z, 0.05));
 }
 
 // Altura del tejido (0..1) por tipo de tela; los hilos miden unos milímetros.
@@ -99,9 +166,12 @@ void fragment() {
 		discard;
 	}
 	float edge = sd;
+	// La falda de tubo guarda un margen fijo en su borde (nunca se recorta).
+	float hem_d = tube ? max(edge - 0.06, 0.0) : edge;
 	vec3 col = color_a.rgb;
-	float rough = 0.85;
-	float spec = 0.3;
+	// Algodón: mate pero con algo de brillo de hilo; cada tejido se separa en rugosidad.
+	float rough = 0.8;
+	float spec = 0.32;
 	float sheen = 0.0;
 
 	// Estampado.
@@ -127,24 +197,64 @@ void fragment() {
 		float worn = smoothstep(0.1, 0.5, p.z * 4.0) * smoothstep(-0.05, -0.45, p.y) * smoothstep(-1.0, -0.6, p.y);
 		col *= 1.0 + tw * 0.06 * aa;
 		col = mix(col, col * 1.45 + 0.04, worn * 0.35);
-		rough = 0.9;
-		spec = 0.2;
+		rough = 0.92;
+		spec = 0.18;
 	} else if (fabric == 2) {
 		// Licra: satinada y elástica, brillo suave en las zonas estiradas.
-		rough = 0.34;
-		spec = 0.5;
-		sheen = 0.28;
+		rough = 0.3;
+		spec = 0.55;
+		sheen = 0.3;
 	} else if (fabric == 3) {
 		// Satén: muy pulido.
-		rough = 0.16;
-		spec = 0.75;
-		sheen = 0.5;
+		rough = 0.14;
+		spec = 0.8;
+		sheen = 0.55;
 	} else if (fabric == 4) {
 		col = mix(col, color_b.rgb, lace(p) * 0.65);
-		rough = 0.6;
+		rough = 0.55;
+	} else if (fabric == 5) {
+		rough = 0.7;
 	} else if (fabric == 6) {
 		col *= 0.93 + 0.07 * sin(p.x * 260.0 + p.z * 160.0);
+		rough = 0.95;
+		spec = 0.18;
 	}
+
+	// Textura PBR de la tela (ropa de dormir): albedo siempre; rugosidad del mapa.
+	vec2 fuv = vec2(p.x + p.z * 0.8, p.y) * fab_scale;
+	if (use_fab) {
+		col *= texture(fab_albedo, fuv).r * 1.1;
+		rough = texture(fab_rough, fuv).r;
+	}
+
+	// Dobladillo y costuras: la tela deja de parecer una lámina de papel recortada. El
+	// canto se oscurece un poco (sombra de la vuelta) y el pespunte se ve en el borde.
+	bool hems = fabric != 4 && fabric != 5 && trim_style != 2;
+	float hem = 0.0;
+	float seam_st = 0.0;
+	float aa_e = clamp(1.0 - fwidth(hem_d) / 0.0018, 0.0, 1.0);
+	float hem_along = dot(p, vec3(1.0, 0.6, 0.8)) * 150.0;
+	if (hems && hem_d < hem_w) {
+		hem = hem_profile(hem_d);
+		col *= mix(0.85, 1.0, smoothstep(0.0, hem_w * 0.35, hem_d));
+		float st = stitch(hem_d - hem_w * 0.74, hem_along, aa_e);
+		col *= 1.0 - 0.22 * st;
+		rough = mix(rough, rough * 0.92, hem);
+		seam_st = st;
+	}
+	// Costuras laterales y de hombro (plano medio del cuerpo, z ≈ 0) en tronco y piernas.
+	float aa_z = clamp(1.0 - fwidth(p.z) / 0.0018, 0.0, 1.0);
+	float seam = 0.0;
+	if (hems && v_p.w != 1.0 && abs(p.x) > 0.04) {
+		seam = 1.0 - smoothstep(0.0015, 0.0045, abs(p.z));
+		col *= 1.0 - 0.1 * seam * aa_z;
+		seam_st = max(seam_st, stitch(abs(p.z) - 0.0032, p.y * 150.0, aa_z));
+		col *= 1.0 - 0.15 * stitch(abs(p.z) - 0.0032, p.y * 150.0, aa_z);
+	}
+	// Pliegues: el valle queda algo más oscuro (oclusión suave).
+	float fold_k = fabric == 2 ? 0.2 : (fabric == 6 ? 0.5 : (fabric == 4 || fabric == 5 ? 0.0 : 1.0));
+	float fold = folds(p) * fold_k;
+	col *= 1.0 - 0.05 * fold;
 
 	// Ribete del borde.
 	if (trim_style == 1 && edge < trim_w) {
@@ -183,13 +293,21 @@ void fragment() {
 	SPECULAR = 0.0;
 #else
 	SPECULAR = spec;
-	// Micro-relieve del tejido: se apaga con la distancia (fwidth) para no centellear.
+	if (use_fab) {
+		NORMAL = fab_normal_at(NORMAL, VERTEX, fuv, fab_normal_k);
+	}
+	// Micro-relieve del tejido: se apaga con la distancia (fwidth) para no centellear. Con
+	// textura de tela ya lo trae el mapa. Se suman el dobladillo, las costuras y los
+	// pliegues (alturas en metros aproximados).
 	float freq = fwidth(p.x * 700.0) + fwidth(p.y * 700.0);
 	float fade = clamp(1.0 - freq * 0.35, 0.0, 1.0);
 	float bump_k = fabric == 1 ? 0.0006 : (fabric == 6 ? 0.0007 : ((fabric == 2 || fabric == 3) ? 0.00012 : 0.0004));
-	if (fade > 0.01 && fabric != 4 && fabric != 5) {
-		NORMAL = bump_normal(NORMAL, VERTEX, weave(p, fabric), bump_k * fade);
+	float h = 0.0;
+	if (!use_fab && fabric != 4 && fabric != 5) {
+		h += weave(p, fabric) * bump_k * fade;
 	}
+	h += hem * 0.0022 * aa_e + seam * 0.0008 * aa_z - seam_st * 0.0003 + fold * 0.002;
+	NORMAL = bump_normal(NORMAL, VERTEX, h, 1.0);
 	// Brillo de borde (pelusa) en algodón, vaquero y punto: la tela se aclara a contraluz.
 	float fuzz = fabric == 0 ? 0.35 : (fabric == 1 ? 0.28 : (fabric == 6 ? 0.45 : 0.0));
 	RIM = fuzz * (1.0 - wet);

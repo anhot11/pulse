@@ -19,6 +19,8 @@ uniform float pale : hint_range(0.0, 1.0) = 0.0;
 uniform float wetness : hint_range(0.0, 1.0) = 0.0;
 uniform bool wet_flow = true;
 uniform float wet_speed = 0.32;
+// Brillo especular extra de la piel mojada según el perfil gráfico (Alto 0.95).
+uniform float wet_spec = 0.55;
 uniform sampler2D wet_normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
 // Espuma pintada con el dedo: máscara L8 proyectada de frente sobre (x, u).
 uniform sampler2D foam_tex : hint_default_black, filter_linear;
@@ -79,7 +81,7 @@ void fragment() {
 
 	// Mojado: más oscuro y mucho más brillante.
 	c *= mix(1.0, 0.8, wetness);
-	rough = mix(rough, 0.12, wetness);
+	rough = mix(rough, mix(0.2, 0.08, clamp(wet_spec, 0.0, 1.0)), wetness);
 
 	// Espuma.
 	vec2 fuv = vec2((v_p.x + 1.25) / 2.5, 1.0 - (v_p.y + 1.7) / 3.4);
@@ -124,7 +126,7 @@ void fragment() {
 	float rim = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
 	EMISSION = c * scatter_tint * rim * rim_amount * 0.25;
 #else
-	SPECULAR = mix(0.25, 0.6, wetness);
+	SPECULAR = mix(0.25, 0.25 + wet_spec, wetness);
 #endif
 }
 
@@ -139,7 +141,7 @@ void light() {
 	float shininess = exp2(10.0 * (1.0 - ROUGHNESS) + 1.0);
 	float spec = pow(clamp(dot(NORMAL, h), 0.0, 1.0), shininess) * (shininess + 8.0) / (8.0 * PI);
 	float fresnel = 0.04 + 0.96 * pow(1.0 - clamp(dot(VIEW, h), 0.0, 1.0), 5.0);
-	float amount = specular_amount + wetness * 0.55;
+	float amount = specular_amount + wetness * wet_spec;
 	SPECULAR_LIGHT += spec * fresnel * amount * clamp(ndl, 0.0, 1.0) * ATTENUATION * LIGHT_COLOR / PI;
 }
 #endif

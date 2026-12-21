@@ -15,19 +15,27 @@ const ORDER := [ULTRA_LOW, LOW, MEDIUM, HIGH]
 ## (0 = solo sombra de contacto); skin: "lite"/"full"; particles: fracción; mip_bias:
 ## sesgo de mipmaps (1.0 ≈ texturas a la mitad); wet_normal: agua escurriendo con mapa
 ## de normales; physics_hz: frecuencia de Euphoria Lite; physics_full: también brazos.
+## Luz y acabado: soft_shadow 0 duras / 1 PCF suave / 2 PCF muy suave; tonemap 0 lineal /
+## 1 filmic / 2 ACES (con su exposición y contraste calibrados); reflections: reflejos
+## del cielo en superficies; spec: brillo especular de suelos, azulejos y tele (0..1);
+## wet_spec: brillo extra de la piel mojada; window_light: luz cálida de las ventanas.
 const PRESETS := {
-	ULTRA_LOW: {"name": "Ultra Bajo", "fps": 30, "scale": 0.65, "msaa": 0, "shadow": 0, "skin": "lite",
+	ULTRA_LOW: {"name": "Ultra Bajo", "fps": 30, "scale": 0.62, "msaa": 0, "shadow": 0, "skin": "lite",
 		"particles": 0.3, "mip_bias": 1.0, "wet_normal": false, "physics_hz": 30.0, "physics_full": false,
-		"glow": false},
+		"glow": false, "soft_shadow": 0, "tonemap": 0, "exposure": 1.0, "contrast": 1.0,
+		"reflections": false, "spec": 0.25, "wet_spec": 0.15, "window_light": false},
 	LOW: {"name": "Bajo", "fps": 30, "scale": 0.78, "msaa": 0, "shadow": 1024, "skin": "lite",
 		"particles": 0.6, "mip_bias": 0.5, "wet_normal": true, "physics_hz": 60.0, "physics_full": true,
-		"glow": false},
+		"glow": false, "soft_shadow": 0, "tonemap": 1, "exposure": 1.05, "contrast": 1.02,
+		"reflections": true, "spec": 0.6, "wet_spec": 0.35, "window_light": false},
 	MEDIUM: {"name": "Medio", "fps": 60, "scale": 0.9, "msaa": 0, "shadow": 1024, "skin": "full",
 		"particles": 1.0, "mip_bias": 0.0, "wet_normal": true, "physics_hz": 60.0, "physics_full": true,
-		"glow": true},
+		"glow": true, "soft_shadow": 1, "tonemap": 1, "exposure": 1.05, "contrast": 1.04,
+		"reflections": true, "spec": 0.85, "wet_spec": 0.55, "window_light": false},
 	HIGH: {"name": "Alto", "fps": 60, "scale": 1.0, "msaa": 2, "shadow": 2048, "skin": "full",
 		"particles": 1.0, "mip_bias": 0.0, "wet_normal": true, "physics_hz": 60.0, "physics_full": true,
-		"glow": true},
+		"glow": true, "soft_shadow": 2, "tonemap": 2, "exposure": 1.12, "contrast": 1.07,
+		"reflections": true, "spec": 1.0, "wet_spec": 0.95, "window_light": true},
 }
 const FPS_CHOICES := [30, 45, 60]
 
@@ -113,4 +121,8 @@ func apply() -> void:
 	var sh: int = d["shadow"]
 	if sh > 0:
 		RenderingServer.directional_shadow_atlas_set_size(sh, true)
+		var soft: int = d["soft_shadow"]
+		RenderingServer.directional_soft_shadow_filter_set_quality(
+			RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM if soft >= 2
+			else (RenderingServer.SHADOW_QUALITY_SOFT_LOW if soft == 1 else RenderingServer.SHADOW_QUALITY_HARD))
 	changed.emit()

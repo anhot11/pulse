@@ -14,7 +14,7 @@ trap 'rm -rf "$WAV"' EXIT
 echo "::group::texturas PBR"
 cd "$ROOT/game"
 "$GODOT" --headless -s res://tools/gen_textures.gd 2>&1 | tee "$ROOT/build/gen_textures.log"
-grep -q "PULSE_TEXTURES ok=6" "$ROOT/build/gen_textures.log"
+grep -q "PULSE_TEXTURES ok=8" "$ROOT/build/gen_textures.log"
 echo "::endgroup::"
 
 echo "::group::sonidos"
@@ -25,5 +25,5 @@ for f in "$WAV"/*.wav; do
 done
 ls -la "$GEN/sfx"
 n=$(ls "$GEN/sfx"/*.ogg | wc -l)
-[ "$n" -ge 17 ] || { echo "::error::solo $n sonidos generados"; exit 1; }
+[ "$n" -ge 18 ] || { echo "::error::solo $n sonidos generados"; exit 1; }
 echo "::endgroup::"

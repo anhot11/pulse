@@ -42,6 +42,8 @@ var settings := {"pajamas": true, "vol_fx": 0.8, "vol_amb": 0.5, "mute": false}
 var food: FoodModel
 var bath_step := ""
 var wr_set := "daily"
+## Lluvia (solo cambia el ambiente sonoro y la luz de las ventanas).
+var raining := false
 
 var _stand_head_y := 1.6
 var _save_t := 0.0
@@ -68,6 +70,8 @@ var _path: Array[Vector3] = []
 var _path_yaw := 0.0
 var _path_done: Callable
 var _skip_save := false
+var _weather_t := 150.0
+var _awake_set := "daily"  # conjunto que llevaba antes de ponerse el pijama
 ## Bienvenida (primera partida): "" fuera de ella; si no, el paso en curso
 ## (pick, walk, mailbox, door, unlock, open, enter, close, greet, done).
 var intro_step := ""
@@ -242,7 +246,8 @@ func _process_main(delta: float) -> void:
 	_update_lying(delta)
 	_update_bath(delta)
 	_update_look()
-	Sfx.ambient("amb_night" if house.get_night() > 0.5 else "amb_day")
+	_update_weather(delta)
+	Sfx.ambient("amb_rain" if raining else ("amb_night" if house.get_night() > 0.5 else "amb_day"))
 
 	house.contact_shadow.visible = _lie < 0.05
 	house.contact_shadow.position = Vector3(human.global_position.x, 0.016, human.global_position.z + 0.02)
@@ -260,6 +265,27 @@ func _process_main(delta: float) -> void:
 	_save_t += delta
 	if _save_t > SAVE_INTERVAL:
 		save()
+
+
+## Tiempo: cada pocos minutos puede empezar o parar de llover.
+## En el autotest el tiempo no cambia solo (capturas reproducibles): lo fuerza el test.
+func _update_weather(delta: float) -> void:
+	_weather_t -= delta
+	if _weather_t > 0.0 or not autotest_cfg.is_empty():
+		return
+	if raining:
+		set_rain(false)
+		_weather_t = randf_range(240.0, 480.0)
+	elif randf() < 0.3:
+		set_rain(true)
+		_weather_t = randf_range(70.0, 180.0)
+	else:
+		_weather_t = randf_range(120.0, 300.0)
+
+
+func set_rain(on: bool) -> void:
+	raining = on
+	house.set_rain(on)
 
 
 func _update_look() -> void:
@@ -723,15 +749,15 @@ func _serve_food() -> void:
 	_food_bites = food.bites_total
 	# Un momento para ver la comida servida antes de cogerla.
 	await get_tree().create_timer(1.3).timeout
-	human.start_eating(house.plate_global() + Vector3(0, 0.04, 0), _food_bites)
+	human.start_eating(house.plate_global() + Vector3(0, 0.04, 0), _food_bites, food)
 
 
 func _on_food_grabbed() -> void:
 	if food == null or not is_instance_valid(food):
 		return
-	var hold := human.food_attachment()
-	food.reparent(hold, false)
-	food.transform = Transform3D.IDENTITY
+	# Agarre en la palma: el punto de bocado de cada comida apunta a la boca.
+	food.reparent(human.food_grip(), false)
+	food.transform = food.hold_transform()
 
 
 func _on_bite(index: int) -> void:
@@ -818,7 +844,8 @@ func _calm_down() -> void:
 
 
 # --- Baño -------------------------------------------------------------------------------
-# Pasos: bañador -> mojarse -> enjabonar con el dedo -> aclarar -> secar con toalla -> vestirse.
+# Pasos: bañador -> mojarse -> enjabonar con el dedo -> aclarar -> secar con toalla.
+# Al salir sigue con el bañador puesto: puede pasear así y cambiarse en el armario.
 
 func _start_bath() -> void:
 	busy = true
@@ -869,7 +896,7 @@ func _bath_dry() -> void:
 	human.clear_foam()
 	human.set_action("dry")
 	_wet_goal = 0.0
-	hud.set_bath_step("Secándose con la toalla", "Vestirse")
+	hud.set_bath_step("Secándose con la toalla", "Listo")
 	get_tree().create_timer(2.6).timeout.connect(func() -> void:
 		if mode == "bath" and bath_step == "dry":
 			_end_bath())
@@ -883,11 +910,10 @@ func _end_bath() -> void:
 	_wet_goal = 0.0
 	human.set_action("")
 	human.clear_foam()
-	human.wear_set("daily")
 	fx.burst_sparkles(human.chest_global_position())
 	human.cheer()
 	_set_mode("main")
-	hud.say("¡Limpito y vestido!")
+	hud.say("¡Limpito!")
 	# Sale de la ducha al centro del baño.
 	walk_path(_pts(House.spot("bath")), 0.0)
 
@@ -946,6 +972,7 @@ func _lie_down() -> void:
 	_set_mode("sleep")
 	cam.follow_x = House.room_x("bedroom")
 	_bed_camera(0.0)
+	_awake_set = human.current_set
 	if bool(settings.get("pajamas", true)):
 		fx.burst_sparkles(human.chest_global_position())
 		human.wear_set("sleep")
@@ -984,6 +1011,7 @@ func _enter_sleep(instant: bool) -> void:
 	sim.asleep = true
 	mode = "sleep"
 	hud.set_mode("sleep")
+	_awake_set = human.current_set
 	if bool(settings.get("pajamas", true)):
 		human.wear_set("sleep")
 	human.set_pose(Human.Pose.SLEEP)
@@ -1016,9 +1044,10 @@ func _wake(msg: String) -> void:
 	_lie_goal = 0.0
 	while human.lying:
 		await get_tree().process_frame
-	# Se viste para el día.
-	fx.burst_sparkles(human.chest_global_position())
-	human.wear_set("daily")
+	# Vuelve a lo que llevaba antes de acostarse (sea cual sea el conjunto).
+	if _awake_set != human.current_set:
+		fx.burst_sparkles(human.chest_global_position())
+		human.wear_set(_awake_set)
 	busy = false
 	_set_mode("main")
 	hud.say(msg)
@@ -1042,8 +1071,7 @@ func open_wardrobe() -> void:
 func close_wardrobe() -> void:
 	human.set_yaw(0.0)
 	house.open_closet(false)
-	if wr_set != "daily":
-		human.wear_set("daily")
+	# Se queda con el conjunto elegido (calle, bañador, pijama o ropa interior).
 	styles[character_id] = human.style.duplicate(true)
 	_set_mode("main")
 	save()

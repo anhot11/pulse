@@ -311,8 +311,25 @@ func _material(pc: Dictionary) -> ShaderMaterial:
 	var band: Variant = part.get("band", null)
 	if band is Array:
 		m.set_shader_parameter("band", Vector2(float(band[0]), float(band[1])))
+	if bool(it.get("sleep", false)):
+		_sleep_fabric(m, int(part.get("fabric", 0)))
 	_materials.append(m)
 	return m
+
+
+## Ropa de dormir: textura PBR real (algodón del pijama o satén del camisón) con normal y
+## rugosidad del mapa. Sin texturas generadas se queda la tela procedural.
+static func _sleep_fabric(m: ShaderMaterial, fabric: int) -> void:
+	var kind := "satin" if fabric == Wardrobe.FABRIC["satin"] else "cotton"
+	if not Pbr.has(kind):
+		return
+	m.set_shader_parameter("use_fab", true)
+	m.set_shader_parameter("fab_albedo", Pbr.tex(kind, "albedo"))
+	m.set_shader_parameter("fab_normal", Pbr.tex(kind, "normal"))
+	m.set_shader_parameter("fab_rough", Pbr.tex(kind, "rough"))
+	# Algodón: hilo de ≈ 1 mm; satén más fino y con el relieve más suave.
+	m.set_shader_parameter("fab_scale", 4.0 if kind == "cotton" else 3.0)
+	m.set_shader_parameter("fab_normal_k", 0.8 if kind == "cotton" else 0.6)
 
 
 func _set_prims(m: ShaderMaterial, pr: Dictionary) -> void:

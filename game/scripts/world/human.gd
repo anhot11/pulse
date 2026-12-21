@@ -153,6 +153,20 @@ var _eat_bites := 3
 var _eat_bite := 0
 var _plate := Vector3.ZERO
 var _food_attach: BoneAttachment3D
+var _food_grip: Node3D
+## Comida que se está comiendo (para llevar su punto de bocado a la boca).
+var _food_model: FoodModel
+# Mano derecha al comer: marco de reposo (dedos, palma) en espacio del esqueleto, objetivo
+# suavizado (rotación respecto al reposo) y peso de mezcla.
+var _hand_rest := Basis()
+var _hand_goal := Quaternion.IDENTITY
+var _hand_w := 0.0
+var _wrist_deg := 0.0
+# Giro de la comida respecto a la mano en reposo: con la mano en el marco del bocado, la
+# pieza queda derecha y con su +X hacia la boca.
+var _hold_q := Quaternion.IDENTITY
+# Agarre en la palma (desde el hueso de la mano, espacio del esqueleto en reposo).
+var _grip_off := Vector3(0, -0.05, 0.02)
 
 
 func setup(id: String) -> void:
@@ -367,6 +381,7 @@ func _make_skin_material(src: StandardMaterial3D) -> void:
 	nt.noise = noise
 	skin_material.set_shader_parameter("wet_normal_tex", nt)
 	skin_material.set_shader_parameter("wet_flow", bool(Graphics.q()["wet_normal"]))
+	skin_material.set_shader_parameter("wet_spec", float(Graphics.q()["wet_spec"]))
 	skin_material.set_shader_parameter("foam_tex", foam_texture)
 	body.material_override = skin_material
 
@@ -383,6 +398,7 @@ func refresh_quality() -> void:
 			outfit.lite = lite
 			_dress()
 	skin_material.set_shader_parameter("wet_flow", bool(Graphics.q()["wet_normal"]))
+	skin_material.set_shader_parameter("wet_spec", float(Graphics.q()["wet_spec"]))
 
 
 func _cache_skeleton() -> void:
@@ -430,6 +446,22 @@ func _cache_skeleton() -> void:
 	if _has("hand_r") and _has("middle_01_r"):
 		var d := _ro("middle_01_r") - _ro("hand_r")
 		_food_off = d * 1.15 - _up * 0.012
+		# Palma: perpendicular a los dedos y al eje meñique -> índice (mano derecha).
+		var across := _fwd
+		if _has("index_01_r") and _has("pinky_01_r"):
+			across = _ro("index_01_r") - _ro("pinky_01_r")
+		var palm := across.cross(d)
+		if palm.length() < 1e-5:
+			palm = _left
+		_hand_rest = _hand_basis(d, palm)
+		_grip_off = d * 0.7 + _hand_rest.y * 0.022
+		# Marco del bocado: dedos arriba y palma hacia la boca; la comida, derecha y con +X
+		# hacia la boca (_hold_q = rotación de la pieza con la mano en reposo).
+		var md := _mouth_dir()
+		var bite_hand := _hand_basis(_up, md)
+		var fy := (_up - md * _up.dot(md)).normalized()
+		var food_b := Basis(md, fy, md.cross(fy))
+		_hold_q = (_hand_rest * bite_hand.transposed() * food_b).get_rotation_quaternion()
 	_look_dir = _fwd
 	for b: String in SPRING_BONES:
 		_spr_th[b] = Vector3.ZERO
@@ -836,19 +868,40 @@ func is_walking() -> bool:
 	return _walk_stage != 0
 
 
-## Comer: la mano va del plato a la boca varias veces (con señales para el bocado).
-func start_eating(plate_global: Vector3, bites: int) -> void:
+## Comer: la mano va del plato a la boca varias veces (con señales para el bocado). Con
+## la comida (FoodModel) su punto de bocado, no la mano, es lo que llega a la boca.
+func start_eating(plate_global: Vector3, bites: int, food: FoodModel = null) -> void:
 	_plate = skeleton.global_transform.affine_inverse() * plate_global if skeleton else plate_global
 	_eat_bites = bites
 	_eat_bite = 0
 	_eat_t = 0.0
+	_food_model = food
 	pose = Pose.EAT
 
 
 func stop_eating() -> void:
 	_eat_t = -1.0
+	_food_model = null
 	if pose == Pose.EAT:
 		pose = Pose.IDLE
+
+
+## Fase de la comida ("reach", "lift", "bite", "chew" o ""), para el autotest.
+func eat_stage() -> String:
+	return _eat_stage()
+
+
+## Distancia (m) entre el punto de bocado de la comida y el punto delante de la boca.
+func bite_gap() -> float:
+	if skeleton == null or not (_has("hand_r") and _has("head")):
+		return -1.0
+	var h: int = _bones["hand_r"]
+	return (_P[h] + _T[h] * _bite_off()).distance_to(mouth_target())
+
+
+## Giro de la muñeca respecto al antebrazo (grados) en el último fotograma.
+func wrist_bend() -> float:
+	return _wrist_deg
 
 
 ## Punto de la mano derecha donde se sujeta la comida.
@@ -865,6 +918,29 @@ func food_attachment() -> Node3D:
 		var hb := skeleton.get_bone_global_rest(_bones["hand_r"])
 		holder.transform = Transform3D(hb.basis.inverse().orthonormalized(), hb.affine_inverse() * (hb.origin + _food_off))
 	return _food_attach.get_node("Hold") as Node3D
+
+
+## Agarre de la comida en la palma derecha (FoodModel.hold_transform() va dentro): con
+## la mano en el marco del bocado, la pieza queda derecha y con +X hacia la boca.
+func food_grip() -> Node3D:
+	if food_attachment() == self:
+		return self
+	if _food_grip == null:
+		_food_grip = Node3D.new()
+		_food_grip.name = "Grip"
+		_food_attach.add_child(_food_grip)
+		var hb := skeleton.get_bone_global_rest(_bones["hand_r"])
+		var inv := hb.basis.inverse().orthonormalized()
+		_food_grip.transform = Transform3D(inv * Basis(_hold_q), hb.affine_inverse() * (hb.origin + _grip_off))
+	return _food_grip
+
+
+## Punto de bocado de la comida respecto al hueso de la mano (espacio del esqueleto con
+## la mano en reposo). Sin comida en la mano, el agarre.
+func _bite_off() -> Vector3:
+	if is_instance_valid(_food_model) and _food_grip and _food_model.get_parent() == _food_grip:
+		return _grip_off + _hold_q * (_food_model.transform * _food_model.bite_point())
+	return _grip_off
 
 
 func _skel_xf() -> Transform3D:
@@ -1595,6 +1671,8 @@ func _update_arms(own: Dictionary, delta: float) -> void:
 			target = sh + _qv(_spr_th["upperarm_" + side]) * (cur - sh)
 			target += _torso_push(target, 0.035)
 		_solve_arm(own, side, target, _arm_pole(side, target))
+		if side == "r":
+			_orient_hand(own, delta)
 
 
 ## Límites del hombro: poco hacia atrás y sin cruzar demasiado por delante del cuerpo.
@@ -1618,9 +1696,10 @@ func _limit_reach(side: String, p: Vector3) -> Vector3:
 func _arm_pole(side: String, target: Vector3) -> Vector3:
 	var s := 1.0 if side == "l" else -1.0
 	var v := target - _P[_bones["upperarm_" + side]]
-	var front := smoothstep(0.06, 0.24, v.dot(_fwd))
 	if _eat_t >= 0.0 and side == "r":
-		front = 1.0
+		# Comiendo: codo fuera y abajo, sin abrirse en alto (no hace de ala).
+		return _left * s * 0.6 - _up * 0.8 - _fwd * 0.05
+	var front := smoothstep(0.06, 0.24, v.dot(_fwd))
 	var high := smoothstep(-0.3, 0.0, v.dot(_up))
 	var back_pole := -_fwd * 0.8 + _left * s * 0.45 - _up * 0.2
 	var out_pole := _left * s * 0.75 - _up * 0.6 - _fwd * 0.05
@@ -1738,6 +1817,8 @@ const EAT_REACH := 0.75
 const EAT_LIFT := 0.7
 const EAT_BITE := 0.35
 const EAT_CHEW := 1.25
+## Giro máximo de la muñeca respecto al antebrazo (≈ 80°).
+const WRIST_MAX := 1.4
 
 
 func _eat_stage() -> String:
@@ -1782,28 +1863,90 @@ func mouth_target() -> Vector3:
 
 ## Muñeca para que la comida (en la mano) quede donde toca. Secuencia: plato -> delante
 ## del torso -> boca (entrando por delante y desde abajo) -> masticar con la mano bajada.
-## El codo apunta hacia fuera y abajo (ver _arm_pole) y la IK limita el plegado.
+## El codo apunta hacia fuera y abajo (ver _arm_pole), la IK limita el plegado y la mano
+## gira hacia el marco de cada fase (_orient_hand). Las distancias escalan con la altura.
 func _eat_wrist() -> Vector3:
 	var hand: int = _bones["hand_r"]
-	var off := _T[hand] * _food_off
+	var k := clampf(height() / 1.7, 0.75, 1.2)
+	# Orientación con la que va a quedar la mano (la del fotograma no lleva aún la IK).
+	var hq := _hand_goal if _hand_w > 0.0 else _T[hand]
+	var grip := hq * _grip_off
 	var chest := _P[_bones.get("spine_03", hand)]
-	var front := chest + _fwd * 0.3 - _left * 0.08 - _up * 0.06
+	var front := chest + (_fwd * 0.3 - _left * 0.08 - _up * 0.06) * k
 	match _eat_stage():
 		"reach":
-			return _plate + _up * 0.03 - off
+			return _plate + _up * 0.03 - grip
 		"lift", "bite":
-			var k := 1.0
+			var t_k := 1.0
 			if _eat_stage() == "lift":
 				var t := fmod(_eat_t - EAT_REACH, EAT_LIFT + EAT_BITE + EAT_CHEW)
-				k = smoothstep(0.0, EAT_LIFT * 0.85, t)
+				t_k = smoothstep(0.0, EAT_LIFT * 0.85, t)
 			var mt := mouth_target()
-			var mid := front.lerp(mt, 0.5) + _fwd * 0.07 - _up * 0.03
-			var a := front.lerp(mid, k)
-			var b := mid.lerp(mt, k)
-			return a.lerp(b, k) - off
+			var mid := front.lerp(mt, 0.5) + (_fwd * 0.07 - _up * 0.03) * k
+			var a := front.lerp(mid, t_k)
+			var b := mid.lerp(mt, t_k)
+			# Lo que va hacia la boca pasa del agarre al punto de bocado de la comida.
+			var off := grip.lerp(hq * _bite_off(), t_k)
+			return a.lerp(b, t_k) - off
 		_:
 			# Masticando: la mano baja delante del pecho, con la comida a la vista.
-			return front + _up * 0.02 - off
+			return front + _up * 0.02 * k - grip
+
+
+## Dirección de la mano a la boca al dar el bocado: desde delante y algo a la derecha.
+func _mouth_dir() -> Vector3:
+	return (-_fwd * 0.75 + _left * 0.55 + _up * 0.15).normalized()
+
+
+## Base ortonormal de la mano: x = dedos, y = normal de la palma.
+static func _hand_basis(fingers: Vector3, palm: Vector3) -> Basis:
+	var f := fingers.normalized()
+	var p := (palm - f * palm.dot(f)).normalized()
+	return Basis(f, p, f.cross(p))
+
+
+## Rotación (respecto al reposo, espacio del esqueleto) de la mano derecha en cada fase:
+## coger del plato con la palma hacia abajo, llevar a la boca con los dedos arriba y la
+## palma hacia la boca, y masticar con la palma hacia arriba enseñando la comida.
+func _hand_target(stage: String) -> Quaternion:
+	var fingers := _up
+	var palm := _mouth_dir()
+	match stage:
+		"reach":
+			fingers = _fwd * 0.9 - _up * 0.3
+			palm = -_up * 0.85 + _left * 0.35
+		"chew":
+			fingers = _up * 0.5 + _fwd * 0.7 + _left * 0.2
+			palm = -_fwd * 0.6 + _left * 0.45 + _up * 0.55
+	return (_hand_basis(fingers, palm) * _hand_rest.transposed()).get_rotation_quaternion()
+
+
+## Mano derecha al comer: la muñeca gira hacia el marco de la fase con un muelle suave y
+## su giro respecto al antebrazo se limita a WRIST_MAX. Al terminar vuelve a soltarse.
+func _orient_hand(own: Dictionary, delta: float) -> void:
+	if not (_has("hand_r") and _has("lowerarm_r")):
+		return
+	var eating := _eat_t >= 0.0
+	if _hand_w <= 0.0 and not eating:
+		_wrist_deg = 0.0
+		return
+	var hd: int = _bones["hand_r"]
+	var lo: int = _bones["lowerarm_r"]
+	_fk(own, _pelvis_off)
+	if _hand_w <= 0.0:
+		# Empieza con la muñeca recta (la mano sigue al antebrazo).
+		_hand_goal = _T[lo]
+	if eating:
+		_hand_goal = _hand_goal.slerp(_hand_target(_eat_stage()), 1.0 - exp(-delta * 9.0)).normalized()
+	_hand_w = move_toward(_hand_w, 1.0 if eating else 0.0, delta * 3.0)
+	var dq := (_hand_goal * _T[lo].inverse()).normalized()
+	if dq.w < 0.0:
+		dq = -dq
+	var ang := dq.get_angle()
+	if ang > WRIST_MAX:
+		dq = Quaternion.IDENTITY.slerp(dq, WRIST_MAX / ang)
+	_wrist_deg = rad_to_deg(minf(ang, WRIST_MAX) * _hand_w)
+	own[hd] = Quaternion.IDENTITY.slerp(dq, _hand_w)
 
 
 # --- Maniquí de reserva (si falta el GLB) ------------------------------------------------
