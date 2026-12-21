@@ -106,6 +106,18 @@ def extract_archive(src: Path, dest: Path):
     return False
 
 
+def _iter_fcurves(action):
+    """Compatibilidad Blender 4.x (`action.fcurves`) y Blender 5.x (layers/strips/channelbags)."""
+    if hasattr(action, "fcurves"):
+        return list(action.fcurves)
+    curves = []
+    for layer in getattr(action, "layers", []):
+        for strip in getattr(layer, "strips", []):
+            for bag in getattr(strip, "channelbags", []):
+                curves.extend(getattr(bag, "fcurves", []))
+    return curves
+
+
 def convert_one(bpy, src: Path, out_dir: Path, fps: int, in_place: bool):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     ext = src.suffix.lower()
@@ -133,7 +145,7 @@ def convert_one(bpy, src: Path, out_dir: Path, fps: int, in_place: bool):
 
     # Opcional: anclar desplazamiento horizontal del hueso raíz (evita salir de la alfombra).
     if in_place:
-        for fc in action.fcurves:
+        for fc in _iter_fcurves(action):
             dp = fc.data_path.lower()
             if "location" in dp and ("hips" in dp or "pelvis" in dp or "root" in dp):
                 if fc.array_index in (0, 2) and fc.keyframe_points:
