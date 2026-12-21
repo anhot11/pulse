@@ -2158,7 +2158,7 @@ func _setup_claire() -> void:
 	# Oculta objetos no deseados (arma, funda, radio) y detiene animaciones STEP exportadas.
 	for n in inst.find_children("*", "AnimationPlayer", true, false):
 		(n as AnimationPlayer).stop()
-	var hidden_tokens := ["gun", "holster", "radio"]
+	var hidden_tokens := ["gun", "holster", "radio", "shorts"]
 	var min_y := 1e9
 	var max_y := -1e9
 	for n in inst.find_children("*", "Node3D", true, false):
@@ -2206,6 +2206,7 @@ func _setup_claire() -> void:
 			_claire_arm_l_rest = _claire_skel.get_bone_pose_rotation(_claire_arm_l_idx)
 		if _claire_arm_r_idx >= 0:
 			_claire_arm_r_rest = _claire_skel.get_bone_pose_rotation(_claire_arm_r_idx)
+		_relax_claire_arms()
 	# Escala y apoyo exacto al suelo (y = 0).
 	var h_raw := max_y - min_y
 	if h_raw > 0.3 and h_raw < 10.0:
@@ -2243,7 +2244,7 @@ func _fix_claire_materials(mi: MeshInstance3D) -> void:
 			m.cull_mode = BaseMaterial3D.CULL_DISABLED
 			if m.albedo_texture:
 				m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-				m.alpha_scissor_threshold = 0.35
+				m.alpha_scissor_threshold = 0.38
 		elif mn.contains("chain") or mn.contains("ring"):
 			m.metallic = 0.75
 			m.roughness = 0.28
@@ -2285,3 +2286,42 @@ func _animate_claire(_delta: float) -> void:
 		if _claire_head_idx >= 0:
 			var q_hd := Quaternion.from_euler(Vector3(sin(_t * 0.85) * 0.025, sin(_t * 0.47) * 0.06, 0.0))
 			_claire_skel.set_bone_pose_rotation(_claire_head_idx, (_claire_head_rest * q_hd).normalized())
+		if _claire_arm_l_idx >= 0:
+			var sw_l := sin(_walk_phase) * 0.14 * _walk_amount + breath * 0.012
+			_claire_skel.set_bone_pose_rotation(_claire_arm_l_idx, (_claire_arm_l_rest * Quaternion(Vector3.RIGHT, sw_l)).normalized())
+		if _claire_arm_r_idx >= 0:
+			var sw_r := -sin(_walk_phase) * 0.14 * _walk_amount - breath * 0.012
+			_claire_skel.set_bone_pose_rotation(_claire_arm_r_idx, (_claire_arm_r_rest * Quaternion(Vector3.RIGHT, sw_r)).normalized())
+
+
+func _relax_claire_arms() -> void:
+	if _claire_skel == null:
+		return
+	for side_pair in [["L", _claire_arm_l_idx], ["R", _claire_arm_r_idx]]:
+		var side: String = side_pair[0]
+		var idx: int = side_pair[1]
+		if idx < 0:
+			continue
+		var child_idx := _claire_skel.find_bone("forearm." + side)
+		if child_idx < 0:
+			continue
+		var base_q := _claire_skel.get_bone_pose_rotation(idx)
+		var start_p := _claire_skel.get_bone_global_pose(child_idx).origin
+		var best_y := start_p.y
+		var best_q := base_q
+		var best_desc := "none"
+		for ax in [Vector3.RIGHT, Vector3.UP, Vector3.FORWARD]:
+			for deg in [36.0, -36.0]:
+				var cand := (base_q * Quaternion(ax, deg_to_rad(deg))).normalized()
+				_claire_skel.set_bone_pose_rotation(idx, cand)
+				var p := _claire_skel.get_bone_global_pose(child_idx).origin
+				if p.y < best_y and absf(p.x) < absf(start_p.x) - 0.04 and absf(p.x) > 0.12:
+					best_y = p.y
+					best_q = cand
+					best_desc = "%s@%.0f" % [str(ax), deg]
+		_claire_skel.set_bone_pose_rotation(idx, best_q)
+		if side == "L":
+			_claire_arm_l_rest = best_q
+		else:
+			_claire_arm_r_rest = best_q
+		print("PULSE_CLAIRE_ARM %s %s y=%.3f->%.3f" % [side, best_desc, start_p.y, best_y])
