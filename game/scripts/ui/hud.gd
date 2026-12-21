@@ -161,7 +161,7 @@ func _ready() -> void:
 	col.add_child(hospital_panel)
 
 	fps_label = Label.new()
-	fps_label.position = Vector2(20, 4 + insets.x)
+	fps_label.position = Vector2(20, 92 + insets.x)
 	fps_label.add_theme_font_size_override("font_size", 22)
 	fps_label.add_theme_color_override("font_color", Color.WHITE)
 	fps_label.add_theme_color_override("font_outline_color", Color("4a3a35"))

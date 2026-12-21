@@ -1552,8 +1552,9 @@ func _fit_camera() -> void:
 		return  # sin barras visibles; se encuadra al terminar la bienvenida
 	var h := get_viewport().get_visible_rect().size.y
 	var bottom := hud.action_bar.get_global_rect().position.y if hud.action_bar.visible else h * 0.72
-	if hud.room_bar.visible:
-		bottom = minf(bottom, hud.room_bar.get_global_rect().position.y)
+	for extra: Control in [hud.room_bar, hud.living_bar, hud.plant_bar]:
+		if extra.visible:
+			bottom = minf(bottom, extra.get_global_rect().position.y)
 	var top_frac := hud.top_ui_bottom() / h + 0.025
 	var bottom_frac := bottom / h - 0.01
 	var head_top := _stand_head_y + 0.16
