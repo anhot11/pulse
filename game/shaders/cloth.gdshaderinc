@@ -37,7 +37,7 @@ uniform sampler2D fab_rough : hint_default_white, filter_linear_mipmap, repeat_e
 uniform float fab_scale = 4.0;
 uniform float fab_normal_k = 1.0;
 // Dobladillo en los bordes (cuello, mangas, bajos): anchura en unidades del cuerpo.
-uniform float hem_w = 0.022;
+uniform float hem_w = 0.045;
 
 varying vec4 v_g;
 varying vec4 v_p;
@@ -79,10 +79,12 @@ float folds(vec3 p) {
 	return smoothstep(0.42, 0.9, n1 * 0.65 + n2 * 0.35);
 }
 
-// Perfil del dobladillo según la distancia al borde d: el canto enrollado sube enseguida,
-// la vuelta cosida queda en relieve y cae al llegar a la tela.
+// Perfil 3D redondeado del dobladillo según la distancia al borde d: canto enrollado
+// con volumen real (deja de verse como un recorte de papel).
 float hem_profile(float d) {
-	return smoothstep(0.0, hem_w * 0.3, d) * (1.0 - 0.6 * smoothstep(hem_w * 0.62, hem_w, d));
+	float rise = smoothstep(0.0, hem_w * 0.28, d);
+	float ridge = 1.0 - 0.55 * smoothstep(hem_w * 0.55, hem_w, d);
+	return rise * ridge;
 }
 
 // Pespunte del dobladillo y de las costuras: d = distancia a la línea, along = posición a
@@ -226,19 +228,25 @@ void fragment() {
 		rough = texture(fab_rough, fuv).r;
 	}
 
-	// Dobladillo y costuras: la tela deja de parecer una lámina de papel recortada. El
-	// canto se oscurece un poco (sombra de la vuelta) y el pespunte se ve en el borde.
+	// Dobladillo grueso y costuras dobles: el canto redondeado oscurece hacia la piel y
+	// levanta brillo en el lomo de la vuelta para dar grosor real (nunca aspecto de papel).
 	bool hems = fabric != 4 && fabric != 5 && trim_style != 2;
 	float hem = 0.0;
 	float seam_st = 0.0;
-	float aa_e = clamp(1.0 - fwidth(hem_d) / 0.0018, 0.0, 1.0);
-	float hem_along = dot(p, vec3(1.0, 0.6, 0.8)) * 150.0;
+	float aa_e = clamp(1.0 - fwidth(hem_d) / 0.0024, 0.0, 1.0);
+	float hem_along = dot(p, vec3(1.0, 0.6, 0.8)) * 165.0;
 	if (hems && hem_d < hem_w) {
 		hem = hem_profile(hem_d);
-		col *= mix(0.85, 1.0, smoothstep(0.0, hem_w * 0.35, hem_d));
-		float st = stitch(hem_d - hem_w * 0.74, hem_along, aa_e);
-		col *= 1.0 - 0.22 * st;
-		rough = mix(rough, rough * 0.92, hem);
+		// Sombra marcada del canto enrollado + ligero realce en el lomo doblado.
+		float lip_ao = mix(0.58, 1.0, smoothstep(0.0, hem_w * 0.38, hem_d));
+		float ridge_hi = smoothstep(hem_w * 0.24, hem_w * 0.48, hem_d) * (1.0 - smoothstep(hem_w * 0.48, hem_w * 0.82, hem_d));
+		col *= lip_ao * (1.0 + 0.09 * ridge_hi);
+		// Doble pespunte de borde real.
+		float st1 = stitch(hem_d - hem_w * 0.68, hem_along, aa_e);
+		float st2 = stitch(hem_d - hem_w * 0.84, hem_along, aa_e);
+		float st = max(st1, st2);
+		col *= 1.0 - 0.28 * st;
+		rough = mix(rough, max(0.18, rough * 0.88), hem);
 		seam_st = st;
 	}
 	// Costuras laterales y de hombro (plano medio del cuerpo, z ≈ 0) en tronco y piernas.
@@ -305,7 +313,7 @@ void fragment() {
 	if (!use_fab && fabric != 4 && fabric != 5) {
 		h += weave(p, fabric) * bump_k * fade;
 	}
-	h += hem * 0.0022 * aa_e + seam * 0.0008 * aa_z - seam_st * 0.0003 + fold * 0.00035;
+	h += hem * 0.0062 * aa_e + seam * 0.0012 * aa_z - seam_st * 0.0006 + fold * 0.00035;
 	NORMAL = bump_normal(NORMAL, VERTEX, h, 1.0);
 	// Brillo de borde (pelusa) en algodón, vaquero y punto: la tela se aclara a contraluz.
 	float fuzz = fabric == 0 ? 0.35 : (fabric == 1 ? 0.28 : (fabric == 6 ? 0.45 : 0.0));

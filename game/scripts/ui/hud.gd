@@ -1004,11 +1004,16 @@ func _fill_settings() -> void:
 		_fill_settings.call_deferred()))
 	_settings_box.add_child(tr)
 	var led := bool(_settings.get("led_fx", false))
-	var lr := UiKit.grid(1)
-	lr.add_child(UiKit.chip("Efecto pantalla LED: " + ("sí" if led else "no"), led, func() -> void:
+	var claire_on := bool(_settings.get("use_claire", true))
+	var lr := UiKit.grid(2)
+	lr.add_child(UiKit.chip("Efecto LED: " + ("sí" if led else "no"), led, func() -> void:
 		_settings["led_fx"] = not led
 		setting.emit("led_fx", not led)
 		_fill_settings.call_deferred(), Color("6d78c9")))
+	lr.add_child(UiKit.chip("Modelo: " + ("Claire 3D" if claire_on else "Clásico"), claire_on, func() -> void:
+		_settings["use_claire"] = not claire_on
+		setting.emit("use_claire", not claire_on)
+		_fill_settings.call_deferred(), Color("e070a8")))
 	_settings_box.add_child(lr)
 	var muted := bool(_settings.get("mute", false))
 	for pair in [["vol_fx", "Efectos", 0.8], ["vol_amb", "Ambiente", 0.5]]:

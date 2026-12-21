@@ -55,7 +55,7 @@ var _dance_t := 0.0
 var _dance_coin_t := 0.0
 var _gym_coin_t := 0.0
 var _prev_time_of_day := "day"
-var settings := {"pajamas": true, "led_fx": false, "vol_fx": 0.8, "vol_amb": 0.5, "mute": false}
+var settings := {"pajamas": true, "led_fx": false, "use_claire": true, "vol_fx": 0.8, "vol_amb": 0.5, "mute": false}
 var food: FoodModel
 var bath_step := ""
 var wr_set := "daily"
@@ -232,6 +232,7 @@ func _spawn_human(id: String) -> void:
 	human.name = "Human_" + id
 	add_child(human)
 	human.setup(id)
+	human.set_claire_enabled(bool(settings.get("use_claire", true)))
 	if styles.has(id):
 		var st: Dictionary = Wardrobe.default_style(human.gender, Catalog.default_hair(id))
 		st.merge(Wardrobe.migrate_style(styles[id]), true)
@@ -568,6 +569,12 @@ func _on_setting(key: String, value: Variant) -> void:
 			settings["led_fx"] = bool(value)
 			hud.set_led_fx(bool(value))
 			hud.set_settings(settings)
+		"use_claire":
+			settings["use_claire"] = bool(value)
+			if human:
+				human.set_claire_enabled(bool(value))
+			hud.set_settings(settings)
+			hud.say("Modelo: %s" % ("Claire 3D" if bool(value) else "Clásico editable"), 1.3)
 		"vol_fx", "vol_amb", "mute":
 			settings[key] = value
 			Sfx.load_settings(settings)
@@ -775,6 +782,8 @@ func do_action(id: String) -> void:
 func _set_mode(m: String) -> void:
 	mode = m
 	hud.set_mode(m)
+	if human:
+		human.set_claire_override(m in ["wardrobe", "bath", "sleep", "intro", "eat"])
 	match m:
 		"main", "food":
 			cam.set_shot("full")
