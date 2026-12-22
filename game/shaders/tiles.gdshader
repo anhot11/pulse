@@ -29,7 +29,10 @@ void fragment() {
 		float alb = texture(albedo_tex, uv).r;
 		float r = texture(rough_tex, uv).r;
 		float g = smoothstep(0.45, 0.8, r);
-		ALBEDO = mix(c, grout, g) * (alb * 1.04);
+		// Junta algo más honda y bisel en sombra alrededor de cada pieza.
+		float bev = smoothstep(0.28, 0.45, r) * (1.0 - g);
+		c *= 1.0 - bev * 0.16;
+		ALBEDO = mix(c, grout * 0.86, g) * (alb * 1.04);
 		ROUGHNESS = mix(rough + (r - 0.19) * 0.5, r, g);
 		// Esmalte: brillante en Alto, satinado en los perfiles bajos (sin reflejos nítidos).
 		ROUGHNESS = mix(max(ROUGHNESS, 0.55), ROUGHNESS, spec_k);
@@ -45,7 +48,11 @@ void fragment() {
 		vec3 c = mix(tile_a, tile_b, h);
 		float e = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
 		float g = 1.0 - smoothstep(grout_w * 0.5, grout_w, e);
-		ALBEDO = mix(c, grout, g);
+		float bev = (1.0 - smoothstep(grout_w, grout_w * 2.4, e)) * (1.0 - g);
+		c *= 1.0 - bev * 0.14;
+		// Brillo cálido del esmalte hacia el centro de la pieza.
+		c *= 1.0 + smoothstep(0.15, 0.5, e) * 0.04;
+		ALBEDO = mix(c, grout * 0.86, g);
 		ROUGHNESS = mix(max(mix(rough, 0.85, g), 0.55), mix(rough, 0.85, g), spec_k);
 		SPECULAR = 0.5 * spec_k;
 	}

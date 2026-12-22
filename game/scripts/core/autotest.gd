@@ -138,6 +138,11 @@ func _run() -> void:
 	await _wait(3.0)
 	_check_outfit("inicio")
 	_check_feet("inicio")
+	# v0.11.0: la partida arranca con el traje MakeHuman texturizado (no camiseta + vaqueros planos).
+	var start_outfit := str(main.human.current_set_state().get("full_body", ""))
+	_metrics["start_outfit"] = start_outfit
+	if main.human.current_set == "daily" and start_outfit != str(main.human.gender) + "_mh_casual1":
+		_fail("el conjunto diario inicial no es el traje MakeHuman (full_body=%s)" % start_outfit)
 	await _shot("01_sala")
 	await _check_hud_and_weather()
 
@@ -247,6 +252,7 @@ func _run() -> void:
 	await _wait(1.2)
 	await _shot("09_armario_arriba")
 	var g: String = main.human.gender
+	var start_full := str(main.human.current_set_state().get("full_body", ""))
 	var tops := Wardrobe.for_slot("top", g)
 	if tops.size() > 1:
 		main._on_wardrobe("equip", tops[1])
@@ -299,6 +305,10 @@ func _run() -> void:
 	if not socks.is_empty() and not shoes.is_empty():
 		main._on_wardrobe("equip", socks[0])
 		main._on_wardrobe("equip", shoes[0])
+	# Restaura el traje completo inicial (MakeHuman) para dormir/baño/capturas siguientes.
+	if start_full != "" and str(main.human.current_set_state().get("full_body", "")) != start_full:
+		main._on_wardrobe("equip", start_full)
+		_check_outfit("restaurado:" + start_full)
 	main.hud.select_wardrobe_tab("footwear")
 	await _wait(1.0)
 	await _shot("10b_armario_pies")

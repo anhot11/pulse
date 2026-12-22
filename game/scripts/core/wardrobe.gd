@@ -162,8 +162,10 @@ static func default_set(set_name: String, g: String) -> Dictionary:
 		"full_body": "", "socks": "", "footwear": "", "accessories": [], "colors": {}}
 	match set_name:
 		"daily":
-			s["top"] = g + "_tee"
-			s["bottom"] = g + "_jeans"
+			# Traje MakeHuman texturizado (camiseta/camisa + vaqueros reales) por defecto.
+			s["full_body"] = g + "_mh_casual1"
+			s["top"] = ""
+			s["bottom"] = ""
 			s["socks"] = g + "_socks"
 			s["footwear"] = g + "_shoes1"
 		"swim":

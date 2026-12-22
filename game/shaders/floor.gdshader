@@ -16,13 +16,17 @@ void fragment() {
 		// Tablas a lo largo de z: u cruza 4 tablas, v recorre 2 largos de tabla.
 		vec2 uv = vec2(wp.x / (plank_width * 4.0), wp.z / (plank_length * 2.0));
 		float l = texture(albedo_tex, uv).r;
-		vec3 c = mix(wood_b * 0.92, wood_a * 1.06, clamp(l * 1.15, 0.0, 1.0));
-		ALBEDO = c * mix(0.6, 1.0, smoothstep(0.02, 0.16, l));
+		vec3 c = mix(wood_b * 0.86, wood_a * 1.08, clamp(l * 1.2, 0.0, 1.0));
+		// Tono propio por tabla y veta cálida a baja frecuencia (sin muestras extra).
+		float plank = hash(vec2(floor(uv.x * 4.0), 7.0));
+		c *= 0.93 + plank * 0.12;
+		c *= vec3(1.03, 1.0, 0.95) * (0.96 + 0.04 * sin(wp.x * 1.7 + wp.z * 0.9));
+		ALBEDO = c * mix(0.5, 1.0, smoothstep(0.02, 0.18, l));
 		// En Ultra bajo (sin normales) tampoco se lee la rugosidad: una muestra menos.
 		ROUGHNESS = use_normal ? texture(rough_tex, uv).r : 0.58;
 		// Sin brillos (perfiles bajos) la madera es mate: nada de reflejos nítidos.
 		ROUGHNESS = mix(max(ROUGHNESS, 0.7), ROUGHNESS, spec_k);
-		SPECULAR = 0.4 * spec_k;
+		SPECULAR = 0.48 * spec_k;
 		if (use_normal) {
 			vec3 n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
 			if (n.y > 0.9) {
@@ -36,10 +40,11 @@ void fragment() {
 		float id = hash(vec2(row, col));
 		vec2 f = vec2(fract(wp.x / plank_width), fract((wp.z + off) / plank_length));
 		float grain = sin(wp.z * 38.0 + sin(wp.x * 9.0 + id * 6.0) * 2.0) * 0.5 + 0.5;
-		vec3 c = mix(wood_a, wood_b, id * 0.7 + grain * 0.3);
+		grain = grain * grain;
+		vec3 c = mix(wood_a * 1.05, wood_b * 0.9, id * 0.65 + grain * 0.35) * vec3(1.03, 1.0, 0.95);
 		float seam = smoothstep(0.0, 0.04, f.x) * smoothstep(1.0, 0.96, f.x) * smoothstep(0.0, 0.01, f.y) * smoothstep(1.0, 0.99, f.y);
-		ALBEDO = c * mix(0.6, 1.0, seam);
+		ALBEDO = c * mix(0.48, 1.0, seam);
 		ROUGHNESS = mix(0.45, 0.7, grain);
-		SPECULAR = 0.4 * spec_k;
+		SPECULAR = 0.48 * spec_k;
 	}
 }

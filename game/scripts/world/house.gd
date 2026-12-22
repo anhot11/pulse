@@ -228,7 +228,7 @@ func _build_environment() -> void:
 	sky.sky_material = _sky_mat
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.55
+	env.ambient_light_energy = 0.2
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.tonemap_exposure = 1.05
@@ -238,7 +238,7 @@ func _build_environment() -> void:
 	env.glow_bloom = 0.03
 	env.glow_hdr_threshold = 1.1
 	env.adjustment_enabled = true
-	env.adjustment_saturation = 1.08
+	env.adjustment_saturation = 1.16
 	env.adjustment_contrast = 1.04
 	var world_env := WorldEnvironment.new()
 	world_env.environment = env
@@ -247,8 +247,8 @@ func _build_environment() -> void:
 
 func _build_lights() -> void:
 	key_light = DirectionalLight3D.new()
-	key_light.light_color = Color("ffe6cc")
-	key_light.light_energy = 0.88
+	key_light.light_color = Color("ffd8ad")
+	key_light.light_energy = 0.76
 	key_light.shadow_enabled = true
 	key_light.shadow_blur = 2.0
 	key_light.shadow_bias = 0.12
@@ -258,15 +258,15 @@ func _build_lights() -> void:
 	key_light.rotation_degrees = Vector3(-42, 32, 0)
 	add_child(key_light)
 	fill_light = OmniLight3D.new()
-	fill_light.light_color = Color("b9d4ff")
-	fill_light.light_energy = 0.9
+	fill_light.light_color = Color("9cbfff")
+	fill_light.light_energy = 0.22
 	fill_light.omni_range = 7.0
 	fill_light.omni_attenuation = 0.8
 	fill_light.position = Vector3(-2.0, 1.7, 2.4)
 	add_child(fill_light)
 	rim_light = DirectionalLight3D.new()
 	rim_light.light_color = Color("fff1dd")
-	rim_light.light_energy = 1.0
+	rim_light.light_energy = 0.22
 	rim_light.rotation_degrees = Vector3(-18, 160, 0)
 	add_child(rim_light)
 	lamp_light = OmniLight3D.new()
@@ -460,19 +460,25 @@ func _build_room_shell(id: String) -> void:
 	match id:
 		"bath":
 			floor_mat = _shader_mat(TILE_SHADER, {"tile_a": Color("dfe7ea"), "tile_b": Color("cfd9de"), "tile_size": 0.3})
-			wall_mat = _shader_mat(TILE_SHADER, {"tile_size": 0.18})
+			wall_mat = _shader_mat(TILE_SHADER, {"tile_a": Color("78b3c9"), "tile_b": Color("639eb5"),
+				"grout": Color("d6e2e8"), "tile_size": 0.18})
 		"bedroom":
 			floor_mat = _shader_mat(FLOOR_SHADER)
-			wall_mat = _shader_mat(WALL_SHADER, {"top_color": Color("e9e4ff"), "bottom_color": Color("c9c0f4")})
+			wall_mat = _shader_mat(WALL_SHADER, {"top_color": Color("b0a6cf"), "bottom_color": Color("7d729f"),
+				"trim_color": Color("4e4268"), "corner_shade": 0.26})
 		"living":
 			floor_mat = _shader_mat(FLOOR_SHADER)
-			wall_mat = _shader_mat(WALL_SHADER)
+			# Crema-avena arriba, arrimadero arena-terracota con moldura y zócalo de nogal.
+			wall_mat = _shader_mat(WALL_SHADER, {"top_color": Color("dcd0be"), "bottom_color": Color("bd9d88"),
+				"trim_color": Color("5d4030"), "trim_height": 0.14, "wainscot_height": 0.95,
+				"wainscot_color": Color("b39380"), "rail_color": Color("5d4030"), "corner_shade": 0.24})
 		"patio":
 			# El patio se construye aparte con césped, baldosas y cielo abierto.
 			return
 		_:
 			floor_mat = _shader_mat(TILE_SHADER, {"tile_a": Color("f3ead8"), "tile_b": Color("e6d9c0"), "tile_size": 0.35, "rough": 0.5})
-			wall_mat = _shader_mat(WALL_SHADER, {"top_color": Color("e8f6ec"), "bottom_color": Color("bfe3cb")})
+			wall_mat = _shader_mat(WALL_SHADER, {"top_color": Color("b7cfbe"), "bottom_color": Color("81a58d"),
+				"trim_color": Color("5d4030"), "corner_shade": 0.2})
 	_add(floor_mesh, floor_mat, Vector3(cx, 0, BACK_Z + 3.5))
 	var back := PlaneMesh.new()
 	back.size = Vector2(HALF * 2.0, WALL_H)
@@ -733,9 +739,13 @@ func _build_bedroom(cx: float) -> void:
 	for i in 5:
 		var c: Color = [Color("ff8a7a"), Color("7fb8ff"), Color("ffd36b"), Color("8fd3a8"), Color("c49cff")][i]
 		_box(Vector3(0.14, 0.75, 0.38), _mat(c, 0.9), Vector3(ax - 0.36 + i * 0.18, 1.45, BACK_Z + 0.3))
-	# Alfombra.
-	var rug := _cyl(0.9, 0.9, 0.012, _mat(Color("b9b0f0"), 1.0), Vector3(cx + 0.2, 0.006, 0.25), null, 40)
+	# Alfombra suave y cálida bajo los pies (dos tonos de arena).
+	var rug := _cyl(0.9, 0.9, 0.012, _pbr_mat(Color("d8b79c"), "fabric", 1.0, 0.3, 1.4), Vector3(cx + 0.2, 0.006, 0.25), null, 40)
 	rug.scale = Vector3(1.3, 1, 0.75)
+	var rug_in := _cyl(0.72, 0.72, 0.004, _pbr_mat(Color("ecd9c3"), "fabric", 1.0, 0.3, 1.4), Vector3(cx + 0.2, 0.0135, 0.25), null, 40)
+	rug_in.scale = Vector3(1.3, 1, 0.75)
+	# Cuadro nocturno sobre el cabecero (a la izquierda de la ventana, sin taparla).
+	_wall_art(_art_tex("night"), Vector3(cx - 0.85, 1.95, BACK_Z), Vector2(0.3, 0.375), _mat(Color("4b3426"), 0.5))
 
 
 const BLANKET_X1 := 0.97
@@ -897,59 +907,145 @@ func _rebuild(v: PackedVector3Array, idx: PackedInt32Array, _r: float) -> ArrayM
 # --- Sala de Computadora / TV --------------------------------------------------------
 
 func _build_living(cx: float) -> void:
-	_window(cx - 1.05, 1.85, 1.1, 0.9)
-	var sofa := _pbr_mat(Color("ff9e7a"), "fabric", 0.9, 0.35)
-	var sofa_d := _pbr_mat(Color("e9805e"), "fabric", 0.9, 0.35)
-	# Sofá compacto centrado-derecha para dejar sitio al escritorio con PC.
+	var walnut := _mat(Color("4b3426"), 0.5)
+	var shelf_wood := _mat(Color("634431"), 0.55)
+	var legs := _mat(Color("3e2a1f"), 0.45)
+	var brass := _mat(Color("c9a64a"), 0.3, 0.85)
+	# Ventana con alféizar de madera, barra de nogal y cortinas de lino a los lados.
+	var wx := cx - 1.05
+	_window(wx, 1.85, 1.1, 0.9)
+	_box(Vector3(1.34, 0.04, 0.14), walnut, Vector3(wx, 1.305, BACK_Z + 0.07))
+	var rod := _cyl(0.014, 0.014, 1.42, walnut, Vector3(cx - 1.15, 2.42, BACK_Z + 0.13), null, 8)
+	rod.rotation.z = PI * 0.5
+	for ex: float in [cx - 1.86, cx - 0.44]:
+		_sphere(0.026, walnut, Vector3(ex, 2.42, BACK_Z + 0.13))
+	var linen := _pbr_mat(Color("efe4d2"), "fabric", 0.95, 0.3)
+	for px: float in [wx - 0.66, wx + 0.53]:
+		for k in 4:
+			var fold := _cyl(0.026, 0.031, 1.28, linen, Vector3(px + (float(k) - 1.5) * 0.038, 1.76, BACK_Z + 0.12 + float(k % 2) * 0.016), null, 10)
+			fold.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Moldura de techo oscura sobre la pared del fondo.
+	var crown := _mat(Color("543929"), 0.55)
+	_box(Vector3(HALF * 2.0, 0.09, 0.05), crown, Vector3(cx, 3.25, BACK_Z + 0.025))
+	_box(Vector3(HALF * 2.0, 0.025, 0.08), crown, Vector3(cx, 3.19, BACK_Z + 0.04))
+	# Dos cuadros mid-century sobre el sofá y reloj de latón a la derecha.
+	_wall_art(_art_tex("arcs"), Vector3(cx - 0.18, 2.48, BACK_Z), Vector2(0.28, 0.35), walnut)
+	_wall_art(_art_tex("shapes"), Vector3(cx + 0.56, 2.48, BACK_Z), Vector2(0.28, 0.35), walnut)
+	_wall_clock(Vector3(cx + 1.04, 2.45, BACK_Z))
+	# Lámpara colgante cálida (solo emisiva: ninguna luz dinámica extra).
+	var lx := cx + 0.15
+	var lz := BACK_Z + 0.78
+	var pendant: Array[MeshInstance3D] = []
+	pendant.append(_cyl(0.006, 0.006, 1.3, _mat(Color("2b2420"), 0.6), Vector3(lx, 3.77, lz), null, 6))
+	pendant.append(_cyl(0.034, 0.034, 0.05, brass, Vector3(lx, 3.13, lz), null, 12))
+	pendant.append(_cyl(0.05, 0.2, 0.2, _mat(Color("c76d52"), 0.75), Vector3(lx, 3.02, lz), null, 24))
+	var glow := _mat(Color("fff1d6"), 0.5)
+	glow.emission_enabled = true
+	glow.emission = Color("ffc98a")
+	glow.emission_energy_multiplier = 1.2
+	pendant.append(_cyl(0.186, 0.186, 0.006, glow, Vector3(lx, 2.914, lz), null, 24))
+	pendant.append(_sphere(0.05, glow, Vector3(lx, 2.93, lz)))
+	for pm in pendant:
+		pm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Sofá moderno caramelo-terracota: base, dos cojines de asiento con separación,
+	# respaldo en dos piezas, brazos y patas cónicas de nogal. Asiento a 0.46 m.
+	var sofa := _pbr_mat(Color("c76d52"), "fabric", 0.9, 0.35)
+	var sofa_d := _pbr_mat(Color("9e4e38"), "fabric", 0.9, 0.35)
 	var sofa_n := Node3D.new()
 	sofa_n.position = Vector3(cx + 0.15, 0, BACK_Z + 0.5)
 	add_child(sofa_n)
-	var seat := MeshInstance3D.new()
-	seat.mesh = _rounded_box(Vector3(1.25, 0.42, 0.76), 0.06)
-	seat.material_override = sofa
-	seat.position = Vector3(0, 0.25, 0.05)
-	sofa_n.add_child(seat)
-	var back := MeshInstance3D.new()
-	back.mesh = _rounded_box(Vector3(1.25, 0.58, 0.24), 0.06)
-	back.material_override = sofa_d
-	back.position = Vector3(0, 0.65, -0.28)
-	sofa_n.add_child(back)
-	for s: float in [-1.0, 1.0]:
-		var arm := MeshInstance3D.new()
-		arm.mesh = _rounded_box(Vector3(0.2, 0.54, 0.76), 0.06)
-		arm.material_override = sofa_d
-		arm.position = Vector3(s * 0.62, 0.36, 0.05)
-		sofa_n.add_child(arm)
-	var cushion := MeshInstance3D.new()
-	cushion.mesh = _pillow_mesh(Vector3(0.36, 0.13, 0.36))
-	cushion.material_override = _pbr_mat(Color("ffd36b"), "fabric", 0.9, 0.25)
-	cushion.position = Vector3(-0.32, 0.6, -0.08)
-	cushion.rotation = Vector3(-1.2, 0.3, 0)
-	sofa_n.add_child(cushion)
-	# Alfombra acogedora frente al sofá y la TV.
-	_cyl(0.88, 0.88, 0.012, _pbr_mat(Color("7fc8a9"), "fabric", 1.0, 0.3, 1.4), Vector3(cx - 0.15, 0.006, 0.15), null, 40)
-	# Estantería con libros sobre el sofá.
-	_box(Vector3(0.9, 0.04, 0.24), _mat(Color("c98f63")), Vector3(cx + 0.15, 1.55, BACK_Z + 0.13))
-	for i in 8:
-		var c: Color = [Color("ff8a7a"), Color("7fb8ff"), Color("ffd36b"), Color("8fd3a8")][i % 4]
-		_box(Vector3(0.06, 0.2 + (i % 3) * 0.03, 0.18), _mat(c, 0.8), Vector3(cx - 0.2 + i * 0.09, 1.68 + (i % 3) * 0.015, BACK_Z + 0.13))
-	# Tele protagonista sobre mueble bajo a la izquierda (debajo de la ventana).
+	var parts: Array[Array] = [
+		[Vector3(1.4, 0.16, 0.78), Vector3(0, 0.2, 0.04), sofa_d],
+		[Vector3(1.4, 0.5, 0.14), Vector3(0, 0.5, -0.33), sofa_d],
+		[Vector3(0.49, 0.18, 0.66), Vector3(-0.25, 0.37, 0.1), sofa],
+		[Vector3(0.49, 0.18, 0.66), Vector3(0.25, 0.37, 0.1), sofa],
+		[Vector3(0.49, 0.42, 0.18), Vector3(-0.25, 0.66, -0.22), sofa],
+		[Vector3(0.49, 0.42, 0.18), Vector3(0.25, 0.66, -0.22), sofa],
+		[Vector3(0.2, 0.36, 0.78), Vector3(-0.6, 0.44, 0.04), sofa],
+		[Vector3(0.2, 0.36, 0.78), Vector3(0.6, 0.44, 0.04), sofa],
+	]
+	for part in parts:
+		var mi := MeshInstance3D.new()
+		mi.mesh = _rounded_box(part[0] as Vector3, 0.05)
+		mi.material_override = part[2] as Material
+		mi.position = part[1] as Vector3
+		sofa_n.add_child(mi)
+		# Respaldo ligeramente reclinado.
+		if (part[1] as Vector3).y > 0.6:
+			mi.rotation.x = -0.12
+	for lgx: float in [-0.62, 0.62]:
+		for lgz: float in [-0.3, 0.38]:
+			_cyl(0.026, 0.014, 0.13, legs, Vector3(lgx, 0.065, lgz), sofa_n, 10)
+	for pair: Array in [[Color("e5b84b"), Vector3(-0.36, 0.62, -0.08), 0.3], [Color("6d9b83"), Vector3(0.38, 0.6, -0.08), -0.3]]:
+		var cushion := MeshInstance3D.new()
+		cushion.mesh = _pillow_mesh(Vector3(0.34, 0.12, 0.34))
+		cushion.material_override = _pbr_mat(pair[0] as Color, "fabric", 0.9, 0.25)
+		cushion.position = pair[1] as Vector3
+		cushion.rotation = Vector3(-1.2, float(pair[2]), 0)
+		sofa_n.add_child(cushion)
+	# Alfombra tejida geométrica (crema con borde y rombos terracota / azul pizarra).
+	var rug := PlaneMesh.new()
+	rug.size = Vector2(2.0, 1.3)
+	var rug_mat := _mat(Color.WHITE, 1.0)
+	rug_mat.albedo_texture = _art_tex("rug")
+	_add(rug, rug_mat, Vector3(cx + 0.12, 0.009, BACK_Z + 1.45))
+	# Estantería flotante de nogal con libros en tonos curados y suculenta colgante.
+	var shx := cx + 0.15
+	var shelf_top := 1.5725
+	_box(Vector3(1.0, 0.045, 0.24), shelf_wood, Vector3(shx, 1.55, BACK_Z + 0.13))
+	for bs: float in [-0.38, 0.38]:
+		_box(Vector3(0.03, 0.1, 0.18), shelf_wood, Vector3(shx + bs, 1.48, BACK_Z + 0.1))
+	var book_cols: Array[Color] = [Color("7a2e3a"), Color("c8902f"), Color("7f9f86"), Color("4f6d8a"),
+		Color("e9dcc0"), Color("a34a3c"), Color("5f7f6a"), Color("d9b98a")]
+	var book_w: Array[float] = [0.05, 0.065, 0.045, 0.06, 0.07, 0.05, 0.055, 0.045]
+	var book_h: Array[float] = [0.22, 0.25, 0.19, 0.24, 0.2, 0.23, 0.18, 0.21]
+	var bx := shx - 0.44
+	for i in book_cols.size():
+		var bw: float = book_w[i]
+		var bh: float = book_h[i]
+		_box(Vector3(bw, bh, 0.17), _mat(book_cols[i], 0.8), Vector3(bx + bw * 0.5, shelf_top + bh * 0.5, BACK_Z + 0.13))
+		bx += bw + 0.004
+	var lean := _box(Vector3(0.045, 0.2, 0.16), _mat(Color("4f6d8a"), 0.8), Vector3(bx + 0.05, shelf_top + 0.097, BACK_Z + 0.13))
+	lean.rotation.z = -0.32
+	_box(Vector3(0.2, 0.035, 0.15), _mat(Color("7a2e3a"), 0.8), Vector3(shx + 0.2, shelf_top + 0.0175, BACK_Z + 0.13))
+	_box(Vector3(0.18, 0.03, 0.14), _mat(Color("e9dcc0"), 0.8), Vector3(shx + 0.2, shelf_top + 0.05, BACK_Z + 0.13))
+	var terra := _mat(Color("c4673f"), 0.8)
+	var leaf := _mat(Color("6d9b83"), 0.7)
+	var leaf_l := _mat(Color("8fae8b"), 0.7)
+	var pot_x := shx + 0.4
+	_cyl(0.055, 0.042, 0.085, terra, Vector3(pot_x, shelf_top + 0.0425, BACK_Z + 0.14), null, 14)
+	for j in 5:
+		var a := TAU * float(j) / 5.0
+		_sphere(0.03, leaf if j % 2 == 0 else leaf_l, Vector3(pot_x + cos(a) * 0.028, shelf_top + 0.1, BACK_Z + 0.14 + sin(a) * 0.028), Vector3(1.0, 0.55, 1.0))
+	# Tallo colgante que cae por el canto de la balda.
+	for j in 5:
+		_sphere(0.022, leaf if j % 2 == 0 else leaf_l, Vector3(pot_x + 0.05 + sin(float(j) * 1.3) * 0.015, shelf_top + 0.05 - float(j) * 0.055, BACK_Z + 0.26), Vector3(1.0, 0.7, 0.6))
+	# Tele sobre mueble bajo de nogal (con cajones y patas cónicas), bajo la ventana.
 	var tv_x := cx - 1.12
 	var tv_frame := _mat(Color("24262c"), 0.42)
-	_box(Vector3(0.96, 0.44, 0.36), _mat(Color("c98f63"), 0.6), Vector3(tv_x, 0.22, BACK_Z + 0.2))
+	_box(Vector3(0.96, 0.34, 0.36), shelf_wood, Vector3(tv_x, 0.27, BACK_Z + 0.2))
+	for s: float in [-1.0, 1.0]:
+		_box(Vector3(0.44, 0.24, 0.012), _mat(Color("7a5640"), 0.5), Vector3(tv_x + s * 0.235, 0.27, BACK_Z + 0.384))
+		_sphere(0.014, brass, Vector3(tv_x + s * 0.06, 0.27, BACK_Z + 0.395))
+		for lgz: float in [BACK_Z + 0.06, BACK_Z + 0.34]:
+			_cyl(0.02, 0.012, 0.1, legs, Vector3(tv_x + s * 0.42, 0.05, lgz), null, 8)
 	_box(Vector3(0.24, 0.04, 0.14), tv_frame, Vector3(tv_x, 0.46, BACK_Z + 0.18))
 	_box(Vector3(0.94, 0.56, 0.04), tv_frame, Vector3(tv_x, 0.76, BACK_Z + 0.16))
-	_tv_mat = _mat(Color("101824"), 0.08)
+	# Pantallas vivas: textura del menú de la Smart TV y escritorio XP en el monitor.
+	var tv_tex := _art_tex("tv")
+	_tv_mat = _mat(Color(0.5, 0.5, 0.56), 0.08)
 	_tv_mat.metallic_specular = 0.9
+	_tv_mat.albedo_texture = tv_tex
 	_tv_mat.emission_enabled = true
-	_tv_mat.emission = Color("2a528a")
-	_tv_mat.emission_energy_multiplier = 0.25
+	_tv_mat.emission = Color.WHITE
+	_tv_mat.emission_texture = tv_tex
+	_tv_mat.emission_energy_multiplier = 0.55
 	var screen := QuadMesh.new()
 	screen.size = Vector2(0.86, 0.48)
 	_add(screen, _tv_mat, Vector3(tv_x, 0.76, BACK_Z + 0.182))
 	# Escritorio con computadora (monitor, teclado, ratón y silla) a la derecha.
 	var dx := cx + 1.48
-	var wood := _mat(Color("d7b189"), 0.55)
+	var wood := _mat(Color("a77b58"), 0.55)
 	var dark := _mat(Color("2f333b"), 0.4)
 	_box(Vector3(0.98, 0.045, 0.54), wood, Vector3(dx, 0.74, BACK_Z + 0.32))
 	for sx: float in [-0.42, 0.42]:
@@ -959,10 +1055,13 @@ func _build_living(cx: float) -> void:
 	_box(Vector3(0.18, 0.02, 0.14), dark, Vector3(dx, 0.77, BACK_Z + 0.22))
 	_box(Vector3(0.05, 0.16, 0.04), dark, Vector3(dx, 0.85, BACK_Z + 0.2))
 	_box(Vector3(0.62, 0.38, 0.03), dark, Vector3(dx, 1.04, BACK_Z + 0.21))
-	_pc_mat = _mat(Color("16263a"), 0.12)
+	var pc_tex := _art_tex("pc")
+	_pc_mat = _mat(Color(0.5, 0.5, 0.55), 0.12)
+	_pc_mat.albedo_texture = pc_tex
 	_pc_mat.emission_enabled = true
-	_pc_mat.emission = Color("4c84c9")
-	_pc_mat.emission_energy_multiplier = 0.45
+	_pc_mat.emission = Color.WHITE
+	_pc_mat.emission_texture = pc_tex
+	_pc_mat.emission_energy_multiplier = 0.7
 	var pc_q := QuadMesh.new()
 	pc_q.size = Vector2(0.56, 0.32)
 	_add(pc_q, _pc_mat, Vector3(dx, 1.04, BACK_Z + 0.228))
@@ -973,10 +1072,13 @@ func _build_living(cx: float) -> void:
 	_cyl(0.22, 0.22, 0.05, _mat(Color("52658f"), 0.7), Vector3(dx, 0.46, BACK_Z + 0.86))
 	_cyl(0.03, 0.03, 0.44, dark, Vector3(dx, 0.22, BACK_Z + 0.86))
 	_box(Vector3(0.42, 0.38, 0.05), _mat(Color("52658f"), 0.7), Vector3(dx, 0.72, BACK_Z + 1.05))
+	# Props 3D reales DENTRO del encuadre vertical: monstera a la izquierda del sofá,
+	# planta en maceta a su derecha (adelantada: entre brazo y escritorio solo hay 12 cm)
+	# y altavoz delante del mueble de la tele (detrás se atravesaría con él).
+	_place_prop("res://assets/props/monstera.glb", Vector3(cx - 0.88, 0.0, BACK_Z + 0.62), 0.85, 0.0)
+	_place_prop("res://assets/props/potted_plant.glb", Vector3(cx + 0.94, 0.0, BACK_Z + 1.16), 0.58, 0.0)
+	_place_prop("res://assets/props/speaker.glb", Vector3(cx - 1.48, 0.0, BACK_Z + 0.62), 0.68, 18.0)
 	# Luces suaves de baile (apagadas normalmente; en Ultra Bajo no se encienden).
-	_place_prop("res://assets/props/speaker.glb", Vector3(cx - 1.82, 0.0, BACK_Z + 0.36), 0.85, 18.0)
-	_place_prop("res://assets/props/potted_plant.glb", Vector3(cx + 1.88, 0.0, 0.45), 0.62, -15.0)
-	_place_prop("res://assets/props/monstera.glb", Vector3(cx - 1.92, 0.0, 0.82), 0.92, 20.0)
 	_dance_lights.clear()
 	for pair: Array in [[Vector3(cx - 1.1, 2.35, 0.35), Color("ff7eb6")], [Vector3(cx + 1.1, 2.35, 0.35), Color("7cb8ff")]]:
 		var dl := OmniLight3D.new()
@@ -987,6 +1089,254 @@ func _build_living(cx: float) -> void:
 		dl.visible = false
 		add_child(dl)
 		_dance_lights.append(dl)
+
+
+## Cuadro enmarcado colgado en la pared del fondo (`center.z` = plano del muro): marco
+## de cuatro listones con relieve, paspartú crema y lámina con textura procedural.
+func _wall_art(tex: Texture2D, center: Vector3, art: Vector2, frame_mat: Material, border := 0.035, mat_w := 0.03) -> void:
+	var inner := art + Vector2(mat_w, mat_w) * 2.0
+	var outer := inner + Vector2(border, border) * 2.0
+	var depth := 0.04
+	var fz := center.z + depth * 0.5
+	for s: float in [-1.0, 1.0]:
+		_box(Vector3(outer.x, border, depth), frame_mat, Vector3(center.x, center.y + s * (inner.y + border) * 0.5, fz))
+		_box(Vector3(border, inner.y, depth), frame_mat, Vector3(center.x + s * (inner.x + border) * 0.5, center.y, fz))
+	_box(Vector3(inner.x, inner.y, 0.012), _mat(Color("f3ecdf"), 0.85), Vector3(center.x, center.y, center.z + 0.006))
+	var q := QuadMesh.new()
+	q.size = art
+	var m := _mat(Color.WHITE, 0.8)
+	m.albedo_texture = tex
+	_add(q, m, Vector3(center.x, center.y, center.z + 0.0135))
+
+
+## Reloj de pared: aro de latón, esfera crema, marcas y agujas oscuras a la hora real.
+func _wall_clock(pos: Vector3) -> void:
+	var brass := _mat(Color("c9a64a"), 0.3, 0.85)
+	var ink := _mat(Color("2b2420"), 0.5)
+	var rim := _cyl(0.16, 0.16, 0.035, brass, pos + Vector3(0, 0, 0.018), null, 32)
+	rim.rotation.x = PI * 0.5
+	var face := _cyl(0.14, 0.14, 0.01, _mat(Color("f4ecd8"), 0.6), pos + Vector3(0, 0, 0.038), null, 32)
+	face.rotation.x = PI * 0.5
+	for i in 12:
+		var a := TAU * float(i) / 12.0
+		var major: bool = i % 3 == 0
+		var tick := _box(Vector3(0.008, 0.03 if major else 0.016, 0.004), ink, pos + Vector3(sin(a) * 0.112, cos(a) * 0.112, 0.045))
+		tick.rotation.z = -a
+	var now := Time.get_time_dict_from_system()
+	var mins: float = float(now.get("minute", 10))
+	var hours: float = float(int(now.get("hour", 10)) % 12) + mins / 60.0
+	for hand: Array in [[hours / 12.0, 0.07, 0.012], [mins / 60.0, 0.105, 0.008]]:
+		var pivot := Node3D.new()
+		pivot.position = pos + Vector3(0, 0, 0.05)
+		pivot.rotation.z = -TAU * float(hand[0])
+		add_child(pivot)
+		var hl: float = float(hand[1])
+		_box(Vector3(float(hand[2]), hl, 0.004), ink, Vector3(0, hl * 0.5 - 0.015, 0), pivot)
+	_sphere(0.012, brass, pos + Vector3(0, 0, 0.054))
+
+
+# --- Texturas procedurales (cuadros, alfombra y pantallas) --------------------------------
+
+## Se generan una sola vez por ejecución (pequeñas, con mipmaps) y se comparten.
+static var _art_cache: Dictionary = {}
+
+
+func _art_tex(kind: String) -> ImageTexture:
+	if _art_cache.has(kind):
+		return _art_cache[kind] as ImageTexture
+	var img: Image
+	match kind:
+		"arcs":
+			img = _paint_arcs()
+		"shapes":
+			img = _paint_shapes()
+		"night":
+			img = _paint_night()
+		"botanic":
+			img = _paint_botanic()
+		"rug":
+			img = _paint_rug()
+		"tv":
+			img = _paint_tv()
+		_:
+			img = _paint_pc()
+	img.generate_mipmaps()
+	var tex := ImageTexture.create_from_image(img)
+	_art_cache[kind] = tex
+	return tex
+
+
+func _img_vgrad(img: Image, c0: Color, c1: Color, y0: int, y1: int) -> void:
+	var w := img.get_width()
+	for y in range(y0, y1):
+		var t := float(y - y0) / float(maxi(y1 - y0 - 1, 1))
+		img.fill_rect(Rect2i(0, y, w, 1), c0.lerp(c1, t))
+
+
+## Disco o anillo con borde suavizado (solo recorre su caja); `upper`: medio arco.
+func _img_ring(img: Image, cx: float, cy: float, r_out: float, r_in: float, col: Color, upper := false) -> void:
+	var w := img.get_width()
+	var h := img.get_height()
+	var x0 := maxi(int(cx - r_out) - 1, 0)
+	var x1 := mini(int(cx + r_out) + 2, w)
+	var y0 := maxi(int(cy - r_out) - 1, 0)
+	var y1 := mini(int(cy + r_out) + 2, h)
+	if upper:
+		y1 = mini(y1, int(ceilf(cy)))
+	for y in range(y0, y1):
+		for x in range(x0, x1):
+			var d := Vector2(float(x) + 0.5 - cx, float(y) + 0.5 - cy).length()
+			var a := clampf(r_out - d + 0.5, 0.0, 1.0)
+			if r_in > 0.0:
+				a *= clampf(d - r_in + 0.5, 0.0, 1.0)
+			a *= col.a
+			if a > 0.0:
+				var base := img.get_pixel(x, y)
+				img.set_pixel(x, y, Color(lerpf(base.r, col.r, a), lerpf(base.g, col.g, a), lerpf(base.b, col.b, a)))
+
+
+## Arcos concéntricos mid-century (terracota, mostaza, salvia, azul marino) y sol.
+func _paint_arcs() -> Image:
+	var img := Image.create_empty(128, 160, false, Image.FORMAT_RGB8)
+	img.fill(Color("efe4cf"))
+	img.fill_rect(Rect2i(0, 118, 128, 42), Color("e2c9a8"))
+	var bands: Array[Color] = [Color("c4673f"), Color("e0a83a"), Color("8fae8b"), Color("2f3e5c")]
+	for i in bands.size():
+		var r := 54.0 - float(i) * 11.0
+		_img_ring(img, 64.0, 118.0, r, r - 9.0, bands[i], true)
+	_img_ring(img, 98.0, 30.0, 13.0, 0.0, Color("d9824f"))
+	_img_ring(img, 26.0, 136.0, 9.0, 0.0, Color("2f3e5c"))
+	img.fill_rect(Rect2i(14, 150, 100, 2), Color("c4673f"))
+	return img
+
+
+## Bloques geométricos: horizonte azul marino, semicírculo terracota, sol mostaza.
+func _paint_shapes() -> Image:
+	var img := Image.create_empty(128, 160, false, Image.FORMAT_RGB8)
+	img.fill(Color("e9dcc4"))
+	img.fill_rect(Rect2i(0, 92, 128, 68), Color("2f3e5c"))
+	_img_ring(img, 44.0, 92.0, 34.0, 0.0, Color("c4673f"), true)
+	_img_ring(img, 94.0, 44.0, 18.0, 0.0, Color("e0a83a"))
+	_img_ring(img, 128.0, 160.0, 46.0, 0.0, Color("8fae8b"))
+	_img_ring(img, 44.0, 160.0, 30.0, 25.0, Color("efe4cf"), true)
+	_img_ring(img, 102.0, 132.0, 7.0, 0.0, Color("c4673f"))
+	img.fill_rect(Rect2i(16, 20, 40, 3), Color("2f3e5c"))
+	img.fill_rect(Rect2i(16, 28, 26, 3), Color("8fae8b"))
+	return img
+
+
+## Paisaje nocturno para el dormitorio: luna, estrellas y colinas con una ventanita.
+func _paint_night() -> Image:
+	var img := Image.create_empty(96, 120, false, Image.FORMAT_RGB8)
+	_img_vgrad(img, Color("141a3a"), Color("4a3f7a"), 0, 120)
+	_img_ring(img, 64.0, 32.0, 21.0, 0.0, Color(0.95, 0.9, 0.77, 0.16))
+	_img_ring(img, 64.0, 32.0, 12.0, 0.0, Color("f3e6c4"))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	for i in 26:
+		var sx := rng.randi_range(2, 93)
+		var sy := rng.randi_range(2, 70)
+		img.set_pixel(sx, sy, Color("fff6dc") if i % 3 == 0 else Color("b9b6e8"))
+	_img_ring(img, 18.0, 150.0, 62.0, 0.0, Color("2a3556"))
+	_img_ring(img, 86.0, 162.0, 66.0, 0.0, Color("1c2440"))
+	img.fill_rect(Rect2i(70, 100, 4, 4), Color("ffcf7a"))
+	return img
+
+
+## Lámina botánica para la cocina: pilea en maceta de barro sobre papel crema.
+func _paint_botanic() -> Image:
+	var img := Image.create_empty(96, 120, false, Image.FORMAT_RGB8)
+	img.fill(Color("efe6d2"))
+	img.fill_rect(Rect2i(47, 30, 2, 60), Color("4f7a5a"))
+	var leaves: Array[Vector3] = [Vector3(48, 24, 8), Vector3(38, 40, 9), Vector3(58, 48, 10),
+		Vector3(37, 62, 10), Vector3(59, 72, 9)]
+	var greens: Array[Color] = [Color("8fae8b"), Color("6d9b83"), Color("5f8a6c"), Color("7f9f86"), Color("6d9b83")]
+	for i in leaves.size():
+		_img_ring(img, leaves[i].x, leaves[i].y, leaves[i].z, 0.0, greens[i])
+	img.fill_rect(Rect2i(36, 92, 24, 18), Color("c4673f"))
+	img.fill_rect(Rect2i(33, 88, 30, 6), Color("a9543a"))
+	img.fill_rect(Rect2i(30, 112, 36, 2), Color("8a7a66"))
+	return img
+
+
+## Alfombra tejida: borde terracota, filete azul pizarra y rombos alternos con trama.
+func _paint_rug() -> Image:
+	var img := Image.create_empty(128, 128, false, Image.FORMAT_RGB8)
+	var cream := Color("efe3cc")
+	var terra := Color("b9603f")
+	var slate := Color("4f6d8a")
+	var mustard := Color("d9a441")
+	for y in 128:
+		var v := (float(y) + 0.5) / 128.0
+		for x in 128:
+			var u := (float(x) + 0.5) / 128.0
+			var d := minf(minf(u, 1.0 - u), minf(v, 1.0 - v))
+			var c := cream
+			if d < 0.045:
+				c = terra
+			elif d < 0.07:
+				c = cream
+			elif d < 0.085:
+				c = slate
+			else:
+				var gu := u * 6.0
+				var gv := v * 6.0
+				var m := absf(fposmod(gu, 1.0) - 0.5) + absf(fposmod(gv, 1.0) - 0.5)
+				var cell := int(floorf(gu)) + int(floorf(gv))
+				if m < 0.12:
+					c = mustard
+				elif m > 0.3 and m < 0.4:
+					c = terra if cell % 2 == 0 else slate
+			var weave := 0.92 + 0.08 * float((x + y) % 2)
+			img.set_pixel(x, y, Color(c.r * weave, c.g * weave, c.b * weave))
+	return img
+
+
+## Menú de la Smart TV: degradado nocturno acogedor, luna y fila de apps de colores.
+func _paint_tv() -> Image:
+	var img := Image.create_empty(128, 72, false, Image.FORMAT_RGB8)
+	_img_vgrad(img, Color("161a3a"), Color("4a2f5e"), 0, 44)
+	_img_vgrad(img, Color("4a2f5e"), Color("b4605a"), 44, 72)
+	_img_ring(img, 102.0, 18.0, 15.0, 0.0, Color(1.0, 0.85, 0.65, 0.18))
+	_img_ring(img, 102.0, 18.0, 8.0, 0.0, Color("ffe3b0"))
+	img.fill_rect(Rect2i(8, 8, 34, 4), Color("ece8f6"))
+	img.fill_rect(Rect2i(8, 15, 22, 2), Color("a9a3c9"))
+	img.fill_rect(Rect2i(8, 20, 14, 5), Color("e5b84b"))
+	var apps: Array[Color] = [Color("e5484d"), Color("3fb6a8"), Color("e5b84b"), Color("8a6be0"), Color("5fbf6a")]
+	for i in apps.size():
+		var ax := 7 + i * 24
+		if i == 0:
+			img.fill_rect(Rect2i(ax - 1, 43, 22, 18), Color("ffffff"))
+		img.fill_rect(Rect2i(ax, 44, 20, 16), apps[i])
+		img.fill_rect(Rect2i(ax, 44, 20, 2), apps[i].lightened(0.3))
+		img.fill_rect(Rect2i(ax + 7, 49, 6, 6), apps[i].lightened(0.55))
+	img.fill_rect(Rect2i(110, 4, 12, 2), Color("ece8f6"))
+	return img
+
+
+## Escritorio de PC clásico: cielo azul, colina verde, nubes, iconos y barra de tareas.
+func _paint_pc() -> Image:
+	var img := Image.create_empty(128, 72, false, Image.FORMAT_RGB8)
+	_img_vgrad(img, Color("2f6fd6"), Color("a6d0f5"), 0, 46)
+	for x in 128:
+		var top := int(40.0 + 6.0 * sin(float(x) * 0.045 + 0.6) - 3.0 * sin(float(x) * 0.11))
+		for y in range(top, 64):
+			var t := float(y - top) / float(maxi(64 - top, 1))
+			img.set_pixel(x, y, Color("86c84a").lerp(Color("2f7d1f"), t))
+	for cl: Vector3 in [Vector3(30, 14, 7), Vector3(38, 11, 9), Vector3(47, 15, 6), Vector3(92, 21, 6), Vector3(100, 18, 8)]:
+		_img_ring(img, cl.x, cl.y, cl.z, 0.0, Color(1.0, 1.0, 1.0, 0.85))
+	var icons: Array[Color] = [Color("f3d36b"), Color("e8e8e8"), Color("5aa0ff")]
+	for i in icons.size():
+		img.fill_rect(Rect2i(4, 4 + i * 12, 7, 7), icons[i])
+		img.fill_rect(Rect2i(3, 12 + i * 12, 9, 1), Color("f4f8ff"))
+	_img_vgrad(img, Color("3a7bea"), Color("1f4fc4"), 64, 72)
+	img.fill_rect(Rect2i(0, 64, 20, 8), Color("3c9a3c"))
+	img.fill_rect(Rect2i(0, 64, 20, 1), Color("6cc66c"))
+	img.fill_rect(Rect2i(3, 66, 4, 4), Color("f4f8ff"))
+	img.fill_rect(Rect2i(104, 64, 24, 8), Color("1590e0"))
+	img.fill_rect(Rect2i(110, 67, 12, 2), Color("f4f8ff"))
+	img.fill_rect(Rect2i(24, 65, 26, 6), Color("4f8ef2"))
+	return img
 
 
 # --- Cocina ----------------------------------------------------------------------------
@@ -1028,6 +1378,27 @@ func _build_kitchen(cx: float) -> void:
 	_place_prop("res://assets/props/apple_prop.glb", Vector3(cx + 0.38, COUNTER_H, COUNTER_Z + 0.08), 0.095, 25.0)
 	_place_prop("res://assets/props/bananas_prop.glb", Vector3(cx + 0.52, COUNTER_H, COUNTER_Z - 0.1), 0.11, -35.0)
 	_place_prop("res://assets/props/pantry_box.glb", Vector3(cx - 0.85, 0.9, BACK_Z + 0.32), 0.24, 10.0)
+	# Lámina botánica entre la ventana y los armarios altos.
+	var walnut := _mat(Color("4b3426"), 0.5)
+	_wall_art(_art_tex("botanic"), Vector3(cx - 0.14, 1.98, BACK_Z), Vector2(0.22, 0.275), walnut, 0.025, 0.02)
+	# Repisa de nogal sobre la ventana con frascos de despensa y un potus.
+	var shelf_y := 2.47
+	_box(Vector3(0.86, 0.035, 0.18), walnut, Vector3(cx - 0.9, shelf_y, BACK_Z + 0.09))
+	for bs: float in [-0.34, 0.34]:
+		_box(Vector3(0.025, 0.08, 0.14), walnut, Vector3(cx - 0.9 + bs, shelf_y - 0.055, BACK_Z + 0.07))
+	var jar_top := shelf_y + 0.0175
+	var lid := _mat(Color("c9a64a"), 0.35, 0.8)
+	var jars: Array[Color] = [Color("e8a33d"), Color("f1e3c0"), Color("6b4a32"), Color("c4673f")]
+	for i in jars.size():
+		var jh: float = [0.13, 0.1, 0.12, 0.09][i]
+		var jx := cx - 1.22 + float(i) * 0.15
+		_cyl(0.045, 0.045, jh, _mat(jars[i], 0.45), Vector3(jx, jar_top + jh * 0.5, BACK_Z + 0.09), null, 14)
+		_cyl(0.048, 0.048, 0.02, lid, Vector3(jx, jar_top + jh + 0.01, BACK_Z + 0.09), null, 14)
+	_cyl(0.045, 0.036, 0.07, _mat(Color("c4673f"), 0.8), Vector3(cx - 0.6, jar_top + 0.035, BACK_Z + 0.09), null, 12)
+	var ivy: Array[StandardMaterial3D] = [_mat(Color("6d9b83"), 0.7), _mat(Color("8fae8b"), 0.7)]
+	for j in 6:
+		_sphere(0.026, ivy[j % 2],
+			Vector3(cx - 0.6 + sin(float(j) * 1.7) * 0.03, jar_top + 0.08 - float(j) * 0.045, BACK_Z + 0.12 + float(j) * 0.01), Vector3(1.0, 0.7, 0.7))
 
 
 # --- Patio exterior: juegos, macetas y clima real ---------------------------------
@@ -1719,17 +2090,17 @@ func _apply_light() -> void:
 	var dusk := _dusk * (1.0 - _night)
 	var fl := _flash
 	var overcast := (1.0 - 0.3 * wet) * (1.0 - 0.3 * dark)
-	key_light.light_energy = lerpf(lerpf(0.88, 0.1, _night) * overcast * (1.0 - 0.25 * dusk), 0.0, _sleep_dim) + fl * 1.4
-	key_light.light_color = Color("ffe1c2").lerp(Color("ff9a5a"), dusk * 0.75).lerp(Color("c9d3e6"), wet * 0.6) \
+	key_light.light_energy = lerpf(lerpf(0.76, 0.1, _night) * overcast * (1.0 - 0.25 * dusk), 0.0, _sleep_dim) + fl * 1.4
+	key_light.light_color = Color("ffd8ad").lerp(Color("ff9a5a"), dusk * 0.75).lerp(Color("c9d3e6"), wet * 0.6) \
 			.lerp(Color("8fa8ff"), _night).lerp(Color("eef2ff"), fl)
-	fill_light.light_energy = lerpf(lerpf(0.48, 0.22, _night) * (1.0 - 0.15 * dark), 0.05, _sleep_dim)
-	fill_light.light_color = Color("b9d4ff").lerp(Color("ffc7a8"), dusk * 0.5).lerp(Color("5a6fd6"), _night)
-	rim_light.light_energy = lerpf(lerpf(0.48, 0.28, _night), 0.03, _sleep_dim)
+	fill_light.light_energy = lerpf(lerpf(0.22, 0.22, _night) * (1.0 - 0.15 * dark), 0.05, _sleep_dim)
+	fill_light.light_color = Color("9cbfff").lerp(Color("ffc7a8"), dusk * 0.5).lerp(Color("5a6fd6"), _night)
+	rim_light.light_energy = lerpf(lerpf(0.22, 0.28, _night), 0.03, _sleep_dim)
 	rim_light.light_color = Color("fff1dd").lerp(Color("ffb27a"), dusk * 0.6).lerp(Color("7f9cff"), _night)
 	# Las lámparas se encienden de noche, pero al DORMIR se apagan (solo lamparita tenue).
 	var lamps := maxf(_night, maxf(dusk * 0.45, dark * 0.35))
 	lamp_light.light_energy = lerpf(lerpf(0.0, 1.3, lamps), 0.16, _sleep_dim)
-	env.ambient_light_energy = lerpf(lerpf(0.38, 0.15, _night) * (1.0 - 0.15 * dark), 0.03, _sleep_dim) + fl * 0.25
+	env.ambient_light_energy = lerpf(lerpf(0.2, 0.15, _night) * (1.0 - 0.15 * dark), 0.03, _sleep_dim) + fl * 0.25
 	# Penumbra nocturna acogedora al dormir: oscuro, pero la cara y la manta se leen suaves.
 	env.adjustment_brightness = lerpf(1.0, 0.50, _sleep_dim)
 	# El cielo del entorno (luz ambiental y reflejos) baja a medianoche profunda: sin
@@ -1757,7 +2128,7 @@ func _apply_light() -> void:
 	var on := bool(Graphics.q()["window_light"])
 	var warm := maxf(smoothstep(0.0, 0.55, _night), dusk)
 	var c := Color("ffdcab").lerp(Color("ff9a5a"), warm).lerp(Color("b8c4d6"), wet * 0.7).lerp(Color("dfe6ff"), fl)
-	var e := 0.58 * (1.0 - smoothstep(0.45, 0.95, _night)) * (1.0 - 0.55 * wet) * (1.0 - 0.4 * dark) + fl * 2.0
+	var e := 0.38 * (1.0 - smoothstep(0.45, 0.95, _night)) * (1.0 - 0.55 * wet) * (1.0 - 0.4 * dark) + fl * 2.0
 	# Al dormir, los focos de ventana también se apagan.
 	e *= 1.0 - _sleep_dim
 	for l in _window_lights:
@@ -1787,6 +2158,6 @@ func set_dance_mode(on: bool, beat_t := 0.0) -> void:
 		if use_lights:
 			dl.light_energy = (0.75 if i == 0 else 0.65) * (pulse if i == 0 else (1.15 - pulse * 0.5))
 	if _pc_mat:
-		_pc_mat.emission_energy_multiplier = lerpf(0.45, 0.95, pulse if on else 0.0)
+		_pc_mat.emission_energy_multiplier = lerpf(0.7, 1.15, pulse if on else 0.0)
 	if _tv_mat:
-		_tv_mat.emission_energy_multiplier = lerpf(0.25, 0.8, pulse if on else 0.0)
+		_tv_mat.emission_energy_multiplier = lerpf(0.55, 1.0, pulse if on else 0.0)

@@ -142,6 +142,7 @@ func _boot() -> void:
 				plants[i].merge(saved_p[i], true)
 	_ball_best = int(data.get("ball_best", 0))
 	settings.merge(data.get("settings", {}), true)
+	_migrate_mh_default()
 	sim.from_dict(data.get("sim", {}))
 	if data.has("saved_at"):
 		sim.catch_up(SaveStore.now_utc() - float(data["saved_at"]))
@@ -239,6 +240,32 @@ func _boot() -> void:
 
 func _name() -> String:
 	return str(names.get(character_id, Catalog.CHARACTERS[character_id]))
+
+
+## v0.11.0: las partidas que aún llevan el conjunto diario inicial plano (camiseta +
+## vaqueros sin personalizar) pasan una sola vez al traje MakeHuman texturizado.
+func _migrate_mh_default() -> void:
+	if int(settings.get("mh_default_migrated", 0)) >= 1:
+		return
+	for id: String in styles:
+		if not (styles[id] is Dictionary):
+			continue
+		var st: Dictionary = styles[id]
+		var sets: Dictionary = st.get("sets", {})
+		if not (sets.get("daily", null) is Dictionary):
+			continue
+		var daily: Dictionary = sets["daily"]
+		var g: String = Catalog.gender_of(id)
+		var colors: Dictionary = daily.get("colors", {}) if daily.get("colors", {}) is Dictionary else {}
+		if str(daily.get("top", "")) == g + "_tee" and str(daily.get("bottom", "")) == g + "_jeans" \
+				and str(daily.get("full_body", "")) == "" and colors.is_empty():
+			daily["full_body"] = g + "_mh_casual1"
+			daily["top"] = ""
+			daily["bottom"] = ""
+			sets["daily"] = daily
+			st["sets"] = sets
+			styles[id] = st
+	settings["mh_default_migrated"] = 1
 
 
 func _spawn_human(id: String) -> void:

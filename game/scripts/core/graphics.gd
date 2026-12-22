@@ -22,19 +22,19 @@ const ORDER := [ULTRA_LOW, LOW, MEDIUM, HIGH]
 const PRESETS := {
 	ULTRA_LOW: {"name": "Ultra Bajo", "fps": 30, "scale": 0.62, "msaa": 0, "shadow": 0, "skin": "lite",
 		"particles": 0.3, "mip_bias": 1.0, "wet_normal": false, "physics_hz": 30.0, "physics_full": false,
-		"glow": false, "soft_shadow": 0, "tonemap": 0, "exposure": 0.92, "contrast": 1.0,
+		"glow": false, "soft_shadow": 0, "tonemap": 0, "exposure": 0.84, "contrast": 1.04,
 		"reflections": false, "spec": 0.25, "wet_spec": 0.15, "window_light": false},
 	LOW: {"name": "Bajo", "fps": 30, "scale": 0.78, "msaa": 0, "shadow": 1024, "skin": "lite",
 		"particles": 0.6, "mip_bias": 0.5, "wet_normal": true, "physics_hz": 60.0, "physics_full": true,
-		"glow": false, "soft_shadow": 0, "tonemap": 1, "exposure": 0.9, "contrast": 1.02,
+		"glow": false, "soft_shadow": 0, "tonemap": 1, "exposure": 0.82, "contrast": 1.08,
 		"reflections": true, "spec": 0.55, "wet_spec": 0.35, "window_light": false},
 	MEDIUM: {"name": "Medio", "fps": 60, "scale": 0.9, "msaa": 0, "shadow": 1024, "skin": "full",
 		"particles": 1.0, "mip_bias": 0.0, "wet_normal": true, "physics_hz": 60.0, "physics_full": true,
-		"glow": true, "soft_shadow": 1, "tonemap": 1, "exposure": 0.88, "contrast": 1.03,
+		"glow": true, "soft_shadow": 1, "tonemap": 1, "exposure": 0.78, "contrast": 1.12,
 		"reflections": true, "spec": 0.75, "wet_spec": 0.5, "window_light": false},
 	HIGH: {"name": "Alto", "fps": 60, "scale": 1.0, "msaa": 0, "shadow": 2048, "skin": "full",
 		"particles": 1.0, "mip_bias": 0.0, "wet_normal": true, "physics_hz": 60.0, "physics_full": true,
-		"glow": false, "soft_shadow": 1, "tonemap": 2, "exposure": 0.84, "contrast": 1.05,
+		"glow": false, "soft_shadow": 1, "tonemap": 2, "exposure": 0.74, "contrast": 1.15,
 		"reflections": true, "spec": 0.9, "wet_spec": 0.85, "window_light": true},
 }
 const FPS_CHOICES := [30, 45, 60]

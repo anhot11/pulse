@@ -228,12 +228,16 @@ func _make_theme() -> Theme:
 	t.default_font = UiKit.font()
 	t.default_font_size = 28
 	t.set_color("font_color", "Label", INK)
+	# Tarjetas crema cálida (no blanco puro): armonizan con la luz rica de la Sala, con un
+	# filo suave y sombra más profunda para despegarse de fondos cálidos oscuros.
 	var card := StyleBoxFlat.new()
-	card.bg_color = CARD
+	card.bg_color = Color(1.0, 0.958, 0.925, 0.93)
 	card.set_corner_radius_all(34)
-	card.shadow_color = Color(0.35, 0.2, 0.12, 0.16)
-	card.shadow_size = 14
-	card.shadow_offset = Vector2(0, 6)
+	card.set_border_width_all(2)
+	card.border_color = Color(0.93, 0.82, 0.73, 0.9)
+	card.shadow_color = Color(0.16, 0.08, 0.04, 0.26)
+	card.shadow_size = 18
+	card.shadow_offset = Vector2(0, 7)
 	card.set_content_margin_all(14)
 	t.set_stylebox("panel", "PanelContainer", card)
 	var btn := StyleBoxFlat.new()
@@ -242,11 +246,14 @@ func _make_theme() -> Theme:
 	btn.set_content_margin_all(18)
 	btn.content_margin_left = 44
 	btn.content_margin_right = 44
-	btn.shadow_color = Color(0.6, 0.25, 0.1, 0.3)
-	btn.shadow_size = 6
+	btn.border_width_bottom = 4
+	btn.border_color = Color("d9532f")
+	btn.shadow_color = Color(0.45, 0.16, 0.06, 0.34)
+	btn.shadow_size = 7
 	btn.shadow_offset = Vector2(0, 5)
 	var btn_p := btn.duplicate() as StyleBoxFlat
 	btn_p.bg_color = Color("e8603f")
+	btn_p.border_width_bottom = 1
 	btn_p.shadow_offset = Vector2(0, 1)
 	t.set_stylebox("normal", "Button", btn)
 	t.set_stylebox("hover", "Button", btn)
@@ -266,9 +273,13 @@ func _build_top_row() -> Control:
 	# Texto único limpio: "Lía · Feliz" (sin la barra gigante de anillos).
 	name_label = Label.new()
 	name_label.add_theme_font_size_override("font_size", 36)
-	name_label.add_theme_color_override("font_color", Color.WHITE)
-	name_label.add_theme_color_override("font_outline_color", Color("d46b56"))
-	name_label.add_theme_constant_override("outline_size", 12)
+	# Blanco con contorno cacao y sombra suave: legible sobre paredes claras y sobre la Sala cálida.
+	name_label.add_theme_color_override("font_color", Color("fffaf5"))
+	name_label.add_theme_color_override("font_outline_color", Color(0.24, 0.14, 0.1, 0.82))
+	name_label.add_theme_constant_override("outline_size", 10)
+	name_label.add_theme_color_override("font_shadow_color", Color(0.1, 0.05, 0.02, 0.38))
+	name_label.add_theme_constant_override("shadow_offset_x", 0)
+	name_label.add_theme_constant_override("shadow_offset_y", 3)
 	name_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(name_label)
 	mood_label = Label.new()
@@ -279,7 +290,15 @@ func _build_top_row() -> Control:
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(spacer)
 	var pill := PanelContainer.new()
-	pill.add_theme_stylebox_override("panel", UiKit.glass(0.86, 26, 8))
+	# Chip de monedas: cristal cacao con filo dorado (contraste alto con cualquier fondo).
+	var pill_sb := UiKit.glass(0.86, 26, 8)
+	pill_sb.bg_color = Color(0.2, 0.13, 0.1, 0.72)
+	pill_sb.set_border_width_all(2)
+	pill_sb.border_color = Color(1.0, 0.8, 0.36, 0.6)
+	pill_sb.shadow_color = Color(0.1, 0.05, 0.02, 0.3)
+	pill_sb.content_margin_left = 12
+	pill_sb.content_margin_right = 14
+	pill.add_theme_stylebox_override("panel", pill_sb)
 	var pill_box := HBoxContainer.new()
 	pill_box.add_theme_constant_override("separation", 6)
 	var coin := TextureRect.new()
@@ -289,6 +308,9 @@ func _build_top_row() -> Control:
 	coin.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	coins_label = Label.new()
 	coins_label.add_theme_font_size_override("font_size", 28)
+	coins_label.add_theme_color_override("font_color", Color("ffe6a6"))
+	coins_label.add_theme_color_override("font_outline_color", Color(0.16, 0.09, 0.05, 0.6))
+	coins_label.add_theme_constant_override("outline_size", 4)
 	coins_label.custom_minimum_size.x = 42
 	pill_box.add_child(coin)
 	pill_box.add_child(coins_label)
@@ -1047,6 +1069,7 @@ func _build_room_bar() -> PanelContainer:
 	room_label.custom_minimum_size.x = 230
 	room_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	room_label.add_theme_font_size_override("font_size", 32)
+	room_label.add_theme_color_override("font_color", Color("3f2e29"))
 	row.add_child(left)
 	row.add_child(room_label)
 	row.add_child(right)
@@ -1061,10 +1084,17 @@ func _arrow_button(tex: Texture2D, flip: bool) -> Button:
 	b.custom_minimum_size = Vector2(76, 64)
 	b.focus_mode = Control.FOCUS_NONE
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color("ff9a76")
+	sb.bg_color = Color("ff8f68")
 	sb.set_corner_radius_all(32)
+	sb.border_width_bottom = 3
+	sb.border_color = Color("d9623f")
+	sb.shadow_color = Color(0.45, 0.16, 0.06, 0.28)
+	sb.shadow_size = 5
+	sb.shadow_offset = Vector2(0, 3)
 	var sb_p := sb.duplicate() as StyleBoxFlat
 	sb_p.bg_color = Color("e87a56")
+	sb_p.border_width_bottom = 1
+	sb_p.shadow_offset = Vector2(0, 1)
 	for st in ["normal", "hover", "focus", "disabled"]:
 		b.add_theme_stylebox_override(st, sb)
 	b.add_theme_stylebox_override("pressed", sb_p)
