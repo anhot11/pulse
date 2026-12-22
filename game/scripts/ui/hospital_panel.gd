@@ -13,9 +13,17 @@ var _name: LineEdit
 
 
 func _ready() -> void:
-	add_theme_stylebox_override("panel", UiKit.glass(0.86, 32, 16))
+	# Tarjeta crema cálida con filo suave y sombra profunda, igual que las del HUD.
+	var card := UiKit.glass(0.94, 34, 18)
+	card.bg_color = Color(1.0, 0.958, 0.925, 0.94)
+	card.set_border_width_all(2)
+	card.border_color = Color(0.93, 0.82, 0.73, 0.9)
+	card.shadow_color = Color(0.16, 0.08, 0.04, 0.26)
+	card.shadow_size = 18
+	card.shadow_offset = Vector2(0, 7)
+	add_theme_stylebox_override("panel", card)
 	_box = VBoxContainer.new()
-	_box.add_theme_constant_override("separation", 10)
+	_box.add_theme_constant_override("separation", 9)
 	add_child(_box)
 	visible = false
 
@@ -78,6 +86,32 @@ func _keep_typed_name() -> void:
 		identity["name"] = _name.text.strip_edges()
 
 
+## Chip con el relieve del HUD: base más oscura que se hunde al pulsar.
+func _chip(text: String, on: bool, cb: Callable, color := UiKit.CORAL) -> Button:
+	var b := UiKit.chip(text, on, cb, color)
+	var sb := b.get_theme_stylebox("normal") as StyleBoxFlat
+	var edge := color.darkened(0.22) if on else Color("dcc6b6")
+	sb.set_border_width_all(0)
+	sb.border_width_bottom = 4
+	sb.border_color = edge
+	sb.shadow_color = Color(0.35, 0.18, 0.08, 0.2)
+	sb.shadow_size = 5
+	sb.shadow_offset = Vector2(0, 3)
+	var sp := b.get_theme_stylebox("pressed") as StyleBoxFlat
+	sp.set_border_width_all(0)
+	sp.border_width_bottom = 1
+	sp.border_color = edge
+	return b
+
+
+## Rótulo de sección en tinta cacao (más legible que el gris sobre crema).
+func _section(text: String) -> Label:
+	var l := UiKit.small(text)
+	l.add_theme_font_size_override("font_size", 22)
+	l.add_theme_color_override("font_color", Color(UiKit.INK, 0.82))
+	return l
+
+
 func _fill() -> void:
 	UiKit.clear(_box)
 	_box.add_child(UiKit.title("¡Ha nacido!", 38))
@@ -86,10 +120,10 @@ func _fill() -> void:
 	_box.add_child(sub)
 	var g := str(identity.get("gender", "f"))
 	var gr := UiKit.grid(2)
-	gr.add_child(UiKit.chip("Niña", g == "f", func() -> void: pick("gender", "f"), Color("f08aa8")))
-	gr.add_child(UiKit.chip("Niño", g == "m", func() -> void: pick("gender", "m"), Color("6fa8dc")))
+	gr.add_child(_chip("Niña", g == "f", func() -> void: pick("gender", "f"), Color("f08aa8")))
+	gr.add_child(_chip("Niño", g == "m", func() -> void: pick("gender", "m"), Color("6fa8dc")))
 	_box.add_child(gr)
-	_box.add_child(UiKit.small("Tono de piel"))
+	_box.add_child(_section("Tono de piel"))
 	var sk := UiKit.grid(6)
 	for i in Wardrobe.SKIN_TONES.size():
 		var b := UiKit.swatch(Wardrobe.skin_preview(i).to_html(false), int(identity.get("skin", 1)) == i,
@@ -99,21 +133,21 @@ func _fill() -> void:
 	_box.add_child(sk)
 	var opts := bases(g)
 	if opts.size() > 1:
-		_box.add_child(UiKit.small("Modelo"))
+		_box.add_child(_section("Modelo"))
 		var br := UiKit.grid(opts.size())
 		for cid: String in opts:
-			br.add_child(UiKit.chip(str(Catalog.CHARACTERS[cid]), identity.get("base", "") == cid,
+			br.add_child(_chip(str(Catalog.CHARACTERS[cid]), identity.get("base", "") == cid,
 				func() -> void: pick("base", cid)))
 		_box.add_child(br)
-	_box.add_child(UiKit.small("Ojos"))
+	_box.add_child(_section("Ojos"))
 	var ey := UiKit.grid(7)
 	for c: String in Wardrobe.EYE_COLORS:
 		ey.add_child(UiKit.swatch(c, str(identity.get("eyes", "natural")) == c, func() -> void: pick("eyes", c),
 			Vector2(74, 52)))
 	_box.add_child(ey)
-	_box.add_child(UiKit.small("Nombre"))
+	_box.add_child(_section("Nombre"))
 	_name = UiKit.line_edit(str(identity.get("name", "")))
 	_box.add_child(_name)
-	var go := UiKit.chip("Confirmar", true, confirm, Color("4caf7a"))
+	var go := _chip("Confirmar", true, confirm, Color("4caf7a"))
 	go.add_theme_font_size_override("font_size", 32)
 	_box.add_child(go)

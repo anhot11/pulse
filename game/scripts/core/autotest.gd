@@ -145,6 +145,7 @@ func _run() -> void:
 		_fail("el conjunto diario inicial no es el traje MakeHuman (full_body=%s)" % start_outfit)
 	await _shot("01_sala")
 	await _check_hud_and_weather()
+	await _check_quests()
 
 	# Toques por zona: cada región del cuerpo responde distinto y los brazos nunca
 	# atraviesan el torso.
@@ -349,6 +350,15 @@ func _run() -> void:
 	# Deja terminar la reacción antes de seguir (dormir, ducha…).
 	await _wait(1.4)
 	main._on_wardrobe("hair_color", "natural")
+	# «Sorpréndeme»: siempre un conjunto válido; después se restaura el estilo exacto.
+	var style0: Dictionary = main.human.style.duplicate(true)
+	for i in 6:
+		main._on_wardrobe("random", null)
+		_check_outfit("sorpresa:%d" % i)
+		await _wait(0.05)
+	main.human.apply_style(style0, main.wr_set)
+	main.styles[main.character_id] = style0.duplicate(true)
+	main._refresh_wardrobe()
 	# El armario no obliga a vestirse de calle: se puede salir en bañador.
 	main._on_wardrobe("set", "swim")
 	main._on_wardrobe("close", null)
@@ -510,8 +520,14 @@ func _check_patio_and_living() -> void:
 	main.plants[1]["growth"] = 2.2
 	main.plants[1]["water"] = 0.5
 	var coins_h0: int = main.sim.coins
+	var quest_h0 := _quest_claimed("harvest_1")
 	main.on_plant_action(1, "harvest")
 	var gained: int = main.sim.coins - coins_h0
+	# La primera cosecha del día cumple además su misión: su premio se descuenta aparte.
+	if not _quest_claimed("harvest_1"):
+		_fail("cosechar no cumple la misión harvest_1")
+	elif not quest_h0:
+		gained -= int(Catalog.quest("harvest_1")["reward"])
 	_metrics["harvest_coins"] = gained
 	if int(main.plants[1]["stage"]) != 0 or float(main.plants[1]["growth"]) != 0.0:
 		_fail("la maceta no se vacía al cosechar (stage %d)" % int(main.plants[1]["stage"]))
@@ -585,6 +601,15 @@ func _check_patio_and_living() -> void:
 		_metrics["brick_state"] = str(brick.state)
 		if str(brick.state) not in ["play", "serve", "clear"]:
 			_fail("Pulse Brick no se juega tras sacar (%s)" % str(brick.state))
+		# Niveles: muro 3x6, tablero y pirámide.
+		var left: Array[int] = []
+		for lv: int in [1, 2, 3]:
+			brick.level = lv
+			brick._reset_bricks()
+			left.append(brick.bricks_left())
+		_metrics["brick_levels"] = left
+		if left[0] != 18 or left[1] != 12 or left[2] != 12:
+			_fail("los niveles de Pulse Brick no tienen sus ladrillos (%s)" % str(left))
 	main.close_immersive()
 	if brick != null and is_instance_valid(brick) and str(brick.state) != "idle":
 		_fail("Pulse Brick sigue en marcha al cerrar la PC (%s)" % str(brick.state))
@@ -618,6 +643,10 @@ func _check_patio_and_living() -> void:
 	if main.hud.top_row.visible or not main.hud.slots_overlay.visible:
 		_fail("al abrir tragaperras no se oculta el HUD")
 	await _shot("03f_tragaperras_dia")
+	main.hud.slots_overlay.show_paytable(true)
+	await _wait(0.2)
+	await _shot("03f2_tragaperras_premios")
+	main.hud.slots_overlay.show_paytable(false)
 	main.hud.slots_overlay.set_pack("night")
 	await _wait(0.25)
 	await _shot("03g_tragaperras_noche")
@@ -638,6 +667,42 @@ func _check_patio_and_living() -> void:
 	main.close_immersive()
 	if main.mode != "main" or main.human.action != "":
 		_fail("al salir del baile no vuelve al modo normal")
+
+
+func _quest_claimed(qid: String) -> bool:
+	var q: Dictionary = main._quest_state()
+	return bool((q["claimed"] as Dictionary).get(qid, false))
+
+
+## Misiones del día: progreso, cobro automático único y reinicio al cambiar de fecha.
+## Deja las monedas y las misiones como estaban.
+func _check_quests() -> void:
+	var coins0: int = main.sim.coins
+	var saved: Dictionary = (main._quest_state() as Dictionary).duplicate(true)
+	var reward: int = int(Catalog.quest("gym_3")["reward"])
+	# Un día anterior ya cobrado se reinicia solo.
+	main.settings["quests"] = {"day": "2000-01-01", "progress": {"gym_3": 3}, "claimed": {"gym_3": true}}
+	if _quest_claimed("gym_3"):
+		_fail("las misiones no se reinician al cambiar de día")
+	main.quest_progress("gym_3", 2)
+	if main.sim.coins != coins0 or _quest_claimed("gym_3"):
+		_fail("la misión del gym se cobra antes de completarse")
+	main.quest_progress("gym_3")
+	main.quest_progress("gym_3")
+	var paid: int = main.sim.coins - coins0
+	_metrics["quest_paid"] = paid
+	if paid != reward or not _quest_claimed("gym_3"):
+		_fail("la misión del gym no paga $%d una sola vez (pagó $%d)" % [reward, paid])
+	main.hud.open_quests(true)
+	await _wait(0.4)
+	if not main.hud.quests_panel.visible:
+		_fail("el panel de misiones no se abre")
+	await _shot("01d_misiones")
+	main.hud.open_quests(false)
+	main.sim.coins = coins0
+	main.settings["quests"] = saved
+	main._refresh_quests()
+	main.hud.update_state(main.sim)
 
 
 ## El personaje (cabeza y pelvis) dentro de la pantalla en esa captura.

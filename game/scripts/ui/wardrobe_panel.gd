@@ -14,6 +14,7 @@ const TABS := [["hair", "hair", "Peinado"], ["top", "shirt", "Arriba"], ["bottom
 ## Eventos que nunca ofrece el armario (identidad fijada en el hospital).
 const LOCKED := ["skin", "eyes", "gender", "base"]
 const HEIGHT := 340.0
+const GOLD := Color("ffc95c")
 
 var _tab := "hair"
 var _st := {}  # estado preparado por main (_wr_state)
@@ -110,6 +111,13 @@ func _fill() -> void:
 		c.size_flags_horizontal = Control.SIZE_FILL
 		c.add_theme_font_size_override("font_size", 21)
 		_head.add_child(c)
+	var rnd := UiKit.chip("Sorpréndeme", true, _emit("random", null), GOLD)
+	rnd.size_flags_horizontal = Control.SIZE_SHRINK_END
+	rnd.tooltip_text = "Conjunto al azar"
+	rnd.add_theme_font_size_override("font_size", 20)
+	for k: String in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+		rnd.add_theme_color_override(k, UiKit.INK)
+	_head.add_child(rnd)
 	UiKit.clear(_body)
 	var style: Dictionary = _st.get("style", {})
 	var g: String = _st.get("gender", "f")
@@ -144,10 +152,22 @@ func _fill() -> void:
 		_:
 			var slot := _tab
 			var worn2: Array = _st.get("worn_slot", {}).get(slot, [])
+			var ids: Array[String] = Wardrobe.for_slot(slot, g)
+			if slot == "full_body":
+				# Los trajes MakeHuman reales van primero, en su sección y con distintivo.
+				_body.add_child(_section("Trajes reales MH"))
+				var mg := UiKit.grid(3)
+				for id: String in ids:
+					if str(Wardrobe.item(id)["kind"]) == "mh":
+						mg.add_child(_mh_tile(id, id in worn2))
+				_body.add_child(mg)
+				_body.add_child(_section("Más conjuntos"))
 			var gr := UiKit.grid(3)
 			if slot != "underwear":
 				gr.add_child(_tile("Nada", worn2.is_empty(), _emit("clear_slot", slot), Color("b9a79f")))
-			for id: String in Wardrobe.for_slot(slot, g):
+			for id: String in ids:
+				if slot == "full_body" and str(Wardrobe.item(id)["kind"]) == "mh":
+					continue
 				gr.add_child(_tile(str(Wardrobe.item(id)["name"]), id in worn2, _emit("equip", id)))
 			_body.add_child(gr)
 
@@ -158,6 +178,43 @@ func _tile(text: String, on: bool, cb: Callable, color := UiKit.CORAL) -> Button
 	b.add_theme_font_size_override("font_size", 21)
 	b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	b.custom_minimum_size = Vector2(0, 64)
+	return b
+
+
+func _section(text: String) -> Label:
+	var l := UiKit.small(text)
+	l.add_theme_font_size_override("font_size", 20)
+	l.add_theme_color_override("font_color", Color(UiKit.INK, 0.8))
+	return l
+
+
+## Ficha de traje MakeHuman: fondo y filo dorados con la etiqueta «MH» en la esquina.
+func _mh_tile(id: String, on: bool) -> Button:
+	var title := str(Wardrobe.item(id)["name"]).replace(" MH", "")
+	var b := _tile(title, on, _emit("equip", id))
+	if not on:
+		for st: String in ["normal", "pressed"]:
+			var sb := b.get_theme_stylebox(st) as StyleBoxFlat
+			sb.bg_color = Color("fff0cf") if st == "normal" else Color("ffe3a8")
+			sb.set_border_width_all(2)
+			sb.border_color = GOLD
+	var tag := Label.new()
+	tag.text = "MH"
+	tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tag.add_theme_font_size_override("font_size", 14)
+	tag.add_theme_color_override("font_color", UiKit.INK)
+	var tsb := StyleBoxFlat.new()
+	tsb.bg_color = GOLD
+	tsb.set_corner_radius_all(8)
+	tsb.content_margin_left = 6
+	tsb.content_margin_right = 6
+	tag.add_theme_stylebox_override("normal", tsb)
+	tag.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	tag.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	tag.offset_left = -6
+	tag.offset_right = -6
+	tag.offset_top = 4
+	b.add_child(tag)
 	return b
 
 

@@ -95,12 +95,21 @@ var _windows: Array[ShaderMaterial] = []
 ## Todo lo que muestra el exterior: ventanas y fondo del porche.
 var _skies: Array[ShaderMaterial] = []
 var _grass_mat: ShaderMaterial
+## Bombillas y pantallas solo emisivas (sin luz dinámica): energía "day"/"night" y brillo
+## que conservan al dormir ("sleep"), en metadatos; las regula _apply_light().
+var _glow_mats: Array[StandardMaterial3D] = []
+## Resplandores falsos (quad aditivo radial) junto a esas bombillas: alfa de día y noche.
+var _halo_mats: Array[StandardMaterial3D] = []
+var _fireflies: CPUParticles3D
 ## Cielo del entorno (luz ambiental y reflejos): se oscurece de noche y al dormir.
 var _sky_mat: ProceduralSkyMaterial
 var _lamp_mats: Array[StandardMaterial3D] = []
 var _cover := 0.0
 var _blanket_x0 := -0.45
 var _blanket_fold: Node3D
+var _blanket_flat := 1.0  # 1 = cama vacía: edredón desinflado a los pies
+var _lamp_home := Vector3.ZERO  # luz de la mesita: sitio normal y sitio al dormir
+var _lamp_sleep := Vector3.ZERO
 var _closet_open := 0.0
 var _closet_goal := 0.0
 
@@ -213,6 +222,8 @@ const SKY_ENV_GROUND_BOTTOM := Color("6b4a3a")
 const SKY_ENV_GROUND_HORIZON := Color("e8c2a4")
 const MIDNIGHT_DEEP := Color("060918")
 const MIDNIGHT_HORIZON := Color("0a0f24")
+const SLEEP_INDIGO := Color("2a3a6e")
+const SLEEP_BLUE := Color("4159a8")
 
 
 func _build_environment() -> void:
@@ -301,8 +312,25 @@ func _process(delta: float) -> void:
 		var k := smoothstep(0.0, 1.0, _closet_open)
 		for i in closet_doors.size():
 			closet_doors[i].rotation.y = (-1.0 if i == 0 else 1.0) * k * deg_to_rad(105.0)
+	_breathe_blanket(delta)
 	_update_puddles(delta)
 	_update_sky_events(delta)
+
+
+## El edredón sube y baja unos milímetros con la respiración de quien duerme; con la cama
+## vacía se desinfla a los pies (sin cuerpo debajo no debe quedar como un túnel).
+func _breathe_blanket(delta: float) -> void:
+	if blanket == null:
+		return
+	var used := _cover > 0.01 or (watch is Human and (watch as Human).lying)
+	_blanket_flat = move_toward(_blanket_flat, 0.0 if used else 1.0, delta * 1.4)
+	var k := lerpf(1.0, 0.42, smoothstep(0.0, 1.0, _blanket_flat))
+	if _sleep_dim > 0.0 and watch is Human:
+		k += 0.02 * _sleep_dim * (0.5 + 0.5 * (watch as Human).breath_level())
+	if not is_equal_approx(blanket.scale.y, k):
+		# Escala respecto a la superficie del colchón, no al suelo.
+		blanket.scale.y = k
+		blanket.position.y = MATTRESS_TOP * (1.0 - k)
 
 
 func open_closet(on: bool) -> void:
@@ -379,6 +407,156 @@ func _sphere(r: float, mat: Material, pos: Vector3, scale_v := Vector3.ONE, pare
 	var mi := _add(s, mat, pos, parent)
 	mi.scale = scale_v
 	return mi
+
+
+# Mallas combinadas: muchas piezas estáticas del mismo material en UNA llamada de dibujo.
+# Se acumulan en un SurfaceTool (m_*) y se cierran con _merged(). Las usa también Hospital.
+
+static func m_new() -> SurfaceTool:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	return st
+
+
+static func m_box(st: SurfaceTool, size: Vector3, pos: Vector3, rot := Vector3.ZERO) -> void:
+	var b := BoxMesh.new()
+	b.size = size
+	st.append_from(b, 0, Transform3D(Basis.from_euler(rot), pos))
+
+
+static func m_cyl(st: SurfaceTool, r_top: float, r_bot: float, h: float, pos: Vector3, rot := Vector3.ZERO, seg := 10) -> void:
+	var c := CylinderMesh.new()
+	c.top_radius = r_top
+	c.bottom_radius = r_bot
+	c.height = h
+	c.radial_segments = seg
+	c.rings = 1
+	st.append_from(c, 0, Transform3D(Basis.from_euler(rot), pos))
+
+
+static func m_sphere(st: SurfaceTool, r: float, pos: Vector3, tall := 1.0, seg := 10) -> void:
+	var s := SphereMesh.new()
+	s.radius = r
+	s.height = r * 2.0 * tall
+	s.radial_segments = seg
+	s.rings = maxi(int(seg / 2.0), 4)
+	st.append_from(s, 0, Transform3D(Basis.IDENTITY, pos))
+
+
+## Aro (perfil redondo) alrededor del eje Y antes de aplicar `rot`.
+static func m_ring(st: SurfaceTool, r_in: float, r_out: float, pos: Vector3, rot := Vector3.ZERO, seg := 24) -> void:
+	var t := TorusMesh.new()
+	t.inner_radius = r_in
+	t.outer_radius = r_out
+	t.rings = seg
+	t.ring_segments = 8
+	st.append_from(t, 0, Transform3D(Basis.from_euler(rot), pos))
+
+
+## Varilla recta entre dos puntos cualesquiera (cables, barrotes, tallos).
+static func m_rod(st: SurfaceTool, a: Vector3, b: Vector3, r: float, seg := 5) -> void:
+	var d := b - a
+	var l := d.length()
+	if l < 0.0001:
+		return
+	var y := d / l
+	var x := y.cross(Vector3.BACK if absf(y.z) < 0.9 else Vector3.RIGHT).normalized()
+	var c := CylinderMesh.new()
+	c.top_radius = r
+	c.bottom_radius = r
+	c.height = l
+	c.radial_segments = seg
+	c.rings = 1
+	st.append_from(c, 0, Transform3D(Basis(x, y, x.cross(y)), (a + b) * 0.5))
+
+
+## Marco shaker en relieve mirando a +Z; `center.z` es el plano del mueble.
+static func m_shaker(st: SurfaceTool, center: Vector3, w: float, h: float, rail := 0.05, depth := 0.014) -> void:
+	for s: float in [-1.0, 1.0]:
+		m_box(st, Vector3(w, rail, depth), center + Vector3(0, s * (h - rail) * 0.5, depth * 0.5))
+		m_box(st, Vector3(rail, h - rail * 2.0, depth), center + Vector3(s * (w - rail) * 0.5, 0, depth * 0.5))
+
+
+## Tirador de barra (horizontal o vertical) con sus dos apoyos; `pos.z` = plano del mueble.
+static func m_handle(st: SurfaceTool, pos: Vector3, l: float, vertical := false) -> void:
+	var axis := Vector3.UP if vertical else Vector3.RIGHT
+	var out := Vector3(0, 0, 0.03)
+	m_rod(st, pos + out - axis * l * 0.5, pos + out + axis * l * 0.5, 0.006, 8)
+	for s: float in [-0.36, 0.36]:
+		m_rod(st, pos + axis * l * s, pos + out + axis * l * s, 0.005, 6)
+
+
+## Cortina de lino de pliegues alternos, colgada de y_top.
+static func m_curtain(st: SurfaceTool, x: float, y_top: float, h: float, z: float, folds := 5, step := 0.036) -> void:
+	for k in folds:
+		m_cyl(st, 0.024, 0.031, h, Vector3(x + (float(k) - float(folds - 1) * 0.5) * step, y_top - h * 0.5, z + float(k % 2) * 0.016), Vector3.ZERO, 10)
+
+
+## Cable combado con casquillos y bombillas colgando (el cable y las bombillas llevan
+## materiales distintos: van a mallas separadas).
+static func m_string_lights(cable: SurfaceTool, bulbs: SurfaceTool, a: Vector3, b: Vector3, sag: float, count: int, r: float) -> void:
+	var steps := count * 2
+	var prev := a
+	for i in range(1, steps + 1):
+		var t := float(i) / float(steps)
+		var p := a.lerp(b, t) - Vector3(0, sag * 4.0 * t * (1.0 - t), 0)
+		m_rod(cable, prev, p, maxf(r * 0.16, 0.0028), 4)
+		if i % 2 == 1:
+			m_cyl(cable, r * 0.42, r * 0.5, r * 0.9, p - Vector3(0, r * 0.45, 0), Vector3.ZERO, 6)
+			m_sphere(bulbs, r, p - Vector3(0, r * 1.8, 0), 1.2, 8)
+		prev = p
+
+
+func _merged(st: SurfaceTool, mat: Material, parent: Node = null, shadow := true) -> MeshInstance3D:
+	var mi := _add(st.commit(), mat, Vector3.ZERO, parent)
+	if not shadow:
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return mi
+
+
+## Material emisivo regulado por _apply_light(): energía de día, de noche y fracción que
+## queda encendida al dormir.
+func _glow_mat(c: Color, emission: Color, day: float, night: float, sleep_k := 0.12) -> StandardMaterial3D:
+	var m := _mat(c, 0.55)
+	m.emission_enabled = true
+	m.emission = emission
+	m.emission_energy_multiplier = day
+	m.set_meta("day", day)
+	m.set_meta("night", night)
+	m.set_meta("sleep", sleep_k)
+	_glow_mats.append(m)
+	return m
+
+
+## Charco de luz falso sobre una pared (mira a +Z): quad aditivo, sin luz dinámica.
+func _halo(pos: Vector3, size: Vector2, c: Color, day: float, night: float) -> MeshInstance3D:
+	if _halo_tex == null:
+		_halo_tex = Fx.radial_texture(64, 1.8)
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.albedo_texture = _halo_tex
+	m.albedo_color = Color(c.r, c.g, c.b, day)
+	m.set_meta("day", day)
+	m.set_meta("night", night)
+	_halo_mats.append(m)
+	var q := QuadMesh.new()
+	q.size = size
+	var mi := _add(q, m, pos)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return mi
+
+
+static var _halo_tex: ImageTexture
+
+
+## Moldura de techo oscura en la pared del fondo (la misma línea que en la Sala).
+func _crown(cx: float) -> void:
+	var st := m_new()
+	m_box(st, Vector3(HALF * 2.0, 0.09, 0.05), Vector3(cx, 3.25, BACK_Z + 0.025))
+	m_box(st, Vector3(HALF * 2.0, 0.025, 0.08), Vector3(cx, 3.19, BACK_Z + 0.04))
+	_merged(st, _mat(Color("543929"), 0.55))
 
 
 ## Carga un modelo .glb opcional de game/assets/props/, lo autoescala a `target_h` metros
@@ -635,6 +813,21 @@ func _build_bath(cx: float) -> void:
 		_box(Vector3(0.05, 0.05, 1.0), white, Vector3(cx + s * 0.55, 0.025, -0.08))
 	_box(Vector3(1.1, 0.05, 0.05), white, Vector3(cx, 0.025, 0.42))
 	_cyl(0.035, 0.035, 0.012, chrome, Vector3(cx, 0.014, -0.08))
+	# Película de agua bajo el chorro: charco de borde difuso, muy pulido (recoge el
+	# reflejo de la sonda), con dos charquitos sueltos al lado.
+	var film := StandardMaterial3D.new()
+	film.albedo_color = Color(0.62, 0.8, 0.9, 0.5)
+	film.albedo_texture = Fx.radial_texture(64, 0.55)
+	film.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	film.roughness = 0.04
+	film.metallic_specular = 0.95
+	var puddles := m_new()
+	for e: Array in [[Vector3(0.0, 0.0134, -0.1), Vector2(0.94, 0.8)], [Vector3(0.36, 0.0142, 0.24), Vector2(0.24, 0.17)],
+			[Vector3(-0.38, 0.0142, 0.18), Vector2(0.2, 0.22)]]:
+		var pm := PlaneMesh.new()
+		pm.size = e[1] as Vector2
+		puddles.append_from(pm, 0, Transform3D(Basis.IDENTITY, Vector3(cx, 0, 0) + (e[0] as Vector3)))
+	_merged(puddles, film, null, false)
 	# Mampara lateral de cristal.
 	var glass := StandardMaterial3D.new()
 	glass.albedo_color = Color(0.85, 0.95, 1.0, 0.18)
@@ -642,10 +835,64 @@ func _build_bath(cx: float) -> void:
 	glass.roughness = 0.05
 	glass.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_box(Vector3(0.02, 2.0, 0.95), glass, Vector3(cx - 0.8, 1.02, -0.1))
-	_box(Vector3(0.03, 2.0, 0.03), chrome, Vector3(cx - 0.8, 1.02, 0.37))
+	# Perfilería loft negra mate: marco grueso y cuadrícula fina sobre el cristal, y el
+	# mismo filo negro rematando la pared alicatada.
+	var black := _mat(Color("1f2022"), 0.62, 0.25)
+	var gx := cx - 0.8
+	var grid := m_new()
+	for gz: float in [-0.56, 0.37]:
+		m_box(grid, Vector3(0.036, 2.06, 0.036), Vector3(gx, 1.03, gz))
+	for gy: float in [0.03, 2.045]:
+		m_box(grid, Vector3(0.036, 0.036, 0.93), Vector3(gx, gy, -0.095))
+	for gz: float in [-0.25, 0.06]:
+		m_box(grid, Vector3(0.026, 2.0, 0.014), Vector3(gx, 1.03, gz))
+	for gy: float in [0.53, 1.03, 1.53]:
+		m_box(grid, Vector3(0.026, 0.014, 0.93), Vector3(gx, gy, -0.095))
+	for ex: float in [-0.805, 0.805]:
+		m_box(grid, Vector3(0.022, 2.32, 0.115), Vector3(cx + ex, 1.16, -0.62))
+	m_box(grid, Vector3(1.632, 0.022, 0.115), Vector3(cx, 2.31, -0.62))
+	# Nicho de ducha: marco negro, fondo salvia y balda de roble con dos frascos.
+	var nc := Vector3(cx - 0.36, 1.36, -0.57)
+	for s: float in [-1.0, 1.0]:
+		m_box(grid, Vector3(0.012, 0.36, 0.1), nc + Vector3(s * 0.134, 0, 0.05))
+		m_box(grid, Vector3(0.28, 0.012, 0.1), nc + Vector3(0, s * 0.174, 0.05))
+	_merged(grid, black)
+	_box(Vector3(0.258, 0.338, 0.006), _mat(Color("6f9a8d"), 0.4), nc + Vector3(0, 0, 0.004))
+	_box(Vector3(0.256, 0.014, 0.092), _mat(Color("b98a5c"), 0.6), nc + Vector3(0, -0.161, 0.05))
+	var bottle_cols: Array[Color] = [Color("f1e6d0"), Color("9db59a")]
+	var pumps := m_new()
+	var labels := m_new()
+	for i in 2:
+		var bh: float = 0.17 if i == 0 else 0.14
+		var bp := nc + Vector3(-0.055 + float(i) * 0.115, -0.154, 0.052)
+		_cyl(0.033, 0.035, bh, _mat(bottle_cols[i], 0.38), bp + Vector3(0, bh * 0.5, 0), null, 16)
+		m_cyl(pumps, 0.012, 0.016, 0.022, bp + Vector3(0, bh + 0.011, 0), Vector3.ZERO, 10)
+		m_cyl(pumps, 0.004, 0.004, 0.03, bp + Vector3(0, bh + 0.034, 0), Vector3.ZERO, 6)
+		m_box(pumps, Vector3(0.014, 0.008, 0.042), bp + Vector3(0, bh + 0.05, 0.012))
+		m_box(labels, Vector3(0.034, 0.05, 0.002), bp + Vector3(0, bh * 0.48, 0.0345))
+	_merged(pumps, black, null, false)
+	_merged(labels, _mat(Color("fbf6ea"), 0.8), null, false)
 	# Columna de ducha: barra vertical, brazo y rociador con agujeros.
 	_cyl(0.014, 0.014, 2.05, chrome, Vector3(cx + 0.42, 1.03, -0.55))
 	_cyl(0.03, 0.03, 0.12, chrome, Vector3(cx + 0.42, 1.0, -0.53))
+	# Grifería termostática: barra horizontal con un mando moleteado en cada extremo (caudal
+	# y temperatura), anillo de tope y marcas fría y caliente.
+	var tap := Vector3(cx + 0.42, 1.0, -0.505)
+	var across := Vector3(0, 0, PI * 0.5)
+	var valve := m_new()
+	m_cyl(valve, 0.021, 0.021, 0.19, tap, across, 20)
+	for s: float in [-1.0, 1.0]:
+		m_cyl(valve, 0.024, 0.024, 0.008, tap + Vector3(s * 0.093, 0, 0), across, 20)
+		m_cyl(valve, 0.027, 0.027, 0.036, tap + Vector3(s * 0.119, 0, 0), across, 20)
+		for k in 10:
+			var ka := TAU * float(k) / 10.0
+			m_rod(valve, tap + Vector3(s * 0.104, cos(ka) * 0.027, sin(ka) * 0.027), tap + Vector3(s * 0.134, cos(ka) * 0.027, sin(ka) * 0.027), 0.0032, 5)
+		m_sphere(valve, 0.0245, tap + Vector3(s * 0.135, 0, 0), 1.0, 14)
+		# Racores a la pared.
+		m_cyl(valve, 0.017, 0.022, 0.05, tap + Vector3(s * 0.06, 0, -0.035), Vector3(PI * 0.5, 0, 0), 14)
+	_merged(valve, chrome)
+	for s: float in [-1.0, 1.0]:
+		_sphere(0.0048, _mat(Color("e0524a") if s < 0.0 else Color("4a8fe0"), 0.4), tap + Vector3(s * 0.119, 0.0135, 0.0275), Vector3.ONE, null)
 	var arm := _cyl(0.012, 0.012, 0.6, chrome, Vector3(cx + 0.21, 2.06, -0.38))
 	arm.rotation = Vector3(0, -atan2(0.42, 0.34), PI * 0.5)
 	shower_head = Node3D.new()
@@ -656,23 +903,57 @@ func _build_bath(cx: float) -> void:
 	face.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	# Lavabo con espejo y grifo.
 	var sx := cx + 1.2
-	_box(Vector3(0.7, 0.75, 0.45), _mat(Color("c6a27f"), 0.6), Vector3(sx, 0.375, BACK_Z + 0.25))
-	_box(Vector3(0.62, 0.06, 0.42), white, Vector3(sx, 0.78, BACK_Z + 0.25))
+	var brass := _mat(Color("c9a64a"), 0.3, 0.85)
+	# Mueble acanalado de roble cálido: zócalo remetido, listones de media caña y tiradores.
+	# Emisión propia mínima: rebote de los apliques, para que no se hunda en la sombra.
+	var oak := _glow_mat(Color("d6a676"), Color("8f6038"), 0.75, 0.42)
+	_box(Vector3(0.64, 0.08, 0.38), _mat(Color("3b2a20"), 0.7), Vector3(sx, 0.04, BACK_Z + 0.23))
+	_box(Vector3(0.7, 0.67, 0.45), oak, Vector3(sx, 0.415, BACK_Z + 0.25))
+	var flutes := m_new()
+	for i in 24:
+		var side := -1.0 if i < 12 else 1.0
+		m_cyl(flutes, 0.0132, 0.0132, 0.6, Vector3(sx - 0.328 + float(i) * 0.0278 + side * 0.004, 0.42, BACK_Z + 0.474), Vector3.ZERO, 8)
+	m_box(flutes, Vector3(0.7, 0.022, 0.03), Vector3(sx, 0.738, BACK_Z + 0.474))
+	m_box(flutes, Vector3(0.7, 0.022, 0.03), Vector3(sx, 0.105, BACK_Z + 0.474))
+	_merged(flutes, oak)
+	var fittings := m_new()
+	for s: float in [-1.0, 1.0]:
+		m_handle(fittings, Vector3(sx + s * 0.036, 0.5, BACK_Z + 0.482), 0.16, true)
+	_box(Vector3(0.74, 0.05, 0.48), white, Vector3(sx, 0.775, BACK_Z + 0.26))
 	_sphere(0.2, white, Vector3(sx, 0.8, BACK_Z + 0.28), Vector3(1.0, 0.35, 0.8))
 	_cyl(0.012, 0.012, 0.16, chrome, Vector3(sx, 0.88, BACK_Z + 0.1))
 	var spout := _cyl(0.01, 0.01, 0.1, chrome, Vector3(sx, 0.95, BACK_Z + 0.15))
 	spout.rotation.x = PI * 0.5
+	# Espejo redondo con aro de latón y un aplique cálido a cada lado.
 	var mirror := StandardMaterial3D.new()
 	mirror.albedo_color = Color("dfe9ef")
 	mirror.metallic = 1.0
 	mirror.roughness = 0.04
-	_box(Vector3(0.62, 0.8, 0.02), _mat(Color("fffaf3"), 0.5), Vector3(sx, 1.5, BACK_Z + 0.012))
-	_box(Vector3(0.56, 0.74, 0.02), mirror, Vector3(sx, 1.5, BACK_Z + 0.03))
+	var disc := _cyl(0.3, 0.3, 0.012, mirror, Vector3(sx, 1.52, BACK_Z + 0.026), null, 40)
+	disc.rotation.x = PI * 0.5
+	m_ring(fittings, 0.293, 0.325, Vector3(sx, 1.52, BACK_Z + 0.026), Vector3(PI * 0.5, 0, 0), 40)
+	var opal := _glow_mat(Color("fff3dd"), Color("ffcf94"), 0.7, 1.9)
+	var sconces := m_new()
+	for s: float in [-1.0, 1.0]:
+		var ap := Vector3(sx + s * 0.42, 1.56, BACK_Z)
+		m_cyl(fittings, 0.034, 0.034, 0.014, ap + Vector3(0, 0, 0.008), Vector3(PI * 0.5, 0, 0), 16)
+		m_rod(fittings, ap + Vector3(0, 0, 0.01), ap + Vector3(0, 0, 0.07), 0.007, 8)
+		for e: float in [-0.096, 0.096]:
+			m_cyl(fittings, 0.036, 0.036, 0.016, ap + Vector3(0, e, 0.07), Vector3.ZERO, 16)
+		m_cyl(sconces, 0.031, 0.031, 0.18, ap + Vector3(0, 0, 0.07), Vector3.ZERO, 16)
+		_halo(ap + Vector3(0, 0, 0.004), Vector2(0.62, 0.78), Color("ffc27a"), 0.12, 0.4)
+	_merged(sconces, opal, null, false)
+	_merged(fittings, brass)
 	# Toallero con toalla.
 	_cyl(0.01, 0.01, 0.5, chrome, Vector3(cx - 1.35, 1.35, BACK_Z + 0.08)).rotation.z = PI * 0.5
 	_box(Vector3(0.42, 0.55, 0.03), _mat(Color("ff9e8a"), 0.95), Vector3(cx - 1.35, 1.1, BACK_Z + 0.1))
-	# Planta y alfombrilla.
-	_box(Vector3(0.6, 0.012, 0.4), _mat(Color("7fc8a9"), 1.0), Vector3(cx + 0.95, 0.006, 0.55))
+	# Alfombrilla tejida (nido de abeja con cenefa) sobre una base algo mayor: canto mullido.
+	_box(Vector3(0.7, 0.014, 0.46), _pbr_mat(Color("efe6d6"), "fabric", 1.0, 0.25, 1.4), Vector3(cx + 0.95, 0.007, 0.55))
+	var bathmat := PlaneMesh.new()
+	bathmat.size = Vector2(0.67, 0.43)
+	var bathmat_m := _mat(Color.WHITE, 1.0)
+	bathmat_m.albedo_texture = _art_tex("bathmat")
+	_add(bathmat, bathmat_m, Vector3(cx + 0.95, 0.0155, 0.55))
 	# Modelos 3D optimizados de Sketchfab (inodoro y pack de detergente).
 	_place_prop("res://assets/props/toilet.glb", Vector3(cx - 1.52, 0.0, BACK_Z + 0.52), 0.78, 0.0)
 	_place_prop("res://assets/props/detergent.glb", Vector3(cx + 1.66, 0.0, BACK_Z + 0.52), 0.28, -22.0)
@@ -682,6 +963,21 @@ func _build_bath(cx: float) -> void:
 
 func _build_bedroom(cx: float) -> void:
 	_window(cx + 0.1, 1.85, 1.0, 0.9)
+	_crown(cx)
+	# Barra de nogal, alféizar y cortinas de lino empolvado (sin tapar cuadro ni armario).
+	var walnut := _mat(Color("4b3426"), 0.5)
+	var rod := m_new()
+	m_box(rod, Vector3(1.2, 0.04, 0.13), Vector3(cx + 0.1, 1.305, BACK_Z + 0.065))
+	m_rod(rod, Vector3(cx - 0.58, 2.42, BACK_Z + 0.13), Vector3(cx + 0.78, 2.42, BACK_Z + 0.13), 0.014, 8)
+	for ex: float in [cx - 0.58, cx + 0.78]:
+		m_sphere(rod, 0.026, Vector3(ex, 2.42, BACK_Z + 0.13))
+	for ex: float in [cx - 0.36, cx + 0.56]:
+		m_box(rod, Vector3(0.018, 0.018, 0.13), Vector3(ex, 2.42, BACK_Z + 0.065))
+	_merged(rod, walnut)
+	var drapes := m_new()
+	m_curtain(drapes, cx - 0.46, 2.41, 1.3, BACK_Z + 0.115)
+	m_curtain(drapes, cx + 0.66, 2.41, 1.3, BACK_Z + 0.115)
+	_merged(drapes, _pbr_mat(Color("eadcd6"), "fabric", 0.95, 0.3), null, false)
 	var wood := _mat(Color("c98f63"), 0.55)
 	var dark := _mat(Color("9c6a48"), 0.6)
 	var sheet := _pbr_mat(Color("f4f1ff"), "bed", 0.9, 0.6, 0.6)
@@ -693,7 +989,16 @@ func _build_bedroom(cx: float) -> void:
 	for sx: float in [-1.0, 1.0]:
 		for sz: float in [-1.0, 1.0]:
 			_box(Vector3(0.07, 0.2, 0.07), dark, Vector3(sx * BED_LEN * 0.48, 0.1, sz * BED_W * 0.46), bed)
-	_box(Vector3(0.08, 0.95, BED_W + 0.12), wood, Vector3(-BED_LEN * 0.5 - 0.04, 0.6, 0), bed)
+	# Cabecero tapizado: bastidor de madera y diez canales verticales mullidos en malva
+	# empolvado (sobresalen menos de 3 cm: no tocan almohada ni cabeza).
+	_box(Vector3(0.05, 1.08, BED_W + 0.14), wood, Vector3(-BED_LEN * 0.5 - 0.065, 0.66, 0), bed)
+	var pads := m_new()
+	var pitch := (BED_W + 0.12) / 10.0
+	for i in 10:
+		var pz := (float(i) - 4.5) * pitch
+		m_cyl(pads, pitch * 0.5, pitch * 0.5, 0.72, Vector3(-BED_LEN * 0.5 - 0.03, 0.78, pz), Vector3.ZERO, 14)
+		m_sphere(pads, pitch * 0.5, Vector3(-BED_LEN * 0.5 - 0.03, 1.14, pz), 1.0, 14)
+	_merged(pads, _pbr_mat(Color("b98791"), "fabric", 0.88, 0.3, 0.8), bed)
 	_box(Vector3(0.08, 0.5, BED_W + 0.12), wood, Vector3(BED_LEN * 0.5 + 0.04, 0.4, 0), bed)
 	var mattress := MeshInstance3D.new()
 	mattress.mesh = _rounded_box(Vector3(BED_LEN, 0.16, BED_W), 0.05)
@@ -710,6 +1015,24 @@ func _build_bedroom(cx: float) -> void:
 	blanket.position = Vector3(BLANKET_X1, 0, 0)
 	bed.add_child(blanket)
 	_rebuild_blanket()
+	# Manta doblada a los pies, colgada del piecero: canto redondeado, dos caídas, franjas
+	# mostaza y flecos. Queda fuera del recorrido de la colcha y de las piernas.
+	var throw_n := Node3D.new()
+	throw_n.position = Vector3(BED_LEN * 0.5 + 0.04, 0.655, 0.1)
+	bed.add_child(throw_n)
+	var throw_st := m_new()
+	m_box(throw_st, Vector3(0.1, 0.026, 0.52), Vector3(0, 0.008, 0))
+	m_box(throw_st, Vector3(0.024, 0.34, 0.52), Vector3(0.054, -0.155, 0))
+	m_box(throw_st, Vector3(0.012, 0.1, 0.52), Vector3(-0.047, -0.04, 0))
+	for e: float in [-0.047, 0.05]:
+		m_cyl(throw_st, 0.016, 0.016, 0.52, Vector3(e, 0.006, 0), Vector3(PI * 0.5, 0, 0), 10)
+	for i in 14:
+		m_box(throw_st, Vector3(0.006, 0.04, 0.012), Vector3(0.054, -0.343, -0.241 + float(i) * 0.037))
+	_merged(throw_st, _pbr_mat(Color("ecdcc2"), "fabric", 0.98, 0.25, 1.4), throw_n)
+	var stripes := m_new()
+	for e: float in [-0.19, -0.225, -0.275]:
+		m_box(stripes, Vector3(0.026, 0.016, 0.522), Vector3(0.054, e, 0))
+	_merged(stripes, _mat(Color("cf9a45"), 0.95), throw_n, false)
 	# Mesita de noche con lámpara.
 	var nx := cx + BED_DX - BED_LEN * 0.5 - 0.35
 	_box(Vector3(0.45, 0.55, 0.4), wood, Vector3(nx, 0.275, BED_Z - 0.2))
@@ -721,7 +1044,44 @@ func _build_bedroom(cx: float) -> void:
 	shade.emission_energy_multiplier = 0.0
 	_lamp_mats.append(shade)
 	_cyl(0.12, 0.19, 0.26, shade, Vector3(nx, 0.95, BED_Z - 0.2))
-	lamp_light.position = Vector3(nx + 0.1, 1.0, BED_Z + 0.2)
+	_lamp_home = Vector3(nx + 0.1, 1.0, BED_Z + 0.2)
+	# Al dormir, el halo se acerca a la almohada: roza pelo, mejilla y embozo.
+	_lamp_sleep = Vector3(nx + 0.6, 1.2, BED_Z + 0.32)
+	lamp_light.position = _lamp_home
+	# Libros apilados y taza en la mesita, y tirador de latón en el cajón.
+	var night_books: Array[Array] = [[Vector3(0.15, 0.032, 0.11), Color("4f6d8a"), 0.18],
+		[Vector3(0.135, 0.026, 0.1), Color("c8902f"), -0.12], [Vector3(0.12, 0.022, 0.09), Color("b98791"), 0.3]]
+	var by := 0.55
+	for bk in night_books:
+		var bs: Vector3 = bk[0]
+		_box(bs, _mat(bk[1] as Color, 0.8), Vector3(nx + 0.13, by + bs.y * 0.5, BED_Z - 0.09)).rotation.y = float(bk[2])
+		by += bs.y
+	var mug := _mat(Color("f0e4d2"), 0.4)
+	var mug_st := m_new()
+	m_cyl(mug_st, 0.034, 0.029, 0.07, Vector3(nx - 0.13, 0.585, BED_Z - 0.07), Vector3.ZERO, 16)
+	m_ring(mug_st, 0.013, 0.022, Vector3(nx - 0.168, 0.587, BED_Z - 0.07), Vector3(PI * 0.5, 0, 0), 14)
+	_merged(mug_st, mug)
+	_cyl(0.028, 0.028, 0.003, _mat(Color("6a4028"), 0.35), Vector3(nx - 0.13, 0.6205, BED_Z - 0.07), null, 16)
+	_sphere(0.014, _mat(Color("c9a64a"), 0.3, 0.85), Vector3(nx, 0.42, BED_Z + 0.012))
+	# Guirnalda cálida: dos ondas sobre el cabecero y otra en la pared. Solo emisiva: se
+	# apaga casi del todo con _sleep_dim para no deslumbrar al dormir.
+	var fairy := _glow_mat(Color("ffe9c4"), Color("ffbe73"), 0.9, 2.2, 0.06)
+	var cable := _mat(Color("6d5a4c"), 0.8)
+	var hb_cable := m_new()
+	var hb_bulbs := m_new()
+	var hx := -BED_LEN * 0.5 + 0.034
+	for s: float in [-1.0, 1.0]:
+		m_string_lights(hb_cable, hb_bulbs, Vector3(hx, 1.19, 0.0), Vector3(hx, 1.19, s * 0.52), 0.09, 6, 0.011)
+	_merged(hb_cable, cable, bed, false)
+	_merged(hb_bulbs, fairy, bed, false)
+	var wall_cable := m_new()
+	var wall_bulbs := m_new()
+	var wz := BACK_Z + 0.03
+	m_string_lights(wall_cable, wall_bulbs, Vector3(cx - 1.62, 2.52, wz), Vector3(cx - 0.66, 2.52, wz), 0.13, 10, 0.014)
+	m_string_lights(wall_cable, wall_bulbs, Vector3(cx - 1.62, 2.52, wz), Vector3(cx - 1.7, 1.62, wz), 0.0, 8, 0.014)
+	_merged(wall_cable, cable, null, false)
+	_merged(wall_bulbs, fairy, null, false)
+	_halo(Vector3(cx - 1.18, 2.36, BACK_Z + 0.003), Vector2(1.5, 0.8), Color("ffb870"), 0.05, 0.26)
 	# Armario de dos puertas (se abre al vestirse).
 	var ax := cx + 1.45
 	_box(Vector3(1.1, 2.1, 0.55), wood, Vector3(ax, 1.05, BACK_Z + 0.3))
@@ -801,22 +1161,67 @@ func _rebuild_blanket() -> void:
 	mi.mesh = st.commit()
 	mi.material_override = mat
 	blanket.add_child(mi)
-	# Embozo: la sábana doblada en el borde superior.
+	# Embozo: la sábana vuelta sobre el edredón. Rulo grueso de relleno irregular en el borde,
+	# solapa ancha y mullida hacia los pies y un ribete que remata la vuelta.
+	var linen := _pbr_mat(Color("f4f1ff"), "bed", 0.9, 0.6, 0.6)
 	var edge: Array[Vector3] = []
-	for j in 25:
-		var z := lerpf(-0.53, 0.53, j / 24.0)
-		var y := MATTRESS_TOP - 0.13 if j == 0 or j == 24 else _blanket_height(_blanket_x0, z)
-		edge.append(Vector3(_blanket_x0 - BLANKET_X1, y + 0.012, z))
+	var hem: Array[Vector3] = []
+	for j in 33:
+		var z := lerpf(-0.53, 0.53, j / 32.0)
+		var side := j == 0 or j == 32
+		var y := MATTRESS_TOP - 0.13 if side else _blanket_height(_blanket_x0, z)
+		var yh := MATTRESS_TOP - 0.13 if side else _blanket_height(_blanket_x0 + FOLD_W, z)
+		edge.append(Vector3(_blanket_x0 - BLANKET_X1, y + 0.016, z))
+		hem.append(Vector3(_blanket_x0 + FOLD_W + sin(z * 13.0) * 0.004 - BLANKET_X1, yh + 0.014, z))
 	_blanket_fold = MeshInstance3D.new()
-	(_blanket_fold as MeshInstance3D).mesh = _tube(edge, 0.04)
-	(_blanket_fold as MeshInstance3D).material_override = _pbr_mat(Color("f4f1ff"), "bed", 0.9, 0.6, 0.6)
+	(_blanket_fold as MeshInstance3D).mesh = _tube(edge, 0.046, 0.14)
+	(_blanket_fold as MeshInstance3D).material_override = linen
 	blanket.add_child(_blanket_fold)
+	_add(_fold_flap(), linen, Vector3.ZERO, blanket)
+	_add(_tube(hem, 0.009), _pbr_mat(Color("c9cdf5"), "bed", 0.9, 0.6, 0.6), Vector3.ZERO, blanket)
 	set_cover(_cover)
+
+
+## Ancho de la vuelta del embozo sobre el edredón.
+const FOLD_W := 0.15
+
+
+## Solapa del embozo: lámina gruesa sobre el edredón con relleno abombado, pliegues suaves a
+## lo ancho y los laterales cayendo por el borde del colchón.
+func _fold_flap() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var nx := 10
+	var nz := 36
+	for i in nx + 1:
+		var u := float(i) / nx
+		var x := _blanket_x0 + FOLD_W * u
+		for j in nz + 3:
+			var over := j == 0 or j == nz + 2
+			var z := lerpf(-0.505, 0.505, float(clampi(j - 1, 0, nz)) / nz)
+			# Grosor: alto junto al rulo, se abomba en el centro y muere en el ribete.
+			var puff := 0.014 + 0.03 * sqrt(maxf(0.0, 1.0 - u * u)) + 0.009 * sin(PI * u)
+			puff *= 1.0 + 0.16 * sin(z * 21.0 + u * 2.2) + 0.09 * sin(z * 43.0 - u * 3.0)
+			var y := _blanket_height(x, z) + puff
+			if over:
+				z = 0.545 if j > 0 else -0.545
+				y = MATTRESS_TOP - 0.13
+			st.set_uv(Vector2(u, float(j) / (nz + 2)))
+			st.add_vertex(Vector3(x - BLANKET_X1, y, z))
+	var row := nz + 3
+	for i in nx:
+		for j in row - 1:
+			var a := i * row + j
+			for v: int in [a, a + row, a + 1, a + 1, a + row, a + row + 1]:
+				st.add_index(v)
+	st.generate_normals()
+	return st.commit()
 
 
 ## Coloca el borde de la manta según dónde queda la cabeza (x relativo a la cama).
 func fit_bed(head_x_rel: float) -> void:
-	_blanket_x0 = head_x_rel + 0.2
+	# El rulo del embozo es grueso: arranca algo más abajo para dejar libre la barbilla.
+	_blanket_x0 = head_x_rel + 0.245
 	_rebuild_blanket()
 
 
@@ -825,14 +1230,15 @@ func set_cover(k: float) -> void:
 	_cover = clampf(k, 0.0, 1.0)
 	var full := BLANKET_X1 - _blanket_x0
 	var s := lerpf(0.28 / full, 1.0, smoothstep(0.0, 1.0, _cover))
-	blanket.scale = Vector3(s, 1.0, 1.0)
+	blanket.scale = Vector3(s, blanket.scale.y, 1.0)
 
 
 func cover() -> float:
 	return _cover
 
 
-func _tube(points: Array[Vector3], radius: float) -> ArrayMesh:
+## Tubo a lo largo de una polilínea; `puff` > 0 le da relleno irregular (rulo de tela).
+func _tube(points: Array[Vector3], radius: float, puff := 0.0) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var sides := 8
@@ -840,9 +1246,10 @@ func _tube(points: Array[Vector3], radius: float) -> ArrayMesh:
 		var t := (points[mini(i + 1, points.size() - 1)] - points[maxi(i - 1, 0)]).normalized()
 		var n := t.cross(Vector3.RIGHT).normalized()
 		var b := t.cross(n)
+		var r := radius * (1.0 + puff * (0.65 * sin(points[i].z * 21.0) + 0.35 * sin(points[i].z * 43.0)))
 		for k in sides + 1:
 			var a := TAU * k / sides
-			st.add_vertex(points[i] + (n * cos(a) + b * sin(a)) * radius)
+			st.add_vertex(points[i] + (n * cos(a) + b * sin(a)) * r)
 	var row := sides + 1
 	for i in points.size() - 1:
 		for k in sides:
@@ -1156,6 +1563,10 @@ func _art_tex(kind: String) -> ImageTexture:
 			img = _paint_botanic()
 		"rug":
 			img = _paint_rug()
+		"krug":
+			img = _paint_kitchen_rug()
+		"bathmat":
+			img = _paint_bathmat()
 		"tv":
 			img = _paint_tv()
 		_:
@@ -1166,7 +1577,7 @@ func _art_tex(kind: String) -> ImageTexture:
 	return tex
 
 
-func _img_vgrad(img: Image, c0: Color, c1: Color, y0: int, y1: int) -> void:
+static func _img_vgrad(img: Image, c0: Color, c1: Color, y0: int, y1: int) -> void:
 	var w := img.get_width()
 	for y in range(y0, y1):
 		var t := float(y - y0) / float(maxi(y1 - y0 - 1, 1))
@@ -1174,7 +1585,7 @@ func _img_vgrad(img: Image, c0: Color, c1: Color, y0: int, y1: int) -> void:
 
 
 ## Disco o anillo con borde suavizado (solo recorre su caja); `upper`: medio arco.
-func _img_ring(img: Image, cx: float, cy: float, r_out: float, r_in: float, col: Color, upper := false) -> void:
+static func _img_ring(img: Image, cx: float, cy: float, r_out: float, r_in: float, col: Color, upper := false) -> void:
 	var w := img.get_width()
 	var h := img.get_height()
 	var x0 := maxi(int(cx - r_out) - 1, 0)
@@ -1292,6 +1703,48 @@ func _paint_rug() -> Image:
 	return img
 
 
+## Alfombra de cocina a rayas tejidas (terracota, salvia y mostaza sobre crema) con trama
+## diagonal y flecos claros en los extremos.
+func _paint_kitchen_rug() -> Image:
+	var img := Image.create_empty(128, 48, false, Image.FORMAT_RGB8)
+	var cream := Color("efe4cf")
+	var bands: Array[Color] = [Color("b9603f"), cream, Color("7f9f86"), cream, Color("d2a04a"), cream]
+	var widths: Array[int] = [7, 3, 5, 3, 2, 4]
+	var column: Array[Color] = []
+	while column.size() < 64:
+		for i in bands.size():
+			for _k in widths[i]:
+				column.append(bands[i])
+	for x in 128:
+		var u := mini(x, 127 - x)
+		for y in 48:
+			var c := cream
+			if u < 4:
+				# Flecos: hilos separados por sombra.
+				c = cream if y % 3 != 0 else Color("a89a84")
+			elif u > 5:
+				c = column[u - 6]
+			var weave := 0.88 + 0.12 * float((x + y * 2) % 4) / 3.0
+			img.set_pixel(x, y, Color(c.r * weave, c.g * weave, c.b * weave))
+	return img
+
+
+## Alfombrilla de baño: nido de abeja en crema con cenefa salvia.
+func _paint_bathmat() -> Image:
+	var img := Image.create_empty(96, 64, false, Image.FORMAT_RGB8)
+	var cream := Color("f3ebdc")
+	var sage := Color("8fb0a0")
+	for y in 64:
+		for x in 96:
+			var d := mini(mini(x, 95 - x), mini(y, 63 - y))
+			var c := sage if (d >= 5 and d < 8) or d == 10 else cream
+			# Hoyuelos: rombos de 6 px con el centro en sombra.
+			var m := absf(fposmod(float(x) / 6.0, 1.0) - 0.5) + absf(fposmod(float(y) / 6.0, 1.0) - 0.5)
+			var k := 0.84 + 0.16 * smoothstep(0.12, 0.62, m)
+			img.set_pixel(x, y, Color(c.r * k, c.g * k, c.b * k))
+	return img
+
+
 ## Menú de la Smart TV: degradado nocturno acogedor, luna y fila de apps de colores.
 func _paint_tv() -> Image:
 	var img := Image.create_empty(128, 72, false, Image.FORMAT_RGB8)
@@ -1343,21 +1796,96 @@ func _paint_pc() -> Image:
 
 func _build_kitchen(cx: float) -> void:
 	_window(cx - 0.9, 1.9, 0.9, 0.7)
-	var front_mat := _mat(Color("8fd3a8"), 0.55)
+	_crown(cx)
+	var walnut := _mat(Color("4b3426"), 0.5)
+	var brass := _mat(Color("c9a64a"), 0.3, 0.85)
+	# Bajos en salvia profundo y altos en crema: cuerpo algo más oscuro que los marcos.
+	var low_body := _mat(Color("5d8571"), 0.6)
+	var low_frame := _mat(Color("6f9882"), 0.55)
+	var up_body := _mat(Color("e2d6c0"), 0.6)
+	var up_frame := _mat(Color("f1e7d5"), 0.55)
 	var top_mat := _pbr_mat(Color("f5f1ea"), "stone", 0.3, 0.8)
 	var steel := _mat(Color("cfd6da"), 0.25, 0.85)
 	# Encimera del fondo con fogones, fregadero, armarios altos y nevera.
-	_box(Vector3(3.4, 0.86, 0.6), front_mat, Vector3(cx + 0.2, 0.43, BACK_Z + 0.3))
+	_box(Vector3(3.4, 0.86, 0.6), low_body, Vector3(cx + 0.2, 0.43, BACK_Z + 0.3))
 	_box(Vector3(3.44, 0.04, 0.64), top_mat, Vector3(cx + 0.2, 0.88, BACK_Z + 0.31))
 	_box(Vector3(3.4, 0.5, 0.012), _shader_mat(TILE_SHADER, {"tile_a": Color("ffffff"), "tile_b": Color("eef4f2"), "tile_size": 0.12}), Vector3(cx + 0.2, 1.15, BACK_Z + 0.006))
-	_box(Vector3(1.6, 0.6, 0.35), front_mat, Vector3(cx + 0.9, 2.05, BACK_Z + 0.18))
+	# Frentes shaker (cajón + puerta por módulo; bajo los fogones, el horno) y latón.
+	var fz := BACK_Z + 0.6
+	var hob_x := cx + 0.675
+	var brass_st := m_new()
+	var low_st := m_new()
+	for i in 6:
+		var mx := cx - 1.258 + float(i) * 0.4833
+		if i == 4:
+			continue
+		m_shaker(low_st, Vector3(mx, 0.765, fz), 0.465, 0.15, 0.03)
+		m_shaker(low_st, Vector3(mx, 0.385, fz), 0.465, 0.57)
+		m_handle(brass_st, Vector3(mx, 0.765, fz), 0.16)
+		m_sphere(brass_st, 0.014, Vector3(mx + (0.19 if i % 2 == 0 else -0.19), 0.6, fz + 0.026))
+		m_rod(brass_st, Vector3(mx + (0.19 if i % 2 == 0 else -0.19), 0.6, fz), Vector3(mx + (0.19 if i % 2 == 0 else -0.19), 0.6, fz + 0.02), 0.006, 6)
+	_merged(low_st, low_frame)
+	_box(Vector3(2.9, 0.075, 0.012), _mat(Color("33413a"), 0.8), Vector3(cx - 0.05, 0.0375, fz + 0.004))
+	_box(Vector3(0.46, 0.56, 0.02), _mat(Color("2a2c30"), 0.35, 0.3), Vector3(hob_x, 0.4, fz + 0.008))
+	_box(Vector3(0.34, 0.3, 0.006), _mat(Color("14161a"), 0.12, 0.4), Vector3(hob_x, 0.38, fz + 0.021))
+	_box(Vector3(0.46, 0.13, 0.02), steel, Vector3(hob_x, 0.77, fz + 0.008))
+	m_handle(brass_st, Vector3(hob_x, 0.61, fz + 0.016), 0.36)
 	for i in 4:
-		_cyl(0.09, 0.09, 0.012, _mat(Color("333333"), 0.5), Vector3(cx + 0.6 + (i % 2) * 0.25, 0.906, BACK_Z + 0.2 + (i / 2) * 0.22))
+		m_cyl(brass_st, 0.018, 0.02, 0.022, Vector3(hob_x - 0.15 + float(i) * 0.1, 0.77, fz + 0.028), Vector3(PI * 0.5, 0, 0), 14)
+	# Placa negra con cuatro fuegos.
+	_box(Vector3(0.52, 0.008, 0.46), _mat(Color("1d1f23"), 0.18, 0.2), Vector3(hob_x, 0.903, BACK_Z + 0.31))
+	var hob := m_new()
+	for i in 4:
+		m_ring(hob, 0.07, 0.085, Vector3(hob_x - 0.125 + float(i % 2) * 0.25, 0.909, BACK_Z + 0.2 + floorf(float(i) * 0.5) * 0.22), Vector3.ZERO, 20)
+		m_cyl(hob, 0.035, 0.035, 0.01, Vector3(hob_x - 0.125 + float(i % 2) * 0.25, 0.91, BACK_Z + 0.2 + floorf(float(i) * 0.5) * 0.22), Vector3.ZERO, 14)
+	_merged(hob, _mat(Color("4a4d52"), 0.5, 0.4), null, false)
+	# Armarios altos crema a los lados de la campana y otro sobre la nevera.
+	var up_st := m_new()
+	for u: Array in [[cx + 0.2, 0.3, 2.05, 0.6, 0.35], [cx + 1.19, 0.38, 2.05, 0.6, 0.35], [cx + 1.76, 0.74, 2.17, 0.36, 0.5]]:
+		var ux: float = u[0]
+		var uw: float = u[1]
+		var uy: float = u[2]
+		var uh: float = u[3]
+		var ud: float = u[4]
+		_box(Vector3(uw, uh, ud), up_body, Vector3(ux, uy, BACK_Z + ud * 0.5))
+		m_box(up_st, Vector3(uw + 0.02, 0.035, ud + 0.03), Vector3(ux, uy + uh * 0.5 + 0.017, BACK_Z + ud * 0.5 + 0.012))
+		var doors := 2 if uw > 0.5 else 1
+		var dw := uw / float(doors)
+		for d in doors:
+			var ddx := ux - uw * 0.5 + dw * (float(d) + 0.5)
+			m_shaker(up_st, Vector3(ddx, uy, BACK_Z + ud), dw - 0.014, uh - 0.02)
+			# Pomo hacia el centro (puertas dobles) o hacia la campana (sencillas).
+			var to_right: bool = d == 0 if doors == 2 else ux < hob_x
+			var kx := ddx + (dw * 0.5 - 0.035) * (1.0 if to_right else -1.0)
+			m_sphere(brass_st, 0.013, Vector3(kx, uy - uh * 0.5 + 0.05, BACK_Z + ud + 0.026))
+	_merged(up_st, up_frame)
+	# Campana de nogal con labio de acero y filete de latón; debajo, tira cálida emisiva y
+	# un charco de luz falso sobre el alicatado (sin luces dinámicas).
+	_box(Vector3(0.6, 0.29, 0.012), _shader_mat(TILE_SHADER, {"tile_a": Color("ffffff"), "tile_b": Color("eef4f2"), "tile_size": 0.12}), Vector3(hob_x, 1.545, BACK_Z + 0.006))
+	var hood := m_new()
+	m_box(hood, Vector3(0.6, 0.2, 0.42), Vector3(hob_x, 1.8, BACK_Z + 0.21))
+	m_box(hood, Vector3(0.3, 1.3, 0.26), Vector3(hob_x, 2.55, BACK_Z + 0.13))
+	_merged(hood, _pbr_mat(Color("5a3f2e"), "wood", 0.5, 0.9, 0.7))
+	_box(Vector3(0.62, 0.028, 0.44), steel, Vector3(hob_x, 1.69, BACK_Z + 0.22))
+	m_box(brass_st, Vector3(0.606, 0.012, 0.426), Vector3(hob_x, 1.9, BACK_Z + 0.213))
+	var warm := _glow_mat(Color("fff1d6"), Color("ffc98a"), 1.0, 1.8)
+	_box(Vector3(0.4, 0.006, 0.09), warm, Vector3(hob_x, 1.674, BACK_Z + 0.3)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_halo(Vector3(hob_x, 1.42, BACK_Z + 0.016), Vector2(0.95, 0.8), Color("ffc27a"), 0.14, 0.42)
 	_box(Vector3(0.5, 0.02, 0.36), steel, Vector3(cx - 0.4, 0.9, BACK_Z + 0.3))
 	_box(Vector3(0.7, 1.9, 0.65), _mat(Color("f2f4f5"), 0.3), Vector3(cx + 1.75, 0.95, BACK_Z + 0.33))
 	_box(Vector3(0.03, 0.5, 0.03), steel, Vector3(cx + 1.45, 1.2, BACK_Z + 0.68))
 	# Isla delante del personaje con el plato.
-	_box(Vector3(1.4, COUNTER_H - 0.04, 0.5), _mat(Color("c98f63"), 0.55), Vector3(cx, (COUNTER_H - 0.04) * 0.5, COUNTER_Z))
+	_box(Vector3(1.4, COUNTER_H - 0.04, 0.5), _glow_mat(Color("a57654"), Color("7a4c2e"), 0.0, 0.2), Vector3(cx, (COUNTER_H - 0.04) * 0.5, COUNTER_Z))
+	var isl_z := COUNTER_Z + 0.25
+	var isl_st := m_new()
+	for i in 3:
+		var ix := cx + (float(i) - 1.0) * 0.4633
+		m_shaker(isl_st, Vector3(ix, 0.75, isl_z), 0.45, 0.17, 0.034)
+		m_shaker(isl_st, Vector3(ix, 0.375, isl_z), 0.45, 0.55, 0.055)
+		m_handle(brass_st, Vector3(ix, 0.75, isl_z), 0.15)
+		m_handle(brass_st, Vector3(ix + (0.0 if i == 1 else (0.17 if i == 0 else -0.17)), 0.54, isl_z + 0.014), 0.12, i != 1)
+	_merged(isl_st, _glow_mat(Color("b68862"), Color("8a5a38"), 0.0, 0.22))
+	_box(Vector3(1.4, 0.08, 0.008), _mat(Color("4b3426"), 0.8), Vector3(cx, 0.04, isl_z + 0.003))
 	_box(Vector3(1.5, 0.04, 0.58), top_mat, Vector3(cx, COUNTER_H - 0.02, COUNTER_Z))
 	plate = Node3D.new()
 	plate.position = Vector3(cx - 0.14, COUNTER_H + 0.005, COUNTER_Z - 0.12)
@@ -1378,8 +1906,42 @@ func _build_kitchen(cx: float) -> void:
 	_place_prop("res://assets/props/apple_prop.glb", Vector3(cx + 0.38, COUNTER_H, COUNTER_Z + 0.08), 0.095, 25.0)
 	_place_prop("res://assets/props/bananas_prop.glb", Vector3(cx + 0.52, COUNTER_H, COUNTER_Z - 0.1), 0.11, -35.0)
 	_place_prop("res://assets/props/pantry_box.glb", Vector3(cx - 0.85, 0.9, BACK_Z + 0.32), 0.24, 10.0)
+	# Grifo de latón en arco sobre el fregadero.
+	var tap: Array[Vector3] = [Vector3(cx - 0.4, 0.9, BACK_Z + 0.09), Vector3(cx - 0.4, 1.13, BACK_Z + 0.09),
+		Vector3(cx - 0.4, 1.19, BACK_Z + 0.13), Vector3(cx - 0.4, 1.19, BACK_Z + 0.21), Vector3(cx - 0.4, 1.13, BACK_Z + 0.25)]
+	for i in tap.size() - 1:
+		m_rod(brass_st, tap[i], tap[i + 1], 0.01, 8)
+	for i in range(1, tap.size() - 1):
+		m_sphere(brass_st, 0.0105, tap[i], 1.0, 8)
+	m_box(brass_st, Vector3(0.05, 0.01, 0.012), Vector3(cx - 0.36, 0.95, BACK_Z + 0.09))
+	_build_kitchen_appliances(cx, steel, walnut, brass_st)
+	# Dos colgantes cálidos sobre la isla: por encima de la cabeza y del plano del plato.
+	var shades := m_new()
+	var wires := m_new()
+	var bulbs := m_new()
+	for s: float in [-1.0, 1.0]:
+		var pp := Vector3(cx + s * 0.4, 2.04, COUNTER_Z)
+		m_cyl(shades, 0.045, 0.145, 0.15, pp + Vector3(0, 0.075, 0), Vector3.ZERO, 24)
+		m_ring(brass_st, 0.139, 0.151, pp + Vector3(0, 0.002, 0), Vector3.ZERO, 24)
+		m_cyl(brass_st, 0.026, 0.046, 0.05, pp + Vector3(0, 0.172, 0), Vector3.ZERO, 14)
+		m_rod(wires, pp + Vector3(0, 0.19, 0), Vector3(pp.x, WALL_H, pp.z), 0.005, 5)
+		m_cyl(bulbs, 0.134, 0.134, 0.004, pp + Vector3(0, -0.003, 0), Vector3.ZERO, 24)
+		m_sphere(bulbs, 0.04, pp + Vector3(0, -0.006, 0))
+	_merged(shades, _glow_mat(Color("c4673f"), Color("b5522c"), 0.0, 0.5), null, false)
+	# Baño cálido sobre la pared: de noche la cocina no se queda en azul.
+	_halo(Vector3(cx, 1.85, BACK_Z + 0.004), Vector2(4.2, 3.4), Color("ffb468"), 0.0, 0.42)
+	for s: float in [-1.0, 1.0]:
+		_halo(Vector3(cx + s * 0.4, COUNTER_H + 0.002, COUNTER_Z), Vector2(0.7, 0.56), Color("ffc482"), 0.0, 0.5).rotation.x = -PI * 0.5
+	_merged(wires, _mat(Color("2b2420"), 0.6), null, false)
+	_merged(bulbs, warm, null, false)
+	_merged(brass_st, brass, null, false)
+	# Alfombra a rayas tejidas delante de la encimera.
+	var rug := PlaneMesh.new()
+	rug.size = Vector2(1.7, 0.62)
+	var rug_mat := _mat(Color.WHITE, 1.0)
+	rug_mat.albedo_texture = _art_tex("krug")
+	_add(rug, rug_mat, Vector3(cx - 0.05, 0.009, BACK_Z + 1.02))
 	# Lámina botánica entre la ventana y los armarios altos.
-	var walnut := _mat(Color("4b3426"), 0.5)
 	_wall_art(_art_tex("botanic"), Vector3(cx - 0.14, 1.98, BACK_Z), Vector2(0.22, 0.275), walnut, 0.025, 0.02)
 	# Repisa de nogal sobre la ventana con frascos de despensa y un potus.
 	var shelf_y := 2.47
@@ -1401,6 +1963,62 @@ func _build_kitchen(cx: float) -> void:
 			Vector3(cx - 0.6 + sin(float(j) * 1.7) * 0.03, jar_top + 0.08 - float(j) * 0.045, BACK_Z + 0.12 + float(j) * 0.01), Vector3(1.0, 0.7, 0.7))
 
 
+## Encimera acogedora: cafetera espresso con su taza, tostadora redondeada y tabla de cortar.
+func _build_kitchen_appliances(cx: float, steel: Material, walnut: Material, brass_st: SurfaceTool) -> void:
+	var y0 := 0.9
+	# Cafetera compacta crema: base, columna, cabezal, portafiltros de nogal y rejilla.
+	var e := Vector3(cx + 0.28, y0, BACK_Z + 0.27)
+	var shell := m_new()
+	m_box(shell, Vector3(0.2, 0.035, 0.25), e + Vector3(0, 0.0175, 0))
+	m_box(shell, Vector3(0.2, 0.27, 0.11), e + Vector3(0, 0.155, -0.07))
+	m_box(shell, Vector3(0.2, 0.085, 0.24), e + Vector3(0, 0.27, -0.005))
+	_merged(shell, _mat(Color("efe2cb"), 0.35))
+	var metal := m_new()
+	m_box(metal, Vector3(0.16, 0.006, 0.11), e + Vector3(0, 0.038, 0.06))
+	m_cyl(metal, 0.032, 0.036, 0.03, e + Vector3(0, 0.215, 0.06), Vector3.ZERO, 16)
+	m_box(metal, Vector3(0.19, 0.008, 0.2), e + Vector3(0, 0.317, -0.005))
+	m_rod(metal, e + Vector3(0.082, 0.225, 0.08), e + Vector3(0.09, 0.09, 0.1), 0.005, 6)
+	_merged(metal, steel)
+	var wooden := m_new()
+	m_rod(wooden, e + Vector3(0, 0.2, 0.09), e + Vector3(0, 0.188, 0.18), 0.011, 8)
+	for k in 2:
+		m_cyl(brass_st, 0.012, 0.012, 0.012, e + Vector3(-0.055 + float(k) * 0.035, 0.27, 0.12), Vector3(PI * 0.5, 0, 0), 12)
+	m_cyl(brass_st, 0.02, 0.02, 0.008, e + Vector3(0.05, 0.27, 0.118), Vector3(PI * 0.5, 0, 0), 16)
+	# Taza bajo el cabezal y otras dos calentándose encima.
+	var cups := m_new()
+	for cp: Vector3 in [Vector3(0, 0.041, 0.065), Vector3(-0.045, 0.321, 0.0), Vector3(0.04, 0.321, -0.02)]:
+		m_cyl(cups, 0.03, 0.022, 0.048, e + cp + Vector3(0, 0.024, 0), Vector3.ZERO, 14)
+		m_ring(cups, 0.009, 0.016, e + cp + Vector3(0.032, 0.026, 0), Vector3(PI * 0.5, 0, 0), 12)
+	_merged(cups, _mat(Color("c4673f"), 0.45))
+	# Tostadora salvia de cantos redondeados, con dos tostadas asomando.
+	var t := Vector3(cx + 1.14, y0, BACK_Z + 0.3)
+	var body := MeshInstance3D.new()
+	body.mesh = _rounded_box(Vector3(0.27, 0.18, 0.17), 0.05)
+	body.material_override = _mat(Color("93b09a"), 0.3)
+	body.position = t + Vector3(0, 0.1, 0)
+	add_child(body)
+	m_box(wooden, Vector3(0.22, 0.014, 0.13), t + Vector3(0, 0.007, 0))
+	var slots := m_new()
+	var toast := m_new()
+	for sz: float in [-0.032, 0.032]:
+		m_box(slots, Vector3(0.18, 0.004, 0.026), t + Vector3(0, 0.19, sz))
+		m_box(toast, Vector3(0.115, 0.05, 0.016), t + Vector3(0.006, 0.205, sz))
+	_merged(slots, _mat(Color("2a2624"), 0.7), null, false)
+	_merged(toast, _mat(Color("c98a45"), 0.9))
+	m_box(brass_st, Vector3(0.012, 0.016, 0.034), t + Vector3(-0.138, 0.13, 0))
+	m_cyl(brass_st, 0.015, 0.015, 0.012, t + Vector3(-0.05, 0.06, 0.086), Vector3(PI * 0.5, 0, 0), 14)
+	# Tabla de cortar apoyada en el alicatado y otra redonda más pequeña delante.
+	var board := _mat(Color("c9985f"), 0.65)
+	var tilt := Vector3(-0.14, 0, 0)
+	_box(Vector3(0.2, 0.3, 0.016), board, Vector3(cx - 0.02, y0 + 0.15, BACK_Z + 0.046)).rotation = tilt
+	var hole := _cyl(0.013, 0.013, 0.018, _mat(Color("3b2a20"), 0.8), Vector3(cx + 0.055, y0 + 0.272, BACK_Z + 0.03), null, 12)
+	hole.rotation = tilt + Vector3(PI * 0.5, 0, 0)
+	hole.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var disc := _cyl(0.085, 0.085, 0.014, walnut, Vector3(cx + 0.06, y0 + 0.084, BACK_Z + 0.082), null, 28)
+	disc.rotation = Vector3(PI * 0.5 - 0.2, 0, 0)
+	_merged(wooden, walnut)
+
+
 # --- Patio exterior: juegos, macetas y clima real ---------------------------------
 
 func _build_patio(cx: float) -> void:
@@ -1410,9 +2028,7 @@ func _build_patio(cx: float) -> void:
 	_grass_mat = ShaderMaterial.new()
 	_grass_mat.shader = GRASS_SHADER
 	_add(grass, _grass_mat, Vector3(cx, 0.0, BACK_Z + 3.5))
-	var stone := _pbr_mat(Color("c9c0b2"), "stone", 0.88, 1.4, 1.1)
-	for i in 4:
-		_box(Vector3(0.55, 0.018, 0.5), stone, Vector3(cx - 1.6 + i * 0.72, 0.009, 0.0))
+	_build_patio_path(cx)
 	# Cielo exterior alto (cubre TODO al mirar arriba en modo estrellas, sin hueco azul).
 	var sky := PlaneMesh.new()
 	sky.size = Vector2(HALF * 2.0 + 10.0, 20.0)
@@ -1456,6 +2072,19 @@ func _build_patio(cx: float) -> void:
 	_box(Vector3(HALF * 2.0, 0.08, 0.06), fence_mat, Vector3(cx, 1.0, BACK_Z + 0.02))
 	for i in 12:
 		_box(Vector3(0.28, 1.15, 0.045), fence_mat, Vector3(cx - 1.98 + i * 0.36, 0.58, BACK_Z + 0.05))
+	# Postes con sombrerete piramidal oscuro y tabla de remate a lo largo de la valla.
+	var fence_posts := m_new()
+	var caps := m_new()
+	m_box(caps, Vector3(HALF * 2.0, 0.026, 0.1), Vector3(cx, 1.17, BACK_Z + 0.05))
+	for i in 5:
+		var fpx := cx + (float(i) - 2.0) * 0.72
+		m_box(fence_posts, Vector3(0.1, 1.26, 0.1), Vector3(fpx, 0.63, BACK_Z + 0.055))
+		m_box(caps, Vector3(0.145, 0.028, 0.145), Vector3(fpx, 1.27, BACK_Z + 0.055))
+		m_cyl(caps, 0.012, 0.088, 0.065, Vector3(fpx, 1.316, BACK_Z + 0.055), Vector3(0, PI * 0.25, 0), 4)
+	_merged(fence_posts, fence_mat)
+	_merged(caps, _mat(Color("4a3125"), 0.7))
+	_build_patio_ivy(cx)
+	_build_patio_pergola(cx)
 	var hedge_m := _mat(Color("437c3f"), 0.95)
 	var hedge_hi := _mat(Color("59954d"), 0.93)
 	for i in 7:
@@ -1465,7 +2094,13 @@ func _build_patio(cx: float) -> void:
 	# Tres macetas donde el jugador puede plantar y regar.
 	_planters.clear()
 	var pot_mat := _mat(Color("c96b45"), 0.75)
-	var soil_mat := _mat(Color("5a4030"), 0.98)
+	var soil_mat := _mat(Color("33221a"), 1.0)
+	soil_mat.metallic_specular = 0.1
+	var crumb_mat := _mat(Color("452f22"), 1.0)
+	crumb_mat.metallic_specular = 0.1
+	var saucer_mat := _mat(Color("a9573a"), 0.8)
+	var stake_mat := _mat(Color("d9b583"), 0.85)
+	var tag_cols: Array[Color] = [Color("e0a83a"), Color("d9607a"), Color("5f9a5f")]
 	for idx in 3:
 		var px := cx - 1.1 + idx * 1.1
 		var p_root := Node3D.new()
@@ -1473,6 +2108,28 @@ func _build_patio(cx: float) -> void:
 		add_child(p_root)
 		_cyl(0.24, 0.18, 0.34, pot_mat, Vector3(0, 0.17, 0), p_root)
 		_cyl(0.21, 0.21, 0.03, soil_mat, Vector3(0, 0.33, 0), p_root)
+		# Labio de terracota, plato, terrones y estaca de madera con su color de semilla.
+		var lip := m_new()
+		m_ring(lip, 0.206, 0.262, Vector3(0, 0.333, 0), Vector3.ZERO, 28)
+		m_cyl(lip, 0.254, 0.247, 0.06, Vector3(0, 0.298, 0), Vector3.ZERO, 28)
+		_merged(lip, pot_mat, p_root)
+		_cyl(0.265, 0.225, 0.034, saucer_mat, Vector3(0, 0.017, 0), p_root, 28)
+		var crumbs := m_new()
+		for j in 7:
+			var ca := TAU * float(j) / 7.0 + float(idx)
+			var cr := 0.09 + 0.085 * float((j * 5 + idx) % 4) / 3.0
+			m_sphere(crumbs, 0.013 + 0.006 * float(j % 3), Vector3(cos(ca) * cr, 0.346, sin(ca) * cr), 0.7, 6)
+		_merged(crumbs, crumb_mat, p_root, false)
+		var stake := Node3D.new()
+		stake.position = Vector3(0.135, 0.34, 0.1)
+		stake.rotation = Vector3(-0.08, -0.25, -0.1)
+		p_root.add_child(stake)
+		var stake_st := m_new()
+		m_box(stake_st, Vector3(0.018, 0.17, 0.008), Vector3(0, 0.055, 0))
+		m_box(stake_st, Vector3(0.088, 0.056, 0.01), Vector3(0, 0.145, 0.004))
+		_merged(stake_st, stake_mat, stake)
+		var dot := _cyl(0.017, 0.017, 0.003, _mat(tag_cols[idx], 0.7), Vector3(0, 0.145, 0.0105), stake, 14)
+		dot.rotation.x = PI * 0.5
 		var plant := Node3D.new()
 		plant.name = "Plant"
 		plant.position = Vector3(0, 0.34, 0)
@@ -1501,11 +2158,182 @@ func _build_patio(cx: float) -> void:
 		[Vector3(cx + 0.55, 0.04, -1.38), 0.15],
 		[Vector3(cx + 1.68, 0.04, -1.35), 0.16],
 		[Vector3(cx - 1.75, 0.04, 1.35), 0.14],
-		[Vector3(cx + 0.35, 0.04, 1.38), 0.13],
+		[Vector3(cx - 0.14, 0.03, 1.5), 0.1],
 		[Vector3(cx + 1.92, 0.04, 1.15), 0.14],
 	]:
 		_sphere(float(gp[1]), tuft_m, gp[0], Vector3(1.4, 0.55, 1.1))
+	_build_patio_fireflies(cx)
 	_build_sky_fx(cx)
+
+
+## Camino curvo de losas irregulares: sale de la puerta, rodea la manta y llega a la
+## hoguera. Cada losa lleva debajo un cerco de musgo que la hunde en el césped.
+func _build_patio_path(cx: float) -> void:
+	var stones := m_new()
+	var moss := m_new()
+	var slabs: Array[Vector4] = [Vector4(-1.28, -0.2, 0.22, 0.17), Vector4(-0.84, -0.37, 0.21, 0.18),
+		Vector4(-0.38, -0.47, 0.22, 0.17), Vector4(0.08, -0.44, 0.21, 0.18), Vector4(0.44, -0.23, 0.18, 0.18),
+		Vector4(0.56, 0.15, 0.17, 0.18), Vector4(0.49, 0.54, 0.18, 0.17)]
+	for i in slabs.size():
+		var sl := slabs[i]
+		var at := Vector3(cx + sl.x, 0.0, sl.y)
+		_slab(moss, at, sl.z * 1.13, sl.w * 1.16, 0.004, i)
+		_slab(stones, at, sl.z, sl.w, 0.013, i)
+	moss.generate_normals()
+	stones.generate_normals()
+	_merged(moss, _mat(Color("35542a"), 1.0), null, false)
+	_merged(stones, _pbr_mat(Color("a2978a"), "stone", 0.94, 0.9, 1.2), null, false)
+
+
+## Losa de contorno orgánico con canto biselado (mismo `seed_i` = mismo contorno).
+func _slab(st: SurfaceTool, at: Vector3, rx: float, rz: float, h: float, seed_i: int) -> void:
+	var n := 14
+	var top: Array[Vector3] = []
+	var mid: Array[Vector3] = []
+	var low: Array[Vector3] = []
+	var ph := float(seed_i) * 1.9
+	for i in n:
+		var a := TAU * float(i) / float(n)
+		var k := 1.0 + 0.09 * sin(a * 2.0 + ph) + 0.055 * sin(a * 3.0 + ph * 2.3) + 0.03 * sin(a * 5.0 + ph)
+		var d := Vector3(cos(a) * rx * k, 0.0, sin(a) * rz * k)
+		top.append(at + d * 0.92 + Vector3(0, h, 0))
+		mid.append(at + d + Vector3(0, h * 0.55, 0))
+		low.append(at + d * 1.02)
+	var c := at + Vector3(0, h, 0)
+	for i in n:
+		var j := (i + 1) % n
+		for v: Vector3 in [c, top[i], top[j], top[i], mid[i], mid[j], top[i], mid[j], top[j],
+				mid[i], low[i], low[j], mid[i], low[j], mid[j]]:
+			st.add_vertex(v)
+
+
+## Pérgola de cedro en los bordes del patio y dos cables combados de bombillas cálidas.
+## No proyecta sombra: la viga delantera rayaría al personaje con el sol frontal.
+func _build_patio_pergola(cx: float) -> void:
+	var wood := m_new()
+	var feet := m_new()
+	var zb := BACK_Z + 0.14
+	var zf := 1.7
+	var top := 2.62
+	for s: float in [-1.0, 1.0]:
+		for pz: float in [zb, zf]:
+			m_box(wood, Vector3(0.1, top, 0.1), Vector3(cx + s * 2.05, top * 0.5, pz))
+			m_box(feet, Vector3(0.16, 0.09, 0.16), Vector3(cx + s * 2.05, 0.045, pz))
+			m_box(feet, Vector3(0.13, 0.025, 0.13), Vector3(cx + s * 2.05, top - 0.02, pz))
+			# Tornapunta a 45° entre poste y viga.
+			m_box(wood, Vector3(0.055, 0.5, 0.055), Vector3(cx + s * 1.88, top - 0.17, pz), Vector3(0, 0, s * PI * 0.25))
+		m_box(wood, Vector3(0.07, 0.12, zf - zb + 0.42), Vector3(cx + s * 2.05, top + 0.19, (zf + zb) * 0.5))
+	# Vigas transversales y cabezas de los cabios (cortas: el cielo nocturno queda libre).
+	for pz: float in [zb, zf]:
+		m_box(wood, Vector3(4.3, 0.13, 0.075), Vector3(cx, top + 0.065, pz))
+		for i in 8:
+			m_box(wood, Vector3(0.05, 0.1, 0.46), Vector3(cx - 1.61 + float(i) * 0.46, top + 0.18, pz))
+	_merged(wood, _pbr_mat(Color("cf9263"), "wood", 0.78, 1.1, 0.8), null, false)
+	_merged(feet, _mat(Color("3a2b24"), 0.6, 0.2), null, false)
+	var cable := m_new()
+	var bulbs := m_new()
+	var ya := top - 0.05
+	m_string_lights(cable, bulbs, Vector3(cx - 2.0, ya, zb + 0.07), Vector3(cx + 2.0, ya, zb + 0.07), 0.3, 12, 0.034)
+	m_string_lights(cable, bulbs, Vector3(cx - 2.0, ya, zb + 0.07), Vector3(cx + 2.0, ya, zf - 0.07), 0.26, 12, 0.034)
+	_merged(cable, _mat(Color("26211e"), 0.7), null, false)
+	_merged(bulbs, _glow_mat(Color("ffeccb"), Color("ffb65e"), 0.55, 2.8), null, false)
+
+
+## Enredadera: dos tallos que suben por la izquierda (valla y poste de la pérgola) con
+## hojas plegadas en varios verdes y algún brote colgante. Una malla para todas las hojas.
+func _build_patio_ivy(cx: float) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 41
+	var stems := m_new()
+	var leaves := m_new()
+	var z := BACK_Z + 0.125
+	var along: Array[Vector3] = [Vector3(cx - 1.93, 0.0, z), Vector3(cx - 1.86, 0.42, z), Vector3(cx - 1.7, 0.8, z),
+		Vector3(cx - 1.42, 1.08, z), Vector3(cx - 1.08, 1.2, z), Vector3(cx - 0.76, 1.17, z), Vector3(cx - 0.5, 1.22, z)]
+	var up: Array[Vector3] = [Vector3(cx - 1.99, 0.0, z + 0.08), Vector3(cx - 2.04, 0.55, z + 0.09), Vector3(cx - 1.99, 1.1, z + 0.09),
+		Vector3(cx - 2.05, 1.65, z + 0.09), Vector3(cx - 2.0, 2.15, z + 0.09), Vector3(cx - 1.94, 2.55, z + 0.09)]
+	for line: Array[Vector3] in [along, up]:
+		for i in line.size() - 1:
+			m_rod(stems, line[i], line[i + 1], 0.009, 5)
+			var n := int(line[i].distance_to(line[i + 1]) / 0.03)
+			for k in n:
+				var p := line[i].lerp(line[i + 1], float(k) / float(n))
+				_leaf(leaves, p + Vector3(rng.randf_range(-0.07, 0.07), rng.randf_range(-0.07, 0.07), rng.randf_range(0.0, 0.03)), rng)
+	# Brotes colgantes desde el remate de la valla.
+	for hx: float in [cx - 1.5, cx - 1.16, cx - 0.88, cx - 0.56]:
+		var l := rng.randf_range(0.16, 0.34)
+		m_rod(stems, Vector3(hx, 1.17, z), Vector3(hx + 0.02, 1.17 - l, z + 0.02), 0.005, 4)
+		for k in int(l / 0.035):
+			_leaf(leaves, Vector3(hx + rng.randf_range(-0.03, 0.04), 1.15 - float(k) * 0.035, z + 0.02), rng)
+	_merged(stems, _mat(Color("5b4630"), 0.95), null, false)
+	var leaf_mat := _mat(Color.WHITE, 0.75)
+	leaf_mat.vertex_color_use_as_albedo = true
+	leaf_mat.vertex_color_is_srgb = true
+	leaf_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_merged(leaves, leaf_mat, null, false)
+
+
+## Hoja plegada por el nervio (4 triángulos) mirando hacia +Z, con giro y tono al azar.
+func _leaf(st: SurfaceTool, at: Vector3, rng: RandomNumberGenerator) -> void:
+	var s := rng.randf_range(0.05, 0.088)
+	var a := rng.randf_range(-2.4, 2.4)
+	var n := Vector3(rng.randf_range(-0.35, 0.35), rng.randf_range(0.0, 0.5), 1.0).normalized()
+	var d := (Vector3(sin(a), -cos(a), 0.0) - n * n.dot(Vector3(sin(a), -cos(a), 0.0))).normalized()
+	var side := d.cross(n)
+	var tip := at + d * s
+	var mid := at + d * s * 0.5 + n * s * 0.12
+	var right := at + d * s * 0.42 + side * s * 0.44
+	var left := at + d * s * 0.42 - side * s * 0.44
+	var greens: Array[Color] = [Color("3f7a3d"), Color("56964a"), Color("6fae57"), Color("2f6335")]
+	var c := greens[rng.randi_range(0, 3)]
+	var nr := (n + side * 0.4).normalized()
+	var nl := (n - side * 0.4).normalized()
+	for tri: Array in [[at, mid, right, nr], [mid, tip, right, nr], [at, left, mid, nl], [mid, left, tip, nl]]:
+		for i in 3:
+			st.set_color(c)
+			st.set_normal(tri[3] as Vector3)
+			st.add_vertex(tri[i] as Vector3)
+
+
+## Luciérnagas: pocos puntos dorados que flotan despacio y se encienden y apagan. Las
+## activa _apply_light() cuando _night > 0.35 y no llueve.
+func _build_patio_fireflies(cx: float) -> void:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	m.vertex_color_use_as_albedo = true
+	m.albedo_texture = Fx.radial_texture(16, 2.2)
+	m.albedo_color = Color(1.0, 0.82, 0.42)
+	var q := QuadMesh.new()
+	q.size = Vector2(0.075, 0.075)
+	q.material = m
+	var p := CPUParticles3D.new()
+	p.name = "Fireflies"
+	p.mesh = q
+	p.amount = 16
+	p.lifetime = 6.5
+	p.preprocess = 3.0
+	p.randomness = 0.6
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	p.emission_box_extents = Vector3(1.8, 0.5, 1.0)
+	p.direction = Vector3(0.4, 0.3, 0.1)
+	p.spread = 180.0
+	p.gravity = Vector3(0, 0.006, 0)
+	p.initial_velocity_min = 0.03
+	p.initial_velocity_max = 0.1
+	p.scale_amount_min = 0.6
+	p.scale_amount_max = 1.2
+	var ramp := Gradient.new()
+	ramp.offsets = PackedFloat32Array([0.0, 0.18, 0.4, 0.6, 0.82, 1.0])
+	ramp.colors = PackedColorArray([Color(1, 1, 1, 0), Color(1, 1, 1, 0.95), Color(1, 1, 1, 0.2),
+		Color(1, 1, 1, 0.9), Color(1, 1, 1, 0.35), Color(1, 1, 1, 0)])
+	p.color_ramp = ramp
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	p.position = Vector3(cx, 0.85, -0.35)
+	p.emitting = false
+	add_child(p)
+	_fireflies = p
 
 
 func _build_patio_gym(gx: float) -> void:
@@ -1516,6 +2344,15 @@ func _build_patio_gym(gx: float) -> void:
 	var mat_c := _pbr_mat(Color("4d86b8"), "stone", 0.9, 2.0, 0.18)
 	# Suelo modular de caucho negro para todo el rincón de gym.
 	_box(Vector3(1.38, 0.025, 1.85), rubber, Vector3(gx, 0.012, 0.35))
+	# Marco de madera del rincón, y botella y toalla junto a la esterilla.
+	var edge := m_new()
+	for s: float in [-1.0, 1.0]:
+		m_box(edge, Vector3(0.05, 0.036, 1.95), Vector3(gx + s * 0.715, 0.018, 0.35))
+		m_box(edge, Vector3(1.38, 0.036, 0.05), Vector3(gx, 0.018, 0.35 + s * 0.95))
+	_merged(edge, _pbr_mat(Color("8f6040"), "wood", 0.8, 0.9, 1.0), null, false)
+	_cyl(0.032, 0.034, 0.17, _mat(Color("5fa7a0"), 0.3, 0.3), Vector3(gx + 0.63, 0.11, 1.16), null, 14)
+	_cyl(0.018, 0.022, 0.035, chrome, Vector3(gx + 0.63, 0.212, 1.16), null, 12)
+	_box(Vector3(0.24, 0.012, 0.3), _pbr_mat(Color("f3e8d8"), "fabric", 1.0, 0.25), Vector3(gx - 0.48, 0.479, 0.16))
 	# Esterilla de yoga/estiramientos encima.
 	_box(Vector3(0.62, 0.018, 1.25), mat_c, Vector3(gx + 0.28, 0.028, 0.62))
 	# Jaula / rack de potencia con barra olímpica y discos.
@@ -1568,6 +2405,13 @@ func _build_patio_firepit(fx: float) -> void:
 		var a := TAU * i / 9.0
 		_sphere(0.08, stone, Vector3(fx + cos(a) * 0.23, 0.055, 1.25 + sin(a) * 0.23), Vector3(1.2, 0.75, 1.0))
 	_cyl(0.21, 0.21, 0.03, _pbr_mat(Color("3b2c26"), "stone", 0.98, 2.0), Vector3(fx, 0.015, 1.25))
+	# Cerco de grava y segunda hilada de piedras más claras, desiguales.
+	_cyl(0.36, 0.38, 0.008, _pbr_mat(Color("a1968a"), "stone", 1.0, 0.45, 1.4), Vector3(fx, 0.004, 1.25), null, 28)
+	var ring_st := m_new()
+	for i in 9:
+		var a := TAU * (float(i) + 0.5) / 9.0
+		m_sphere(ring_st, 0.055 + 0.008 * float(i % 3), Vector3(fx + cos(a) * 0.232, 0.125, 1.25 + sin(a) * 0.232), 0.7, 9)
+	_merged(ring_st, _pbr_mat(Color("948d85"), "stone", 0.92, 1.2, 1.2), null, false)
 	var fire := Node3D.new()
 	fire.position = Vector3(fx, 0.04, 1.25)
 	add_child(fire)
@@ -2089,20 +2933,29 @@ func _apply_light() -> void:
 	var dark := _storm
 	var dusk := _dusk * (1.0 - _night)
 	var fl := _flash
+	var dim := _sleep_dim
 	var overcast := (1.0 - 0.3 * wet) * (1.0 - 0.3 * dark)
-	key_light.light_energy = lerpf(lerpf(0.76, 0.1, _night) * overcast * (1.0 - 0.25 * dusk), 0.0, _sleep_dim) + fl * 1.4
+	key_light.light_energy = lerpf(lerpf(0.76, 0.1, _night) * overcast * (1.0 - 0.25 * dusk), 0.0, dim) + fl * 1.4
 	key_light.light_color = Color("ffd8ad").lerp(Color("ff9a5a"), dusk * 0.75).lerp(Color("c9d3e6"), wet * 0.6) \
 			.lerp(Color("8fa8ff"), _night).lerp(Color("eef2ff"), fl)
-	fill_light.light_energy = lerpf(lerpf(0.22, 0.22, _night) * (1.0 - 0.15 * dark), 0.05, _sleep_dim)
-	fill_light.light_color = Color("9cbfff").lerp(Color("ffc7a8"), dusk * 0.5).lerp(Color("5a6fd6"), _night)
-	rim_light.light_energy = lerpf(lerpf(0.22, 0.28, _night), 0.03, _sleep_dim)
-	rim_light.light_color = Color("fff1dd").lerp(Color("ffb27a"), dusk * 0.6).lerp(Color("7f9cff"), _night)
-	# Las lámparas se encienden de noche, pero al DORMIR se apagan (solo lamparita tenue).
+	fill_light.light_energy = lerpf(lerpf(0.22, 0.22, _night) * (1.0 - 0.15 * dark), 0.24, dim)
+	fill_light.light_color = Color("9cbfff").lerp(Color("ffc7a8"), dusk * 0.5).lerp(Color("5a6fd6"), _night).lerp(SLEEP_BLUE, dim)
+	rim_light.light_energy = lerpf(lerpf(0.22, 0.28, _night), 0.2, dim)
+	rim_light.light_color = Color("fff1dd").lerp(Color("ffb27a"), dusk * 0.6).lerp(Color("7f9cff"), _night).lerp(SLEEP_BLUE, dim)
+	# Las lámparas se encienden de noche; al DORMIR solo queda la de la mesita, convertida
+	# en un halo ámbar corto sobre la almohada que contrasta con la penumbra índigo.
 	var lamps := maxf(_night, maxf(dusk * 0.45, dark * 0.35))
-	lamp_light.light_energy = lerpf(lerpf(0.0, 1.3, lamps), 0.16, _sleep_dim)
-	env.ambient_light_energy = lerpf(lerpf(0.2, 0.15, _night) * (1.0 - 0.15 * dark), 0.03, _sleep_dim) + fl * 0.25
-	# Penumbra nocturna acogedora al dormir: oscuro, pero la cara y la manta se leen suaves.
-	env.adjustment_brightness = lerpf(1.0, 0.50, _sleep_dim)
+	lamp_light.light_energy = lerpf(lerpf(0.0, 1.3, lamps), 0.42, dim)
+	lamp_light.light_color = Color("ffb36b").lerp(Color("ffaa55"), dim)
+	lamp_light.omni_range = lerpf(3.5, 2.4, dim)
+	lamp_light.omni_attenuation = lerpf(1.0, 2.1, dim)  # caída rápida: halo, no foco
+	lamp_light.position = _lamp_home.lerp(_lamp_sleep, dim)
+	env.ambient_light_energy = lerpf(lerpf(0.2, 0.15, _night) * (1.0 - 0.15 * dark), 0.85, dim) + fl * 0.25
+	# Al dormir, el ambiente deja de venir del cielo y pasa a un índigo uniforme y muy bajo:
+	# las sombras se leen azules, no marrones ni negras.
+	env.ambient_light_color = SLEEP_INDIGO
+	env.ambient_light_sky_contribution = lerpf(1.0, 0.1, dim)
+	env.adjustment_brightness = lerpf(1.0, 0.92, dim)
 	# El cielo del entorno (luz ambiental y reflejos) baja a medianoche profunda: sin
 	# esto el cuarto seguía iluminado como de día aunque las luces estuvieran apagadas.
 	if _sky_mat:
@@ -2136,7 +2989,17 @@ func _apply_light() -> void:
 		l.light_energy = e
 		l.visible = on and e > 0.01
 	for m in _lamp_mats:
-		m.emission_energy_multiplier = lerpf(0.0, 2.5, lamps)
+		m.emission_energy_multiplier = lerpf(lerpf(0.0, 2.5, lamps), 0.9, dim)
+	# Guirnaldas, colgantes, campana y apliques: suben al atardecer y de noche; al dormir se
+	# atenúan con _sleep_dim (cada material guarda cuánto conserva).
+	for m in _glow_mats:
+		m.emission_energy_multiplier = lerpf(float(m.get_meta("day")), float(m.get_meta("night")), lamps) \
+				* lerpf(1.0, float(m.get_meta("sleep")), _sleep_dim)
+	for m in _halo_mats:
+		m.albedo_color.a = lerpf(float(m.get_meta("day")), float(m.get_meta("night")), lamps) * (1.0 - 0.94 * _sleep_dim)
+	# Luciérnagas del patio: solo en noches sin lluvia.
+	if _fireflies:
+		_fireflies.emitting = _night > 0.35 and wet < 0.3
 	# Lluvia y granizo físicos: solo en el patio exterior.
 	if _rain_fx:
 		_rain_fx.emitting = _weather in ["rain", "storm"]

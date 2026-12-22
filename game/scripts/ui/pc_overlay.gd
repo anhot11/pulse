@@ -34,6 +34,15 @@ const SHOP_CATS := [
 	["deco", "Deco"],
 ]
 
+## Distintivo de cada categoría en las tarjetas de la tienda: nombre y color.
+const CAT_BADGES := {
+	"ropa": ["Ropa", Color("d2578f")],
+	"telefono": ["Teléfono", Color("2f7fd6")],
+	"mueble": ["Mueble", Color("a5672c")],
+	"deco": ["Deco", Color("2f9464")],
+}
+const TASK_IDLE := "Windows XP · Pulse"
+
 const NEWS := [
 	["Clima de la semana", "Lluvia suave y tormentas breves. ¡Observa las ventanas!"],
 	["Moda en casa", "Algodón suave, satén sin cuadros y bordes cosidos."],
@@ -61,6 +70,9 @@ var _win_title: Label
 var _win_body: VBoxContainer
 var _coins_lbl: Label
 var _clock_lbl: Label
+## Texto central de la barra de tareas: avisa de las monedas ganadas y vuelve al reposo.
+var _task_lbl: Label
+var _task_tw: Tween
 var _reflex_score := 0
 var _reflex_best := 0
 var _reflex_lbl: Label
@@ -261,7 +273,10 @@ func _ready() -> void:
 	brow.add_child(start_b)
 
 	var mid := Label.new()
-	mid.text = "Windows XP · Pulse"
+	mid.text = TASK_IDLE
+	mid.clip_text = true
+	mid.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_task_lbl = mid
 	mid.add_theme_font_size_override("font_size", 18)
 	mid.add_theme_color_override("font_color", Color("dce9ff"))
 	mid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -319,6 +334,7 @@ func open(coins: int, owned: Array) -> void:
 	_window.visible = false
 	_desktop.visible = true
 	_refresh_tray()
+	_task_reset()
 	visible = true
 	Sfx.play("xp_startup", -3.0)
 
@@ -355,6 +371,34 @@ func _refresh_tray() -> void:
 	if _clock_lbl:
 		var t := Time.get_time_dict_from_system()
 		_clock_lbl.text = "%02d:%02d" % [int(t["hour"]), int(t["minute"])]
+
+
+## Ganancia de un juego de la PC: avisa a main y lo muestra en la barra de tareas (el
+## toast del HUD queda tapado por el monitor).
+func _pay(amount: int, msg: String) -> void:
+	earned_coins.emit(amount, msg)
+	_task_notice(msg)
+
+
+func _task_notice(msg: String) -> void:
+	if _task_tw:
+		_task_tw.kill()
+	_task_lbl.text = msg
+	_task_lbl.add_theme_color_override("font_color", Color("ffe66d"))
+	_task_tw = create_tween()
+	for _i in 2:
+		_task_tw.tween_property(_task_lbl, "modulate:a", 0.45, 0.12)
+		_task_tw.tween_property(_task_lbl, "modulate:a", 1.0, 0.12)
+	_task_tw.tween_interval(2.4)
+	_task_tw.tween_callback(_task_reset)
+
+
+func _task_reset() -> void:
+	if _task_tw:
+		_task_tw.kill()
+	_task_lbl.text = TASK_IDLE
+	_task_lbl.modulate.a = 1.0
+	_task_lbl.add_theme_color_override("font_color", Color("dce9ff"))
 
 
 func _open_app(aid: String) -> void:
@@ -417,39 +461,73 @@ func _fill_shop() -> void:
 		var owned := iid in _owned
 		var card := PanelContainer.new()
 		var csb := StyleBoxFlat.new()
-		csb.bg_color = Color.WHITE
-		csb.border_color = Color("aca899")
+		var badge: Array = CAT_BADGES.get(str(item["category"]), ["Otros", Color("6b7280")])
+		var accent: Color = badge[1]
+		csb.bg_color = Color("eef8ec") if owned else Color.WHITE
+		csb.border_color = Color("7fbf74") if owned else accent.lerp(Color("aca899"), 0.35)
 		csb.set_border_width_all(2)
+		csb.border_width_left = 6
 		csb.set_content_margin_all(8)
 		card.add_theme_stylebox_override("panel", csb)
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var vb := VBoxContainer.new()
 		vb.add_theme_constant_override("separation", 4)
+		vb.add_child(_cat_badge(str(badge[0]), accent))
 		var nm := Label.new()
 		nm.text = str(item["name"])
 		nm.add_theme_font_size_override("font_size", 20)
 		nm.add_theme_color_override("font_color", Color.BLACK)
 		vb.add_child(nm)
-		var btn_txt := "Comprado" if owned else "Comprar $%d" % price
+		var btn_txt := "✓ Comprado" if owned else "Comprar $%d" % price
 		var btn := UiKit.chip(btn_txt, not owned and _coins >= price, func() -> void:
 			if not owned and _coins >= price:
 				Sfx.play("coin")
-				buy_item.emit(iid, price), XP_GREEN if not owned else Color("8a8a8a"))
+				buy_item.emit(iid, price)
+				_task_notice("¡Comprado! -$%d" % price), XP_GREEN)
 		btn.disabled = owned or _coins < price
 		btn.add_theme_font_size_override("font_size", 18)
+		if owned:
+			var done_sb := StyleBoxFlat.new()
+			done_sb.bg_color = Color("cfeac8")
+			done_sb.set_corner_radius_all(24)
+			done_sb.set_content_margin_all(10)
+			btn.add_theme_stylebox_override("disabled", done_sb)
+			btn.add_theme_color_override("font_disabled_color", Color("25691a"))
+		else:
+			btn.add_theme_stylebox_override("disabled", btn.get_theme_stylebox("normal"))
+			btn.add_theme_color_override("font_disabled_color", Color(UiKit.INK, 0.6))
 		vb.add_child(btn)
 		card.add_child(vb)
 		gr.add_child(card)
 	_win_body.add_child(gr)
 
 
+## Etiqueta de color con el nombre de la categoría.
+func _cat_badge(text: String, color: Color) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	l.add_theme_font_size_override("font_size", 14)
+	l.add_theme_color_override("font_color", Color.WHITE)
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = color
+	sb.set_corner_radius_all(4)
+	sb.content_margin_left = 8
+	sb.content_margin_right = 8
+	sb.content_margin_top = 1
+	sb.content_margin_bottom = 1
+	l.add_theme_stylebox_override("normal", sb)
+	return l
+
+
 func _fill_games() -> void:
 	# «Pulse Brick»: arcade jugable de verdad dentro de la ventana XP.
-	_add_card("Pulse Brick", "Rompe-ladrillos: arrastra la paleta. +$1 cada 4 ladrillos, +$6 al despejar.")
+	_add_card("Pulse Brick", "Rompe-ladrillos: arrastra la paleta. +$1 cada 4 ladrillos y premio por nivel: +$6, +$8 y +$10.")
 	_brick = BrickGame.new()
 	_brick.custom_minimum_size = Vector2(0, 290)
 	_brick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_brick.best = _brick_best
-	_brick.reward.connect(func(amount: int, msg: String) -> void: earned_coins.emit(amount, msg))
+	_brick.reward.connect(_pay)
 	_brick.state_changed.connect(func(_st: String) -> void: _update_brick_ui())
 	_win_body.add_child(_brick)
 	var brow := HBoxContainer.new()
@@ -489,7 +567,7 @@ func _fill_games() -> void:
 			_reflex_lbl.text = "Pulso rápido: %d (récord %d)" % [_reflex_score, _reflex_best]
 		if _reflex_score % 10 == 0:
 			Sfx.play("coin")
-			earned_coins.emit(2, "¡Pulso rápido! +$2"), XP_BLUE))
+			_pay(2, "¡Pulso rápido! +$2"), XP_BLUE))
 
 
 func _add_card(title: String, desc: String) -> void:
@@ -535,13 +613,19 @@ func _update_brick_ui() -> void:
 ## «Pulse Brick»: rompe-ladrillos 2D compacto que cabe dentro de la ventana XP.
 ## Paleta por toque/arrastre horizontal (o ratón / flechas en escritorio), colisión exacta
 ## círculo-vs-AABB con normal de mínima penetración (o radial en las esquinas) y ángulo
-## de salida según el punto de impacto en la paleta. 3 filas x 6 columnas, 3 vidas.
+## de salida según el punto de impacto en la paleta. 6 columnas, 3 vidas y tres niveles
+## (muro 3x6, tablero y pirámide) que se repiten cada vez más rápidos.
 class BrickGame extends Control:
 	signal reward(amount: int, msg: String)
 	signal state_changed(state: String)
 
 	const COLS := 6
-	const ROWS := 3
+	## Dibujo de cada nivel ("#" = ladrillo), nombre y premio al despejarlo.
+	const LEVELS := [
+		{"name": "Muro", "reward": 6, "rows": ["######", "######", "######"]},
+		{"name": "Tablero", "reward": 8, "rows": ["#.#.#.", ".#.#.#", "#.#.#.", ".#.#.#"]},
+		{"name": "Pirámide", "reward": 10, "rows": ["..##..", ".####.", "######"]},
+	]
 	const HUD_H := 30.0
 	const MARGIN := 10.0
 	const GAP := 5.0
@@ -552,7 +636,7 @@ class BrickGame extends Control:
 	const MAX_BOUNCE := 1.08
 	const LIVES := 3
 	const SERVE_AUTO := 1.3
-	const ROW_COLORS := [Color("ff5f6d"), Color("ffb347"), Color("4fd18b")]
+	const ROW_COLORS := [Color("ff5f6d"), Color("ffb347"), Color("4fd18b"), Color("5aa9ff")]
 	const BG := Color("0b1530")
 
 	var best := 0
@@ -562,6 +646,9 @@ class BrickGame extends Control:
 	var lives := LIVES
 	var level := 1
 	var broken_total := 0
+	## Ladrillos rotos al empezar el nivel (para anunciarlo solo en el primer saque).
+	var _level_start := 0
+	var _rows := 3
 	var _alive: Array[bool] = []
 	var _flash: Array[float] = []
 	var _ball := Vector2.ZERO
@@ -584,6 +671,7 @@ class BrickGame extends Control:
 		lives = LIVES
 		level = 1
 		broken_total = 0
+		_level_start = 0
 		_parts.clear()
 		_reset_bricks()
 		_serve()
@@ -599,12 +687,22 @@ class BrickGame extends Control:
 			state_changed.emit(state)
 		queue_redraw()
 
+	## Nivel actual: a partir del 4 se repiten los tres dibujos (más rápidos).
+	func level_info() -> Dictionary:
+		return LEVELS[(level - 1) % LEVELS.size()]
+
+	func bricks_left() -> int:
+		return _alive.count(true)
+
 	func _reset_bricks() -> void:
 		_alive.clear()
 		_flash.clear()
-		for i in COLS * ROWS:
-			_alive.append(true)
-			_flash.append(0.0)
+		var rows: Array = level_info()["rows"]
+		_rows = rows.size()
+		for row: String in rows:
+			for c in COLS:
+				_alive.append(row[c] == "#")
+				_flash.append(0.0)
 
 	func _paddle_w() -> float:
 		return clampf(size.x * 0.2, 70.0, 140.0)
@@ -623,7 +721,7 @@ class BrickGame extends Control:
 		return Rect2(MARGIN + col * (bw + GAP), HUD_H + 10.0 + row * (bh + GAP), bw, bh)
 
 	func _base_speed() -> float:
-		return clampf(size.y * 1.05, 240.0, 480.0) * (1.0 + 0.1 * (level - 1))
+		return clampf(size.y * 1.05, 240.0, 480.0) * minf(1.0 + 0.16 * (level - 1), 1.6)
 
 	func _serve() -> void:
 		state = "serve"
@@ -714,6 +812,7 @@ class BrickGame extends Control:
 			"clear":
 				if _state_t > 1.4:
 					level += 1
+					_level_start = broken_total
 					_reset_bricks()
 					_serve()
 					state_changed.emit(state)
@@ -816,7 +915,7 @@ class BrickGame extends Control:
 		_alive[i] = false
 		_flash[i] = 1.0
 		var row := floori(float(i) / COLS)
-		score += 10 + 5 * (ROWS - 1 - row)
+		score += 10 + 5 * (_rows - 1 - row)
 		best = maxi(best, score)
 		broken_total += 1
 		var rect := _brick_rect(i)
@@ -828,12 +927,13 @@ class BrickGame extends Control:
 		_speed = minf(_speed * 1.015, _base_speed() * 1.45)
 		if _vel.length_squared() > 0.0:
 			_vel = _vel.normalized() * _speed
-		Sfx.play("ball", -6.0, 1.0 + 0.12 * (ROWS - 1 - row))
+		Sfx.play("ball", -6.0, 1.0 + 0.12 * (_rows - 1 - row))
 		if not _alive.has(true):
 			state = "clear"
 			_state_t = 0.0
 			Sfx.play("slot_win", -1.0)
-			reward.emit(6, "¡Pulse Brick despejado! +$6")
+			var prize: int = int(level_info()["reward"])
+			reward.emit(prize, "¡Nivel %d despejado! +$%d" % [level, prize])
 			state_changed.emit(state)
 		elif broken_total % 4 == 0:
 			Sfx.play("coin", -3.0)
@@ -869,7 +969,7 @@ class BrickGame extends Control:
 		# Marcador.
 		draw_rect(Rect2(0.0, 0.0, w, HUD_H), Color(0.0, 0.0, 0.0, 0.4))
 		draw_string(font, Vector2(8.0, 21.0), "Puntos %d" % score, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color("ffe66d"))
-		draw_string(font, Vector2(0.0, 21.0), "Nivel %d · Récord %d" % [level, best], HORIZONTAL_ALIGNMENT_CENTER, w, 15, Color("dce9ff"))
+		draw_string(font, Vector2(0.0, 21.0), "Nivel %d · %s · Récord %d" % [level, level_info()["name"], best], HORIZONTAL_ALIGNMENT_CENTER, w, 15, Color("dce9ff"))
 		for l in LIVES:
 			var on := l < lives
 			draw_circle(Vector2(w - 16.0 - l * 18.0, HUD_H * 0.5), 6.0, Color("ff5f6d") if on else Color(1, 1, 1, 0.15))
@@ -910,9 +1010,12 @@ class BrickGame extends Control:
 			"idle":
 				msg = "Pulse Brick · Toca JUGAR"
 			"serve":
-				msg = "Arrastra la paleta · toca para sacar" if score == 0 and level == 1 else ""
+				if level > 1 and broken_total == _level_start:
+					msg = "Nivel %d · %s · ¡más rápido!" % [level, level_info()["name"]]
+				elif score == 0:
+					msg = "Arrastra la paleta · toca para sacar"
 			"clear":
-				msg = "¡Nivel despejado! +$6"
+				msg = "¡Nivel %d despejado! +$%d" % [level, int(level_info()["reward"])]
 			"over":
 				msg = "¡Fin! %d puntos · Reiniciar" % score
 		if msg != "":

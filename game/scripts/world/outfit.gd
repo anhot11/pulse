@@ -13,6 +13,10 @@ extends RefCounted
 ##  - Zapatos: además de su máscara, se rasteriza la malla del zapato en un mapa de
 ##    alturas (celdas de 1 cm) y se quita la piel y las medias que quedan por debajo
 ##    de su superficie (con 4 mm de margen): nada asoma a través del zapato.
+##  - Grosor real: el borde visible de cada pieza (la curva sdf = 0, no los triángulos) se
+##    extrae como línea continua y se le construye un cordón 3D que rueda desde la tela
+##    hasta la piel, con los pesos de hueso de la piel (ver _add_hems).
+##  - Caída: las prendas sueltas salvan los huecos del cuerpo en vez de calcarlos (_drape).
 
 const CLOTH := preload("res://shaders/cloth.gdshader")
 const CLOTH_LITE := preload("res://shaders/cloth_lite.gdshader")
@@ -22,6 +26,18 @@ const SHOE_CELL := 0.01
 const SHOE_MARGIN := 0.004
 const SHOE_DEEP := 0.022
 const SHOE_MASK_DEPTH := -0.002
+## Cordón del dobladillo por capa: [realce sobre la tela, vuelo hacia fuera, solape] (m).
+const HEM := {"underwear": [0.0009, 0.0013, 0.0035], "swim": [0.0012, 0.0016, 0.004], "tight": [0.0014, 0.0018, 0.0045],
+	"bottom": [0.0019, 0.0028, 0.007], "top": [0.002, 0.0032, 0.007], "outer": [0.003, 0.0046, 0.01]}
+## Separación entre secciones del cordón (m) y ancho de la puntilla de encaje.
+const MESH_CACHE_MAX := 24
+const HEM_STEP := 0.009
+const HEM_STEP_LITE := 0.015
+const LACE_W := 0.0095
+const LACE_PITCH := 0.0105
+## Zona de cada vértice en CUSTOM0.z: 0 tela, 1 cordón, 2 puntilla.
+const ZONE_RIM := 1.0
+const ZONE_LACE := 2.0
 
 var map: BodyMap
 var body: MeshInstance3D
@@ -41,6 +57,9 @@ var _shoe_depth := PackedFloat32Array()
 var _shoe_bit := 0
 var _eyes_center := Vector3.ZERO
 var _eyes_half := 0.032
+var _weld := PackedInt32Array()  # vértice -> primer vértice con la misma posición (costuras UV)
+var _hem_loops_built := 0
+var _mesh_cache := {}  # "id#k|lite|huella de lo oculto" -> {"mesh": ArrayMesh, "hems": int}
 
 
 func _init(m: BodyMap, body_mi: MeshInstance3D, skel: Skeleton3D, mh: Dictionary) -> void:
@@ -123,6 +142,7 @@ func apply(ids: Array[String], colors: Dictionary) -> void:
 		if _hidden_body[t] == 0:
 			visible_tris += 1
 	var built := 0
+	_hem_loops_built = 0
 	for pc in pieces:
 		if pc["tube"]:
 			_build_tube(pc)
@@ -132,7 +152,7 @@ func apply(ids: Array[String], colors: Dictionary) -> void:
 		if _build_shell(pc, hidden):
 			built += 1
 	_report = {"items": ids.duplicate(), "duplicate_slots": dup_slots, "body_tris_visible": visible_tris,
-		"pieces": built, "mh_visible": _visible_mh(), "ok": dup_slots.is_empty() and _visible_mh().size() <= 2}
+		"pieces": built, "hems": _hem_loops_built, "mh_visible": _visible_mh(), "ok": dup_slots.is_empty() and _visible_mh().size() <= 2}
 
 
 ## Profundidad (m) de cada vértice de pierna/pie bajo la superficie del zapato (≤ 0 si
@@ -233,15 +253,22 @@ func _shell_data(pc: Dictionary) -> Dictionary:
 		return _sdf_cache[key]
 	var part: Dictionary = pc["part"]
 	var shape: Dictionary = (part["shape"] as Callable).call(map)
+	GarmentShape.prepare(shape, map)
 	var pr := GarmentShape.prims(shape, map)
 	var has_prims := not (pr["tris"] as Array).is_empty() or not (pr["caps"] as Array).is_empty()
 	var sdf := PackedFloat32Array()
 	var sheer := PackedFloat32Array()
 	sdf.resize(map.vcount)
 	sheer.resize(map.vcount)
+	var arms: bool = shape.has("sleeve") or has_prims or shape.has("neck")
+	var arm_max: float = float(shape.get("sleeve", 0.3)) + 0.25
 	for i in map.vcount:
+		# Cabeza, manos y piernas que la prenda no puede alcanzar: sin evaluar.
+		if map.pu[i] > 1.2 or (map.part[i] == 1 and (not arms or map.ta[i] > arm_max)):
+			sdf[i] = -GarmentShape.FAR
+			continue
 		var d := GarmentShape.vertex_sdf(shape, map, i)
-		if has_prims and map.part[i] == 0:
+		if has_prims and d < 0.1 and map.part[i] != 2 and map.pu[i] > 0.2:
 			d = maxf(d, GarmentShape.prim_sdf(pr, Vector3(map.px[i], map.pu[i], map.pz[i])))
 		sdf[i] = d
 		sheer[i] = GarmentShape.vertex_sheer(shape, map, i)
@@ -311,6 +338,16 @@ func _material(pc: Dictionary) -> ShaderMaterial:
 	var band: Variant = part.get("band", null)
 	if band is Array:
 		m.set_shader_parameter("band", Vector2(float(band[0]), float(band[1])))
+	# La tela termina debajo del lomo del cordón: nunca asoma por fuera de él.
+	m.set_shader_parameter("hem_cut", float((HEM[part["layer"]] as Array)[2]) * 0.4 / map.scale)
+	m.set_shader_parameter("placket", bool(part.get("placket", false)))
+	# Ejes de brazo y pierna en reposo (coordenadas de patronaje del shader).
+	for k: int in 3:
+		var arm: Vector3 = ([map._shoulders, map._elbows, map._wrists][k] as Dictionary).get("l", Vector3(0.3 + 0.25 * k, 0.85 - 0.25 * k, 0.0))
+		var leg: Vector3 = ([map._hips, map._knees, map._ankles][k] as Dictionary).get("l", Vector3(0.18, -0.85 * k, 0.0))
+		m.set_shader_parameter("limb_arm%d" % k, Vector3(absf(arm.x), arm.y, arm.z))
+		m.set_shader_parameter("limb_leg%d" % k, Vector3(absf(leg.x), leg.y, leg.z))
+	m.set_shader_parameter("hem_w", {"underwear": 0.014, "swim": 0.02, "tight": 0.03}.get(part["layer"], 0.045))
 	if bool(it.get("sleep", false)):
 		_sleep_fabric(m, int(part.get("fabric", 0)))
 	_materials.append(m)
@@ -328,7 +365,7 @@ static func _sleep_fabric(m: ShaderMaterial, fabric: int) -> void:
 	m.set_shader_parameter("fab_normal", Pbr.tex(kind, "normal"))
 	m.set_shader_parameter("fab_rough", Pbr.tex(kind, "rough"))
 	# Algodón: hilo visible; satén más fino y con brillo suave.
-	m.set_shader_parameter("fab_scale", 6.0 if kind == "cotton" else 4.5)
+	m.set_shader_parameter("fab_scale", 5.0 if kind == "cotton" else 4.5)
 	m.set_shader_parameter("fab_normal_k", 1.25 if kind == "cotton" else 0.9)
 
 
@@ -358,19 +395,31 @@ func _set_prims(m: ShaderMaterial, pr: Dictionary) -> void:
 	m.set_shader_parameter("cap_a", ca)
 	m.set_shader_parameter("cap_b", cb)
 	m.set_shader_parameter("cap_n", n)
+	var strip: Array = pr.get("strip", [])
+	if not strip.is_empty():
+		m.set_shader_parameter("strip", Vector3(float(strip[0]), float(strip[1]), float(strip[2])))
 
 
 func _build_shell(pc: Dictionary, hidden: PackedByteArray) -> bool:
 	var data: Dictionary = pc["data"]
 	var sdf: PackedFloat32Array = data["sdf"]
 	var sheer: PackedFloat32Array = data["sheer"]
-	var off: float = pc["offset"]
+	# Cambiar solo el color o volver a un conjunto ya visto no reconstruye la malla.
+	var key := "%s#%d|%s|%d" % [pc["id"], pc["k"], lite, hash(hidden)]
+	if _use_cached(key, pc, "Cloth_%s_%d" % [pc["id"], pc["k"]]):
+		return true
+	var hems_before := _hem_loops_built
 	var idx := map.indices
 	var remap := PackedInt32Array()
 	remap.resize(map.vcount)
 	remap.fill(-1)
 	var out_idx := PackedInt32Array()
 	var order := PackedInt32Array()
+	_drape(pc, data)
+	var dpos: PackedVector3Array = data["dpos"]
+	var dnor: PackedVector3Array = data["dnor"]
+	var arm_w: PackedFloat32Array = data["arm"]
+	var weld := _welded()
 	for t in idx.size() / 3:
 		if hidden[t] != 0:
 			continue
@@ -404,19 +453,36 @@ func _build_shell(pc: Dictionary, hidden: PackedByteArray) -> bool:
 	c1.resize(n * 4)
 	for j in n:
 		var i := order[j]
-		var nn := map.normals[i]
-		# Separación algo mayor en el pecho y glúteos (curvas donde la normal diverge).
-		pos[j] = map.verts[i] + nn * off
-		nor[j] = nn
+		pos[j] = dpos[weld[i]]
+		nor[j] = dnor[weld[i]]
 		for k in per:
 			bones[j * per + k] = src_bones[i * per + k]
 			weights[j * per + k] = src_w[i * per + k]
 		c0[j * 4] = clampf(sdf[i], -0.1, 0.1)
 		c0[j * 4 + 1] = sheer[i]
+		c0[j * 4 + 3] = arm_w[weld[i]] if not arm_w.is_empty() else 0.0
 		c1[j * 4] = map.px[i]
 		c1[j * 4 + 1] = map.pu[i]
 		c1[j * 4 + 2] = map.pz[i]
 		c1[j * 4 + 3] = float(map.part[i])
+	var pr: Dictionary = data["prims"]
+	if (pr["tris"] as Array).is_empty() and (pr["caps"] as Array).is_empty() and (pr["strip"] as Array).is_empty():
+		# Sin copas ni tirantes las coordenadas salen de la tela drapeada, no de la piel: rayas
+		# y cuadros caen rectos en vez de ondular con cada músculo.
+		for j in n:
+			var q := map.norm_point(pos[j])
+			c1[j * 4] = q.x
+			c1[j * 4 + 1] = q.y
+			c1[j * 4 + 2] = q.z
+	var buf := {"pos": pos, "nor": nor, "bones": bones, "weights": weights, "c0": c0, "c1": c1, "idx": out_idx, "per": per}
+	_add_hems(pc, hidden, buf)
+	pos = buf["pos"]
+	nor = buf["nor"]
+	bones = buf["bones"]
+	weights = buf["weights"]
+	c0 = buf["c0"]
+	c1 = buf["c1"]
+	out_idx = buf["idx"]
 	var a := []
 	a.resize(Mesh.ARRAY_MAX)
 	a[Mesh.ARRAY_VERTEX] = pos
@@ -430,10 +496,670 @@ func _build_shell(pc: Dictionary, hidden: PackedByteArray) -> bool:
 			| (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT)
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a, [], {}, flags)
+	_store_mesh(key, mesh, _hem_loops_built - hems_before)
 	var mat := _material(pc)
 	_set_prims(mat, data["prims"])
 	_add_skinned(mesh, mat, "Cloth_%s_%d" % [pc["id"], pc["k"]])
 	return true
+
+
+func _store_mesh(key: String, mesh: ArrayMesh, hems: int) -> void:
+	if _mesh_cache.size() >= MESH_CACHE_MAX:
+		_mesh_cache.erase(_mesh_cache.keys()[0])
+	_mesh_cache[key] = {"mesh": mesh, "hems": hems}
+
+
+func _use_cached(key: String, pc: Dictionary, node_name: String) -> bool:
+	if not _mesh_cache.has(key):
+		return false
+	var hit: Dictionary = _mesh_cache[key]
+	_hem_loops_built += int(hit["hems"])
+	var mat := _material(pc)
+	if bool(pc["tube"]):
+		_tube_material(mat, pc)
+	else:
+		_set_prims(mat, pc["data"]["prims"])
+	_add_skinned(hit["mesh"] as ArrayMesh, mat, node_name)
+	return true
+
+
+## Vértices soldados: los duplicados de las costuras UV comparten índice.
+func _welded() -> PackedInt32Array:
+	if _weld.size() == map.vcount:
+		return _weld
+	var w := PackedInt32Array()
+	w.resize(map.vcount)
+	var seen := {}
+	for i in map.vcount:
+		var key := Vector3i((map.verts[i] * 20000.0).round())
+		if not seen.has(key):
+			seen[key] = i
+		w[i] = seen[key]
+	_weld = w
+	return w
+
+
+## Superficie de la tela (posición y normal por vértice soldado). Parte del cuerpo separado
+## por la capa, añade holgura en mangas, tronco y perneras, y alisa varias veces: la tela
+## salta entre los relieves (escote, ombligo, glúteos, axila) en vez de calcarlos como
+## pintura. Nunca queda a menos separación de la piel que la de su capa. Se calcula una
+## vez por pieza y personaje.
+func _drape(pc: Dictionary, data: Dictionary) -> void:
+	if data.has("dpos"):
+		return
+	var sdf: PackedFloat32Array = data["sdf"]
+	var part: Dictionary = pc["part"]
+	var off: float = pc["offset"]
+	var fabric: int = part.get("fabric", 0)
+	var ez: Array = part.get("ease", [0.0, 0.0, 0.0])
+	var ease_body: float = ez[0]
+	var ease_arm: float = ez[1]
+	var ease_leg: float = ez[2]
+	var crease: float = part.get("crease", 0.0)
+	var layer := String(part["layer"])
+	var steps := 1 if layer == "underwear" else (3 if layer == "swim" or layer == "tight" else 9)
+	var max_gap := 0.004 if steps == 1 else (0.008 if steps == 3 else 0.036)
+	var weld := _welded()
+	var idx := map.indices
+	var vs := map.verts
+	var ns := map.normals
+	var tris := PackedInt32Array()
+	var used := PackedInt32Array()
+	var mark := PackedByteArray()
+	mark.resize(map.vcount)
+	for t in idx.size() / 3:
+		var a := idx[t * 3]
+		var b := idx[t * 3 + 1]
+		var c := idx[t * 3 + 2]
+		if maxf(sdf[a], maxf(sdf[b], sdf[c])) <= INCLUDE_MARGIN:
+			continue
+		for v: int in [weld[a], weld[b], weld[c]]:
+			tris.append(v)
+			if mark[v] == 0:
+				mark[v] = 1
+				used.append(v)
+	var noise := FastNoiseLite.new()
+	noise.seed = hash(String(pc["id"])) & 0xffff
+	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	noise.frequency = 1.0
+	noise.fractal_octaves = 2
+	var pos := vs.duplicate()
+	var nor := ns.duplicate()
+	var low := PackedFloat32Array()  # separación mínima de cada vértice
+	low.resize(map.vcount)
+	var knee: Vector3 = map._knees.get("l", Vector3(map.hip_x, -0.85, 0.0))
+	for v in used:
+		# Junto al borde la prenda vuelve a ceñirse: el dobladillo apoya en la piel.
+		var inner := smoothstep(0.025, 0.19, sdf[v])
+		var e := 0.0
+		match map.part[v]:
+			1:
+				e = ease_arm * smoothstep(0.02, 0.2, map.ta[v])
+			2:
+				e = maxf(ease_leg * smoothstep(0.12, 0.42, map.tl[v]), ease_body * smoothstep(0.3, 0.0, map.tl[v]))
+			_:
+				e = ease_body * smoothstep(map.bust.y + 0.02, map.bust.y - 0.2, map.pu[v])
+		e *= lerpf(0.3, 1.0, inner)
+		if crease > 0.0:
+			# Arrugas con volumen: caen en vertical en el tronco y se cruzan en codo y rodilla.
+			var q := Vector3(map.px[v] * 7.0, map.pu[v] * 2.6, map.pz[v] * 7.0)
+			var joint := 0.0
+			if map.part[v] == 2:
+				joint = exp(-pow((map.pu[v] - knee.y) / 0.13, 2.0))
+			elif map.part[v] == 1:
+				joint = exp(-pow((map.ta[v] - 0.5) / 0.14, 2.0))
+			var wr := noise.get_noise_3dv(q)
+			if joint > 0.05:
+				wr = lerpf(wr, noise.get_noise_3d(map.px[v] * 5.0, map.pu[v] * 9.0, map.pz[v] * 5.0), joint)
+			e += crease * (wr + 0.35) * inner
+		if map.female and map.part[v] == 0:
+			# Copa forrada: la tela redondea el busto en vez de marcar la piel.
+			var bd := Vector3(absf(map.px[v]) - map.bust.x, map.pu[v] - map.bust.y, map.pz[v] - map.bust.z).length()
+			e += 0.0055 * exp(-pow(bd / 0.085, 2.0)) * (1.0 - 0.95 * exp(-pow(bd / 0.032, 2.0)))
+		low[v] = off + maxf(e, 0.0)
+		pos[v] = vs[v] + ns[v] * low[v]
+	# Caída recta de perneras sueltas (joggers, vaqueros, pijama): evita el efecto "pintado/malla"
+	# sobre rodillas y gemelos y añade pliegues de acumulación en el tobillo.
+	var straight_leg := ease_leg >= 0.010 and fabric != Wardrobe.FABRIC["lycra"]
+	if straight_leg:
+		var hip_l: Vector3 = map._hips.get("l", Vector3(map.hip_x, 0.0, 0.0))
+		var ank_l: Vector3 = map._ankles.get("l", Vector3(map.hip_x, -1.6, 0.0))
+		var leg_col := PackedFloat32Array()
+		var leg_cnt := PackedInt32Array()
+		const NB := 12
+		leg_col.resize(2 * NB)
+		leg_cnt.resize(2 * NB)
+		for v in used:
+			if map.part[v] != 2:
+				continue
+			var side_i := 0 if map.px[v] >= 0.0 else 1
+			var kn_t := clampf((hip_l.y - map.pu[v]) / maxf(hip_l.y - knee.y, 0.05), 0.0, 1.0)
+			var an_t := clampf((knee.y - map.pu[v]) / maxf(knee.y - ank_l.y, 0.05), 0.0, 1.0)
+			var cx := lerpf(lerpf(hip_l.x, knee.x, kn_t), ank_l.x, an_t) * (1.0 if side_i == 0 else -1.0)
+			var cz := lerpf(lerpf(hip_l.z, knee.z, kn_t), ank_l.z, an_t)
+			var r_xz := Vector2(map.px[v] - cx, map.pz[v] - cz).length() * map.scale
+			var bi := clampi(int(map.tl[v] * NB), 0, NB - 1)
+			var slot := side_i * NB + bi
+			leg_col[slot] = maxf(leg_col[slot], r_xz)
+			leg_cnt[slot] += 1
+		# Propagar envolvente suave y cónica desde el muslo hacia abajo (pantalón recto real, sin efecto globo).
+		var keep_k := 0.42 if fabric == Wardrobe.FABRIC["knit"] else 0.25
+		var lift_cap := 0.018 if fabric == Wardrobe.FABRIC["knit"] else (0.014 if ease_leg >= 0.015 else 0.008)
+		for side_i in 2:
+			var r_max := 0.0
+			for bi in range(1, NB):
+				var slot := side_i * NB + bi
+				r_max = maxf(r_max * 0.875, leg_col[slot])
+				leg_col[slot] = lerpf(leg_col[slot], r_max, keep_k) if leg_cnt[slot] > 0 else r_max
+		for v in used:
+			if map.part[v] != 2:
+				continue
+			var tl := map.tl[v]
+			if tl < 0.12:
+				continue
+			var side_i := 0 if map.px[v] >= 0.0 else 1
+			var kn_t := clampf((hip_l.y - map.pu[v]) / maxf(hip_l.y - knee.y, 0.05), 0.0, 1.0)
+			var an_t := clampf((knee.y - map.pu[v]) / maxf(knee.y - ank_l.y, 0.05), 0.0, 1.0)
+			var cx := lerpf(lerpf(hip_l.x, knee.x, kn_t), ank_l.x, an_t) * (1.0 if side_i == 0 else -1.0)
+			var cz := lerpf(lerpf(hip_l.z, knee.z, kn_t), ank_l.z, an_t)
+			var r_xz := Vector2(map.px[v] - cx, map.pz[v] - cz).length() * map.scale
+			var bi := clampi(int(tl * NB), 0, NB - 1)
+			var target_r := leg_col[side_i * NB + bi]
+			# Acumulación sutil en el tobillo (4 pliegues suaves tipo jogger/cargo).
+			var stack := 0.0
+			if tl > 0.72:
+				var st_k := smoothstep(0.72, 0.88, tl) * smoothstep(1.0, 0.94, tl)
+				stack = (0.0038 if fabric == Wardrobe.FABRIC["knit"] else 0.0022) * st_k * (0.5 + 0.5 * sin(tl * 40.0 + float(side_i) * 1.1))
+			var lift := minf(maxf((target_r - r_xz) * 0.44, 0.0) + stack, lift_cap)
+			# Los joggers ajustan en el tobillo; vaqueros y pijama caen algo más rectos.
+			var inner_w := smoothstep(0.02, 0.14, sdf[v])
+			if fabric != Wardrobe.FABRIC["knit"] and tl > 0.75:
+				inner_w = maxf(inner_w, 0.55)
+			low[v] += lift * inner_w
+			pos[v] = vs[v] + ns[v] * low[v]
+	var sum := PackedVector3Array()
+	sum.resize(map.vcount)
+	var cnt := PackedInt32Array()
+	cnt.resize(map.vcount)
+	for step in steps:
+		sum.fill(Vector3.ZERO)
+		cnt.fill(0)
+		for t in tris.size() / 3:
+			var a := tris[t * 3]
+			var b := tris[t * 3 + 1]
+			var c := tris[t * 3 + 2]
+			var pa := pos[a]
+			var pb := pos[b]
+			var pc3 := pos[c]
+			sum[a] += pb + pc3
+			sum[b] += pa + pc3
+			sum[c] += pa + pb
+			cnt[a] += 2
+			cnt[b] += 2
+			cnt[c] += 2
+		for v in used:
+			if cnt[v] == 0:
+				continue
+			var k := 0.85 * smoothstep(0.01, 0.1, sdf[v])
+			var q := pos[v].lerp(sum[v] / float(cnt[v]), k)
+			var h := (q - vs[v]).dot(ns[v])
+			# Suelo: la separación de la capa. Techo: nunca un globo. Solo se mueve a lo largo
+			# de la normal: un desplazamiento lateral torcería rayas y costillas.
+			pos[v] = vs[v] + ns[v] * clampf(h, low[v], low[v] + max_gap)
+	# Normales de la tela ya drapeada (no las de la piel): los pliegues y los huecos salvados
+	# se iluminan de verdad. En el borde manda la piel, donde faltan triángulos vecinos.
+	sum.fill(Vector3.ZERO)
+	for t in tris.size() / 3:
+		var a := tris[t * 3]
+		var b := tris[t * 3 + 1]
+		var c := tris[t * 3 + 2]
+		var fn := (pos[c] - pos[a]).cross(pos[b] - pos[a])
+		sum[a] += fn
+		sum[b] += fn
+		sum[c] += fn
+	for v in used:
+		var n := sum[v]
+		if n.length_squared() < 1e-18:
+			continue
+		n = n.normalized()
+		if n.dot(ns[v]) < 0.0:
+			n = -n
+		nor[v] = ns[v].lerp(n, smoothstep(-0.02, 0.03, sdf[v]) * 0.9).normalized()
+	if fabric != Wardrobe.FABRIC["lace"]:
+		_smooth_normals(nor, tris, used, 2 if steps < 7 else 3)
+	data["dpos"] = pos
+	data["dnor"] = nor
+	data["arm"] = _arm_blend(tris, used) if ease_arm > 0.0 or fabric == Wardrobe.FABRIC["mesh"] else PackedFloat32Array()
+
+
+## Pertenencia al brazo difuminada (0 tronco, 1 manga, 0,5 en la sisa): el shader funde ahí
+## el estampado del tronco con el de la manga y dibuja la costura como una curva suave en
+## vez de seguir el zigzag de los triángulos.
+func _arm_blend(tris: PackedInt32Array, used: PackedInt32Array) -> PackedFloat32Array:
+	var w := PackedFloat32Array()
+	w.resize(map.vcount)
+	for v in used:
+		w[v] = 1.0 if map.part[v] == 1 else 0.0
+	var ring := PackedInt32Array()
+	for t in tris.size() / 3:
+		var a := tris[t * 3]
+		if map.pu[a] > 0.4 and absf(map.px[a]) > map.shoulder.x * 0.45 and (map.part[a] != 1 or map.ta[a] < 0.35):
+			ring.append(t)
+	var acc := PackedFloat32Array()
+	acc.resize(map.vcount)
+	var cnt := PackedInt32Array()
+	cnt.resize(map.vcount)
+	for step in 4:
+		acc.fill(0.0)
+		cnt.fill(0)
+		for t in ring:
+			var a := tris[t * 3]
+			var b := tris[t * 3 + 1]
+			var c := tris[t * 3 + 2]
+			var s := w[a] + w[b] + w[c]
+			acc[a] += s
+			acc[b] += s
+			acc[c] += s
+			cnt[a] += 3
+			cnt[b] += 3
+			cnt[c] += 3
+		for v in used:
+			if cnt[v] > 6:
+				w[v] = acc[v] / cnt[v]
+	return w
+
+
+func _smooth_normals(nor: PackedVector3Array, tris: PackedInt32Array, used: PackedInt32Array, steps: int) -> void:
+	for step in steps:
+		var acc := nor.duplicate()
+		for t in tris.size() / 3:
+			var a := tris[t * 3]
+			var b := tris[t * 3 + 1]
+			var c := tris[t * 3 + 2]
+			var s := (nor[a] + nor[b] + nor[c]) * 0.34
+			acc[a] += s
+			acc[b] += s
+			acc[c] += s
+		for v in used:
+			if acc[v].length_squared() > 1e-12:
+				nor[v] = acc[v].normalized()
+
+
+# --- Dobladillos con volumen ----------------------------------------------------------
+
+## Añade a la malla de la pieza un cordón 3D a lo largo de cada borde visible: sube desde la
+## tela, redondea el canto y baja hasta tocar la piel (no queda rendija al mirar de lado).
+## El borde es la curva sdf = 0 que recorta el shader, extraída triángulo a triángulo,
+## encadenada y remuestreada a paso fijo, así que tapa también los dientes del recorte.
+func _add_hems(pc: Dictionary, hidden: PackedByteArray, buf: Dictionary) -> void:
+	var part: Dictionary = pc["part"]
+	var fabric: int = part.get("fabric", 0)
+	var spec: Array = HEM[part["layer"]]
+	var lift: float = spec[0]
+	var rout: float = spec[1]
+	var win: float = spec[2]
+	if fabric == Wardrobe.FABRIC["mesh"]:
+		lift *= 0.5
+		rout *= 0.6
+	var lace: bool = int((pc["item"] as Dictionary).get("trim", 0)) == 2 and not lite
+	var prims: Dictionary = pc["data"]["prims"]
+	var sheer: PackedFloat32Array = pc["data"]["sheer"]
+	var step := HEM_STEP_LITE if lite else HEM_STEP
+	for loop: Dictionary in _border_loops(pc["data"], hidden):
+		var ring := _resample(loop, step)
+		var n: int = ring["n"]
+		if n < 4:
+			continue
+		_hem_loops_built += 1
+		var closed: bool = ring["closed"]
+		var skin: PackedVector3Array = ring["skin"]
+		var cloth: PackedVector3Array = ring["cloth"]
+		var nor: PackedVector3Array = ring["nor"]
+		var out: PackedVector3Array = ring["out"]
+		var q: PackedVector3Array = ring["q"]
+		var infl: Array = ring["infl"]
+		var mean_u := 0.0
+		for p in q:
+			mean_u += p.y / n
+		# Cuello de camisa, polo o sudadera: el mismo cordón, más alto y ancho.
+		var neck: float = part.get("collar", 1.0) if mean_u > 0.8 else 1.0
+		var lift_k := lift * neck
+		var rout_k := rout * lerpf(1.0, neck, 0.6)
+		var win_k := win * neck
+		var rows := 4 if lite else 6
+		var base := (buf["pos"] as PackedVector3Array).size()
+		for j in n:
+			var nn := nor[j]
+			var o := out[j]
+			var h := maxf((cloth[j] - skin[j]).dot(nn), 0.001)
+			var s := cloth[j] - nn * h
+			var top := h + lift_k
+			var sh: float = 1.0 if sheer[ring["vert"][j]] > 0.5 else 0.0
+			# Sección del cordón: (vuelo, altura, normal) de la tela a la piel.
+			var sec: Array[Vector4]
+			if lite:
+				sec = [Vector4(-win_k, h - 0.0008, 0.0, 1.0), Vector4(-win_k * 0.2, top, 0.15, 1.0),
+					Vector4(rout_k, top * 0.55, 1.0, 0.1), Vector4(rout_k * 0.4, -0.0015, 0.6, -0.8)]
+			else:
+				sec = [Vector4(-win_k, h - 0.0008, -0.25, 1.0), Vector4(-win_k * 0.6, h + lift_k * 0.75, -0.3, 1.0),
+					Vector4(-win_k * 0.08, top, 0.1, 1.0), Vector4(rout_k * 0.76, top * 0.84, 0.75, 0.7),
+					Vector4(rout_k, top * 0.45, 1.0, -0.05), Vector4(rout_k * 0.45, -0.0015, 0.6, -0.8)]
+			var pk := _pack(infl[j], buf["per"])
+			for r in rows:
+				var c := sec[r]
+				_vert(buf, s + o * c.x + nn * c.y, (o * c.z + nn * c.w).normalized(), pk,
+					Color(0.05, sh, ZONE_RIM, float(r) / (rows - 1)), q[j], map.part[ring["vert"][j]])
+		_strip(buf, base, n, rows, closed)
+		if lace:
+			_add_lace(buf, ring, prims)
+
+
+## Puntilla de encaje cosida bajo el cordón y apoyada en la piel; se estrecha hasta
+## desaparecer en los tirantes (solo adorna escotes, copas y cinturillas).
+func _add_lace(buf: Dictionary, ring: Dictionary, prims: Dictionary) -> void:
+	var n: int = ring["n"]
+	var closed: bool = ring["closed"]
+	var q: PackedVector3Array = ring["q"]
+	var skin: PackedVector3Array = ring["skin"]
+	var nor: PackedVector3Array = ring["nor"]
+	var out: PackedVector3Array = ring["out"]
+	var infl: Array = ring["infl"]
+	var length: float = ring["length"]
+	var waves := maxf(roundf(length / LACE_PITCH), 1.0)
+	var base := (buf["pos"] as PackedVector3Array).size()
+	var count := n + 1 if closed else n
+	for k in count:
+		var j := k % n
+		var w := LACE_W * smoothstep(-0.012, -0.05, GarmentShape.caps_sdf(prims, q[j]))
+		var along := waves * float(k) / maxf(count - 1, 1)
+		var pk := _pack(infl[j], buf["per"])
+		for r in 3:
+			var f := r * 0.5
+			var p := skin[j] + out[j] * (w * f) + nor[j] * lerpf(0.0026, 0.0014, f)
+			_vert(buf, p, (nor[j] + out[j] * 0.15 * f).normalized(), pk, Color(0.05, along, ZONE_LACE, f), q[j],
+				map.part[ring["vert"][j]])
+	_strip(buf, base, count, 3, false)
+
+
+## Los per huesos con más peso, normalizados: [huesos, pesos].
+func _pack(infl: Dictionary, per: int) -> Array:
+	var keys: Array = infl.keys()
+	if keys.size() > per:
+		keys.sort_custom(func(a: int, b: int) -> bool: return infl[a] > infl[b])
+		keys.resize(per)
+	var bones := PackedInt32Array()
+	var weights := PackedFloat32Array()
+	bones.resize(per)
+	weights.resize(per)
+	var total := 0.0
+	for k in keys.size():
+		bones[k] = keys[k]
+		weights[k] = infl[keys[k]]
+		total += weights[k]
+	for k in keys.size():
+		weights[k] /= maxf(total, 1e-6)
+	return [bones, weights]
+
+
+## (Sin "as": convertir un array empaquetado hace una copia y el vértice se perdería.)
+func _vert(buf: Dictionary, p: Vector3, n: Vector3, pk: Array, custom: Color, q: Vector3, part_id: float) -> void:
+	buf["pos"].append(p)
+	buf["nor"].append(n)
+	buf["bones"].append_array(pk[0])
+	buf["weights"].append_array(pk[1])
+	buf["c0"].append_array(PackedFloat32Array([custom.r, custom.g, custom.b, custom.a]))
+	buf["c1"].append_array(PackedFloat32Array([q.x, q.y, q.z, part_id]))
+
+
+## Cose n secciones de rows vértices; cada triángulo se orienta con sus normales (cara
+## frontal en sentido horario, como el resto de mallas de Godot).
+func _strip(buf: Dictionary, base: int, n: int, rows: int, closed: bool) -> void:
+	var pos: PackedVector3Array = buf["pos"]
+	var nor: PackedVector3Array = buf["nor"]
+	var idx := PackedInt32Array()
+	for j in (n if closed else n - 1):
+		var a0 := base + j * rows
+		var b0 := base + ((j + 1) % n) * rows
+		for r in rows - 1:
+			var a := a0 + r
+			var b := b0 + r
+			var flip := (pos[b] - pos[a]).cross(pos[a + 1] - pos[a]).dot(nor[a] + nor[b] + nor[a + 1] + nor[b + 1]) > 0.0
+			if flip:
+				idx.append_array(PackedInt32Array([a, a + 1, b, b, a + 1, b + 1]))
+			else:
+				idx.append_array(PackedInt32Array([a, b, a + 1, b, b + 1, a + 1]))
+	buf["idx"].append_array(idx)
+
+
+## Curvas sdf = 0 de la pieza sobre los triángulos visibles. Los triángulos cercanos a un
+## tirante o copa se subdividen (los tirantes miden menos de dos triángulos de ancho).
+func _border_loops(data: Dictionary, hidden: PackedByteArray) -> Array[Dictionary]:
+	var sdf: PackedFloat32Array = data["sdf"]
+	var pr: Dictionary = data["prims"]
+	var has_prims := not (pr["tris"] as Array).is_empty() or not (pr["caps"] as Array).is_empty()
+	var weld := _welded()
+	var idx := map.indices
+	# Punto = arista soldada (a, b) y fracción; los puntos medios llevan id >= vcount.
+	var mids := {}  # Vector2i(a, b) -> id
+	var mid_a := PackedInt32Array()
+	var mid_b := PackedInt32Array()
+	var mid_s := PackedFloat32Array()
+	var cross := {}  # Vector2i(id, id) -> índice de cruce
+	var ca := PackedInt32Array()
+	var cb := PackedInt32Array()
+	var ct := PackedFloat32Array()
+	var n0 := PackedInt32Array()
+	var n1 := PackedInt32Array()
+	var near := 0.04 if has_prims else 0.0
+	for t in idx.size() / 3:
+		if hidden[t] != 0:
+			continue
+		var i := idx[t * 3]
+		var j := idx[t * 3 + 1]
+		var k := idx[t * 3 + 2]
+		var si := sdf[i]
+		var sj := sdf[j]
+		var sk := sdf[k]
+		var hi := maxf(si, maxf(sj, sk))
+		var lo := minf(si, minf(sj, sk))
+		if hi <= -near or lo > near or (not has_prims and (hi <= 0.0 or lo > 0.0)):
+			continue
+		var corners := PackedInt32Array([weld[i], weld[j], weld[k]])
+		var faces: Array[PackedInt32Array] = [corners]
+		if has_prims:
+			var m := PackedInt32Array()
+			for e in 3:
+				var a := mini(corners[e], corners[(e + 1) % 3])
+				var b := maxi(corners[e], corners[(e + 1) % 3])
+				var key := Vector2i(a, b)
+				if not mids.has(key):
+					mids[key] = map.vcount + mid_a.size()
+					mid_a.append(a)
+					mid_b.append(b)
+					var q := Vector3(map.px[a] + map.px[b], map.pu[a] + map.pu[b], map.pz[a] + map.pz[b]) * 0.5
+					mid_s.append(maxf((clampf(sdf[a], -0.1, 0.1) + clampf(sdf[b], -0.1, 0.1)) * 0.5, GarmentShape.prim_sdf(pr, q)))
+				m.append(int(mids[key]))
+			faces = [PackedInt32Array([corners[0], m[0], m[2]]), PackedInt32Array([m[0], corners[1], m[1]]),
+				PackedInt32Array([m[2], m[1], corners[2]]), m]
+		for f in faces:
+			var hits := PackedInt32Array()
+			for e in 3:
+				var a := mini(f[e], f[(e + 1) % 3])
+				var b := maxi(f[e], f[(e + 1) % 3])
+				var sa := clampf(sdf[a], -0.1, 0.1) if a < map.vcount else mid_s[a - map.vcount]
+				var sb := clampf(sdf[b], -0.1, 0.1) if b < map.vcount else mid_s[b - map.vcount]
+				if (sa > 0.0) == (sb > 0.0):
+					if e == 1 and hits.is_empty():
+						break  # tres vértices del mismo lado: no pasa el borde
+					continue
+				var key := Vector2i(a, b)
+				if not cross.has(key):
+					cross[key] = ca.size()
+					ca.append(a)
+					cb.append(b)
+					# Cerca de un vértice el cruce se aparta un poco: sin segmentos nulos.
+					ct.append(clampf(sa / (sa - sb), 0.04, 0.96))
+					n0.append(-1)
+					n1.append(-1)
+				hits.append(int(cross[key]))
+			if hits.size() == 2:
+				for h in 2:
+					var u := hits[h]
+					if n0[u] < 0:
+						n0[u] = hits[1 - h]
+					elif n1[u] < 0:
+						n1[u] = hits[1 - h]
+	# Encadena los cruces: primero las líneas abiertas (acaban bajo otra prenda), luego los anillos.
+	var loops: Array[Dictionary] = []
+	var seen := PackedByteArray()
+	seen.resize(ca.size())
+	for closed: bool in [false, true]:
+		for start in ca.size():
+			if seen[start] != 0 or (not closed and n0[start] >= 0 and n1[start] >= 0):
+				continue
+			var line := PackedInt32Array()
+			var cur := start
+			var prev := -1
+			while cur >= 0 and seen[cur] == 0:
+				seen[cur] = 1
+				line.append(cur)
+				var nx := n0[cur] if n0[cur] != prev and n0[cur] >= 0 else n1[cur]
+				if nx == prev:
+					nx = -1
+				prev = cur
+				cur = nx
+			if line.size() >= 3:
+				loops.append(_loop_points(data, line, closed, ca, cb, ct, mid_a, mid_b, mid_s))
+	return loops
+
+
+## Posiciones, normales, dirección hacia fuera de la tela y pesos de los cruces de una línea.
+func _loop_points(data: Dictionary, line: PackedInt32Array, closed: bool, ca: PackedInt32Array, cb: PackedInt32Array,
+		ct: PackedFloat32Array, mid_a: PackedInt32Array, mid_b: PackedInt32Array, mid_s: PackedFloat32Array) -> Dictionary:
+	var sdf: PackedFloat32Array = data["sdf"]
+	var dpos: PackedVector3Array = data["dpos"]
+	var dnor: PackedVector3Array = data["dnor"]
+	var src_bones: PackedInt32Array = map.arrays[Mesh.ARRAY_BONES]
+	var src_w: PackedFloat32Array = map.arrays[Mesh.ARRAY_WEIGHTS]
+	var per := src_bones.size() / maxi(map.vcount, 1)
+	var skin := PackedVector3Array()
+	var cloth := PackedVector3Array()
+	var nor := PackedVector3Array()
+	var q := PackedVector3Array()
+	var out := PackedVector3Array()
+	var vert := PackedInt32Array()
+	var infl: Array[Dictionary] = []
+	for c in line:
+		var ends := PackedInt32Array([ca[c], cb[c]])
+		var ws := PackedFloat32Array([1.0 - ct[c], ct[c]])
+		var ps := Vector3.ZERO
+		var pd := Vector3.ZERO
+		var nn := Vector3.ZERO
+		var pq := Vector3.ZERO
+		var bw := {}
+		var best := 0
+		var best_w := -1.0
+		var tip: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+		for e in 2:
+			var id := ends[e]
+			var src := PackedInt32Array([id]) if id < map.vcount else PackedInt32Array([mid_a[id - map.vcount], mid_b[id - map.vcount]])
+			var w := ws[e] / src.size()
+			for v in src:
+				ps += map.verts[v] * w
+				pd += dpos[v] * w
+				nn += dnor[v] * w
+				pq += Vector3(map.px[v], map.pu[v], map.pz[v]) * w
+				tip[e] += map.verts[v] / float(src.size())
+				for k in per:
+					var sw := src_w[v * per + k]
+					if sw > 0.0:
+						var bone := src_bones[v * per + k]
+						bw[bone] = float(bw.get(bone, 0.0)) + sw * w
+				if w > best_w:
+					best_w = w
+					best = v
+		# De dentro de la tela hacia fuera (el extremo con distancia negativa).
+		var inside_a := (sdf[ends[0]] if ends[0] < map.vcount else mid_s[ends[0] - map.vcount]) > 0.0
+		skin.append(ps)
+		cloth.append(pd)
+		nor.append(nn.normalized())
+		q.append(pq)
+		out.append((tip[1] - tip[0]) if inside_a else (tip[0] - tip[1]))
+		vert.append(best)
+		infl.append(bw)
+	return {"skin": skin, "cloth": cloth, "nor": nor, "q": q, "out": out, "vert": vert, "infl": infl, "closed": closed}
+
+
+## Remuestrea una línea a paso fijo, la suaviza y calcula la dirección hacia fuera exacta
+## (perpendicular a la línea y a la normal).
+func _resample(loop: Dictionary, step: float) -> Dictionary:
+	var skin: PackedVector3Array = loop["skin"]
+	var cloth: PackedVector3Array = loop["cloth"]
+	var nor: PackedVector3Array = loop["nor"]
+	var q: PackedVector3Array = loop["q"]
+	var out: PackedVector3Array = loop["out"]
+	var vert: PackedInt32Array = loop["vert"]
+	var infl: Array = loop["infl"]
+	var closed: bool = loop["closed"]
+	var m := skin.size()
+	var acc := PackedFloat32Array([0.0])
+	for k in range(1, m + 1 if closed else m):
+		acc.append(acc[k - 1] + skin[k % m].distance_to(skin[k - 1]))
+	var total := acc[acc.size() - 1]
+	var cells := int(roundf(total / step))
+	# Restos diminutos de recorte: no merecen cordón.
+	if cells < 4:
+		return {"n": 0}
+	var n := cells if closed else cells + 1
+	var r_skin := PackedVector3Array()
+	var r_cloth := PackedVector3Array()
+	var r_nor := PackedVector3Array()
+	var r_q := PackedVector3Array()
+	var r_out := PackedVector3Array()
+	var r_vert := PackedInt32Array()
+	var r_infl: Array[Dictionary] = []
+	var j := 0
+	for k in n:
+		var goal := total * k / cells
+		while j < acc.size() - 2 and acc[j + 1] < goal:
+			j += 1
+		var f := clampf((goal - acc[j]) / maxf(acc[j + 1] - acc[j], 1e-7), 0.0, 1.0)
+		var b := (j + 1) % m
+		r_skin.append(skin[j].lerp(skin[b], f))
+		r_cloth.append(cloth[j].lerp(cloth[b], f))
+		r_nor.append(nor[j].lerp(nor[b], f))
+		r_q.append(q[j].lerp(q[b], f))
+		r_out.append(out[j].normalized().lerp(out[b].normalized(), f))
+		r_vert.append(vert[j] if f < 0.5 else vert[b])
+		var bw := {}
+		for bone: int in infl[j]:
+			bw[bone] = float(infl[j][bone]) * (1.0 - f)
+		for bone: int in infl[b]:
+			bw[bone] = float(bw.get(bone, 0.0)) + float(infl[b][bone]) * f
+		r_infl.append(bw)
+	for arr: PackedVector3Array in [r_skin, r_cloth, r_nor, r_q, r_out]:
+		for pass_i in 2:
+			var src := arr.duplicate()
+			for k in n:
+				if not closed and (k == 0 or k == n - 1):
+					continue
+				arr[k] = (src[(k + n - 1) % n] + src[k] * 2.0 + src[(k + 1) % n]) * 0.25
+	# El lado de fuera es el mismo en toda la línea: se decide por mayoría (en triángulos muy
+	# alargados la dirección local es ambigua y el cordón se daba la vuelta a trozos).
+	var side := 0.0
+	var dirs := PackedVector3Array()
+	for k in n:
+		var a := (k + n - 1) % n if closed else maxi(k - 1, 0)
+		var b := (k + 1) % n if closed else mini(k + 1, n - 1)
+		r_nor[k] = r_nor[k].normalized()
+		var o := (r_skin[b] - r_skin[a]).cross(r_nor[k])
+		dirs.append(o)
+		side += o.dot(r_out[k])
+	for k in n:
+		var o := dirs[k] * (1.0 if side >= 0.0 else -1.0)
+		r_out[k] = o.normalized() if o.length_squared() > 1e-14 else Vector3.DOWN
+	return {"n": n, "closed": closed, "skin": r_skin, "cloth": r_cloth, "nor": r_nor, "q": r_q, "out": r_out,
+		"vert": r_vert, "infl": r_infl, "length": total}
 
 
 func _add_skinned(mesh: ArrayMesh, mat: Material, node_name: String) -> MeshInstance3D:
@@ -452,132 +1178,293 @@ func _add_skinned(mesh: ArrayMesh, mat: Material, node_name: String) -> MeshInst
 
 # --- Faldas y vestidos: tubo pesado a pelvis y muslos ---------------------------------
 
-func _build_tube(pc: Dictionary) -> void:
+## Límites [arriba, bajo] de la falda en unidades del cuerpo.
+func _tube_range(pc: Dictionary) -> Vector2:
 	var part: Dictionary = pc["part"]
-	var hem_u: float = part.get("hem_u", -0.5)
+	var full: bool = String(pc["item"]["slot"]) == "full_body"
+	return Vector2(float(part.get("top_u", map.waist_u - 0.02 if full else 0.2)), float(part.get("hem_u", -0.5)))
+
+
+func _tube_material(mat: ShaderMaterial, pc: Dictionary) -> void:
+	var lim := _tube_range(pc)
+	mat.set_shader_parameter("tube", true)
+	# El vuelo nace en la cadera (la cinturilla no se mueve) y crece hasta el bajo.
+	mat.set_shader_parameter("drape_range", Vector2(minf(lim.x, 0.02), lim.y))
+	_set_prims(mat, {"tris": [], "caps": []})
+
+
+func _build_tube(pc: Dictionary) -> void:
+	var key := "%s#tube|%s" % [pc["id"], lite]
+	if _use_cached(key, pc, "Skirt_%s" % pc["id"]):
+		return
+	var part: Dictionary = pc["part"]
+	var lim := _tube_range(pc)
+	var top_u := lim.x
+	var hem_u := lim.y
 	var flare: float = part.get("flare", 0.15)
-	var top_u: float = part.get("top_u", map.waist_u - 0.02 if String(pc["item"]["slot"]) == "full_body" else 0.2)
-	const SECTORS := 28
-	const RINGS := 14
+	var full: bool = String(pc["item"]["slot"]) == "full_body"
+	var fabric: int = part.get("fabric", 0)
+	# Pares siempre: hay un vértice en el centro de la espalda, donde el estampado hace espejo.
+	var sectors := 36 if lite else 56
+	var rings := 10 if lite else 14
+	var w := sectors + 1
 	# Soporte radial del cuerpo (tronco y piernas) por altura y sector.
-	var support := []
-	for r in RINGS + 1:
-		var u := lerpf(top_u, hem_u, float(r) / RINGS)
+	var support: Array[PackedFloat32Array] = []
+	for r in rings + 1:
 		var row := PackedFloat32Array()
-		row.resize(SECTORS)
+		row.resize(sectors)
 		row.fill(0.05)
 		support.append(row)
+	var dirs := PackedVector2Array()
+	for s in sectors:
+		dirs.append(Vector2(sin(TAU * s / sectors), cos(TAU * s / sectors)))
 	for i in map.vcount:
 		if map.part[i] == 1:
 			continue
 		var u := map.pu[i]
 		if u > top_u + 0.03 or u < hem_u - 0.03:
 			continue
-		var r := clampi(int(round((top_u - u) / maxf(top_u - hem_u, 0.01) * RINGS)), 0, RINGS)
-		var row: PackedFloat32Array = support[r]
-		for s in SECTORS:
-			var ang := TAU * s / SECTORS
-			var d := map.px[i] * sin(ang) + map.pz[i] * cos(ang)
-			if d > row[s]:
-				row[s] = d
+		var r := clampi(int(round((top_u - u) / maxf(top_u - hem_u, 0.01) * rings)), 0, rings)
+		var row := support[r]
+		var pt := Vector2(map.px[i], map.pz[i])
+		for s in sectors:
+			row[s] = maxf(row[s], pt.dot(dirs[s]))
 	# Monótono hacia abajo + vuelo.
-	var off_n: float = (float(Wardrobe.LAYERS["outer"]) + 0.004) / map.scale
-	for r in range(1, RINGS + 1):
-		var prev: PackedFloat32Array = support[r - 1]
-		var row: PackedFloat32Array = support[r]
-		for s in SECTORS:
+	for r in range(1, rings + 1):
+		var prev := support[r - 1]
+		var row := support[r]
+		for s in sectors:
 			row[s] = maxf(row[s], prev[s])
+	# Contorno exacto del cuerpo en las alturas de cadera y cintura: arriba la falda sigue la
+	# cintura (nace bajo el corpiño) y solo hacia abajo pasa a la envolvente redonda.
+	var exact := _slice_radius(top_u, hem_u, rings, sectors)
 	# Envolvente convexa suavizada alrededor (filtro circular 1-2-1 sobre el máximo con los
 	# vecinos) sin quedar nunca por dentro del cuerpo: caída redonda sin facetas ni bultos.
-	var radius := []
-	for r in RINGS + 1:
-		var row: PackedFloat32Array = support[r]
+	var radius: Array[PackedFloat32Array] = []
+	for r in rings + 1:
+		var row := support[r]
+		var ex := exact[r]
+		var loose := smoothstep(0.0, 0.4, float(r) / rings)
 		var base := PackedFloat32Array()
-		base.resize(SECTORS)
-		for s in SECTORS:
-			base[s] = maxf(row[s], maxf(row[(s + 1) % SECTORS], row[(s + SECTORS - 1) % SECTORS]) * 0.97)
+		base.resize(sectors)
+		for s in sectors:
+			var env := maxf(row[s], maxf(row[(s + 1) % sectors], row[(s + sectors - 1) % sectors]) * 0.97)
+			base[s] = maxf(lerpf(ex[s], env, loose), ex[s]) if ex[s] > 0.0 else env
 		var sm := PackedFloat32Array()
-		sm.resize(SECTORS)
-		for s in SECTORS:
-			var avg: float = (base[(s + SECTORS - 1) % SECTORS] + 2.0 * base[s] + base[(s + 1) % SECTORS]) * 0.25
-			sm[s] = maxf(avg, row[s])
+		sm.resize(sectors)
+		for s in sectors:
+			var avg := (base[(s + sectors - 1) % sectors] + 2.0 * base[s] + base[(s + 1) % sectors]) * 0.25
+			sm[s] = maxf(avg, ex[s])
 		radius.append(sm)
+	# Radio final de cada sección (normalizado): separación + campana + ondas de la tela.
+	var mm := 0.001 / map.scale
+	var off_top := 4.5 * mm if full else (float(Wardrobe.LAYERS["bottom"]) + 0.001) / map.scale
+	var off_n := (float(Wardrobe.LAYERS["outer"]) + 0.004) / map.scale
+	var wave := (9.0 if fabric == Wardrobe.FABRIC["satin"] else 7.5) * mm
+	var rows: Array[Dictionary] = []  # {r: radios, u: altura, t, zone, v, edge}
+	for r in rings + 1:
+		var t := float(r) / rings
+		# Campana suave: nace sin pendiente en la cadera, gana volumen a media altura y
+		# abre menos de golpe en el bajo (antes t², casi un cono rígido).
+		var bell := t * t * (1.6 - 0.6 * t)
+		var rad := PackedFloat32Array()
+		var us := PackedFloat32Array()
+		var fold := PackedFloat32Array()
+		for s in sectors:
+			var ang := TAU * s / sectors
+			var rr := radius[r][s] + lerpf(off_top, off_n, smoothstep(0.02, 0.3, t))
+			rr += flare * bell * (0.7 + 0.3 * absf(dirs[s].y))
+			# Ondas del vuelo: ocho pliegues irregulares que crecen hacia el bajo.
+			var ripple := sin(ang * 8.0 + 0.9 * sin(ang * 3.0 + 0.7)) + 0.35 * sin(ang * 13.0 + 1.9)
+			rr += wave * t * sqrt(t) * (ripple + 0.6)
+			rad.append(rr)
+			fold.append(ripple * t)
+			# El bajo sube y baja un poco con cada pliegue: no es un corte de tijera.
+			us.append(lerpf(top_u, hem_u, t) + 5.0 * mm * t * t * t * ripple)
+		var u_mid := lerpf(top_u, hem_u, t)
+		rows.append({"r": rad, "u": us, "fold": fold, "t": t, "zone": 0.0, "v": 0.0, "edge": minf((top_u - u_mid) + 0.05, (u_mid - hem_u) + 0.06)})
+	var strips: Array[Array] = []
+	if not full:
+		# Cinturilla con canto redondo que se mete hasta la piel.
+		strips.append(_roll_rows(rows[0], [Vector2(-off_top / mm - 1.5, 1.0), Vector2(-off_top / mm * 0.5, 4.0), Vector2(1.0, 4.4),
+			Vector2(2.8, 1.5), Vector2(2.0, -3.0), Vector2(0.0, -6.5)], mm))
+	strips.append(rows)
+	# Bajo vuelto: el canto rueda hacia fuera, baja y vuelve a entrar por dentro.
+	var last := rows[rings]
+	strips.append(_roll_rows(last, [Vector2(-0.6, 9.0), Vector2(2.2, 4.5), Vector2(3.6, 0.5), Vector2(3.0, -3.0), Vector2(0.4, -5.0),
+		Vector2(-2.6, -3.0), Vector2(-3.4, 9.0)] if not lite else [Vector2(-0.6, 8.0), Vector2(3.4, 1.5), Vector2(0.4, -4.5), Vector2(-3.0, 8.0)], mm))
+	if int((pc["item"] as Dictionary).get("trim", 0)) == 2:
+		# Volante de encaje bajo el dobladillo.
+		var lace := _roll_rows(last, [Vector2(-0.8, -1.0), Vector2(1.4, -10.0), Vector2(4.6, -21.0)], mm)
+		for d: Dictionary in lace:
+			d["zone"] = ZONE_LACE
+		strips.append(lace)
+	var top_infl: Array[Dictionary] = _waist_influences(top_u, dirs, radius[0])
 	var b_pelvis := BodyMap.bind_index(body, skeleton, "pelvis")
 	var b_tl := BodyMap.bind_index(body, skeleton, "thigh_l")
 	var b_tr := BodyMap.bind_index(body, skeleton, "thigh_r")
 	# Sin huesos de muslo válidos el tubo va entero a la pelvis (nunca al hueso 0).
 	var thigh_k := 0.55 if b_tl >= 0 and b_tr >= 0 else 0.0
-	var pos := PackedVector3Array()
-	var nor := PackedVector3Array()
-	var bones := PackedInt32Array()
-	var weights := PackedFloat32Array()
-	var c0 := PackedFloat32Array()
-	var c1 := PackedFloat32Array()
-	for r in RINGS + 1:
-		var t := float(r) / RINGS
-		var u := lerpf(top_u, hem_u, t)
-		var row: PackedFloat32Array = radius[r]
-		# Campana suave: nace sin pendiente en la cadera, gana volumen a media altura y
-		# abre menos de golpe en el bajo (antes t², casi un cono rígido).
-		var bell := t * t * (1.6 - 0.6 * t)
-		for s in SECTORS + 1:
-			var ang := TAU * (s % SECTORS) / SECTORS
-			var dir := Vector2(sin(ang), cos(ang))
-			var rr: float = row[s % SECTORS]
-			rr += off_n + flare * bell * (0.7 + 0.3 * absf(dir.y))
-			var nx := dir.x * rr
-			var nz := dir.y * rr
-			pos.append(Vector3(nx * map.scale, map.hip_y + u * map.scale, map.zc + nz * map.scale))
-			nor.append(Vector3(dir.x, 0.0, dir.y))
-			var side := clampf(dir.x * 1.6, -1.0, 1.0)
-			var wt := t * thigh_k
-			var wl := wt * clampf(0.5 + side * 0.5, 0.0, 1.0)
-			var wr := wt - wl
-			bones.append_array(PackedInt32Array([maxi(b_pelvis, 0), maxi(b_tl, 0), maxi(b_tr, 0), 0]))
-			weights.append_array(PackedFloat32Array([1.0 - wt, wl, wr, 0.0]))
-			var edge := minf((top_u - u) + 0.05, (u - hem_u) + 0.06)
-			c0.append_array(PackedFloat32Array([edge, 0.0, 0.0, 0.0]))
-			c1.append_array(PackedFloat32Array([nx, u, nz, 0.0]))
-	var w := SECTORS + 1
-	# Normales reales de la superficie (diferencias centrales en la rejilla, cerrando el
-	# anillo): el sombreado sigue la campana y la costura de cierre no se nota.
-	for r in RINGS + 1:
-		for s in SECTORS + 1:
-			var sc := s % SECTORS
-			var tan_s := pos[r * w + (sc + 1) % SECTORS] - pos[r * w + (sc + SECTORS - 1) % SECTORS]
-			var tan_r := pos[mini(r + 1, RINGS) * w + sc] - pos[maxi(r - 1, 0) * w + sc]
-			var radial := nor[r * w + s]
-			var n := tan_r.cross(tan_s)
-			if n.length_squared() < 1e-12:
-				continue
-			n = n.normalized()
-			if n.dot(radial) < 0.0:
-				n = -n
-			nor[r * w + s] = n
-	var idx := PackedInt32Array()
-	for r in RINGS:
-		for s in SECTORS:
-			var a := r * w + s
-			idx.append_array(PackedInt32Array([a, a + w, a + 1, a + 1, a + w, a + w + 1]))
+	var buf := {"pos": PackedVector3Array(), "nor": PackedVector3Array(), "bones": PackedInt32Array(),
+		"weights": PackedFloat32Array(), "c0": PackedFloat32Array(), "c1": PackedFloat32Array(), "idx": PackedInt32Array(), "per": 4}
+	var waves := roundf(last["r"][0] * TAU * map.scale / LACE_PITCH)
+	for strip: Array in strips:
+		var base := (buf["pos"] as PackedVector3Array).size()
+		var nr := strip.size()
+		var pts := PackedVector3Array()
+		for d: Dictionary in strip:
+			for s in w:
+				var sc := s % sectors
+				var rr: float = d["r"][sc]
+				pts.append(Vector3(dirs[sc].x * rr, float(d["u"][sc]), dirs[sc].y * rr))
+		for r in nr:
+			var d: Dictionary = strip[r]
+			var t: float = d["t"]
+			var zone: float = d["zone"]
+			for s in w:
+				var sc := s % sectors
+				var pt := pts[r * w + s]
+				# Normales reales de la superficie (diferencias centrales en la rejilla, cerrando
+				# el anillo): la luz sigue campana, ondas y canto. El avance de las filas (de
+				# arriba abajo y del canto hacia dentro) da el sentido hacia fuera.
+				var tan_s := pts[r * w + (sc + 1) % sectors] - pts[r * w + (sc + sectors - 1) % sectors]
+				var tan_r := pts[mini(r + 1, nr - 1) * w + sc] - pts[maxi(r - 1, 0) * w + sc]
+				var n := tan_r.cross(tan_s)
+				n = n.normalized() if n.length_squared() > 1e-14 else Vector3(dirs[sc].x, 0.0, dirs[sc].y)
+				var side := clampf(dirs[sc].x * 1.6, -1.0, 1.0)
+				var wt := t * thigh_k
+				var wl := wt * clampf(0.5 + side * 0.5, 0.0, 1.0)
+				# La cintura acompaña al tronco (mismos pesos que la piel); el resto, a la pelvis.
+				var k_top := 1.0 - smoothstep(0.0, 0.35, t)
+				var infl := {}
+				for bone: int in top_infl[sc]:
+					infl[bone] = float(top_infl[sc][bone]) * k_top
+				var parts := {maxi(b_pelvis, 0): 1.0 - wt}
+				if thigh_k > 0.0:
+					parts[b_tl] = wl
+					parts[b_tr] = wt - wl
+				for bone: int in parts:
+					infl[bone] = float(infl.get(bone, 0.0)) + float(parts[bone]) * (1.0 - k_top)
+				var custom := Color(float(d["edge"]), 0.0, zone, float(d["v"]) if zone > 0.0 else float(d["fold"][sc]))
+				if zone == ZONE_LACE:
+					custom = Color(0.05, waves * s / sectors, zone, float(r) / (nr - 1))
+				_vert(buf, Vector3(pt.x * map.scale, map.hip_y + pt.y * map.scale, map.zc + pt.z * map.scale), n, _pack(infl, 4), custom,
+					Vector3(pt.x, pt.y, pt.z), 0.0)
+		var idx := PackedInt32Array()
+		for r in nr - 1:
+			for s in sectors:
+				var a := base + r * w + s
+				# Sentido horario visto desde fuera (al revés se veía el interior: la falda gris).
+				idx.append_array(PackedInt32Array([a, a + 1, a + w, a + 1, a + w + 1, a + w]))
+		buf["idx"].append_array(idx)
+	_hem_loops_built += 1
 	var arr := []
 	arr.resize(Mesh.ARRAY_MAX)
-	arr[Mesh.ARRAY_VERTEX] = pos
-	arr[Mesh.ARRAY_NORMAL] = nor
-	arr[Mesh.ARRAY_BONES] = bones
-	arr[Mesh.ARRAY_WEIGHTS] = weights
-	arr[Mesh.ARRAY_CUSTOM0] = c0
-	arr[Mesh.ARRAY_CUSTOM1] = c1
-	arr[Mesh.ARRAY_INDEX] = idx
+	arr[Mesh.ARRAY_VERTEX] = buf["pos"]
+	arr[Mesh.ARRAY_NORMAL] = buf["nor"]
+	arr[Mesh.ARRAY_BONES] = buf["bones"]
+	arr[Mesh.ARRAY_WEIGHTS] = buf["weights"]
+	arr[Mesh.ARRAY_CUSTOM0] = buf["c0"]
+	arr[Mesh.ARRAY_CUSTOM1] = buf["c1"]
+	arr[Mesh.ARRAY_INDEX] = buf["idx"]
 	var flags := (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT) \
 			| (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT)
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr, [], {}, flags)
 	var mat := _material(pc)
-	mat.set_shader_parameter("tube", true)
-	# El vuelo nace en la cadera (la cinturilla no se mueve) y crece hasta el bajo.
-	mat.set_shader_parameter("drape_range", Vector2(minf(top_u, 0.02), hem_u))
-	_set_prims(mat, {"tris": [], "caps": []})
+	_tube_material(mat, pc)
+	_store_mesh(key, mesh, 1)
 	_add_skinned(mesh, mat, "Skirt_%s" % pc["id"])
+
+
+## Filas de un canto enrollado a partir de una fila de la falda: cada Vector2 es un
+## desplazamiento (radio, altura) en milímetros.
+func _roll_rows(src: Dictionary, prof: Array, mm: float) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for k in prof.size():
+		var o: Vector2 = prof[k]
+		var rad: PackedFloat32Array = (src["r"] as PackedFloat32Array).duplicate()
+		var us: PackedFloat32Array = (src["u"] as PackedFloat32Array).duplicate()
+		for s in rad.size():
+			rad[s] += o.x * mm
+			us[s] += o.y * mm
+		out.append({"r": rad, "u": us, "t": src["t"], "zone": ZONE_RIM, "v": 0.65 * float(k) / maxi(prof.size() - 1, 1), "edge": 0.06})
+	return out
+
+
+## Radio exacto del contorno del cuerpo (0 si el sector no lo corta) en cada altura de la
+## falda, cortando los triángulos de tronco y piernas con planos horizontales.
+func _slice_radius(top_u: float, hem_u: float, rings: int, sectors: int) -> Array[PackedFloat32Array]:
+	var out: Array[PackedFloat32Array] = []
+	for r in rings + 1:
+		var row := PackedFloat32Array()
+		row.resize(sectors)
+		out.append(row)
+	var idx := map.indices
+	var du := (top_u - hem_u) / rings
+	for t in idx.size() / 3:
+		var v := PackedInt32Array([idx[t * 3], idx[t * 3 + 1], idx[t * 3 + 2]])
+		var lo := minf(map.pu[v[0]], minf(map.pu[v[1]], map.pu[v[2]]))
+		var hi := maxf(map.pu[v[0]], maxf(map.pu[v[1]], map.pu[v[2]]))
+		if hi < hem_u or lo > top_u or map.part[v[0]] == 1 or map.part[v[1]] == 1 or map.part[v[2]] == 1:
+			continue
+		for r in range(maxi(ceili((top_u - hi) / du), 0), mini(floori((top_u - lo) / du), rings) + 1):
+			var u := top_u - du * r
+			var pts := PackedVector2Array()
+			for e in 3:
+				var a := v[e]
+				var b := v[(e + 1) % 3]
+				if (map.pu[a] > u) == (map.pu[b] > u):
+					continue
+				var f := (u - map.pu[a]) / (map.pu[b] - map.pu[a])
+				pts.append(Vector2(lerpf(map.px[a], map.px[b], f), lerpf(map.pz[a], map.pz[b], f)))
+			if pts.size() < 2:
+				continue
+			var a0 := atan2(pts[0].x, pts[0].y)
+			var d := wrapf(atan2(pts[1].x, pts[1].y) - a0, -PI, PI)
+			var s0 := ceili(minf(a0, a0 + d) / TAU * sectors)
+			var s1 := floori(maxf(a0, a0 + d) / TAU * sectors)
+			for s in range(s0, s1 + 1):
+				var ang := TAU * s / sectors
+				var dir := Vector2(sin(ang), cos(ang))
+				var seg := pts[1] - pts[0]
+				var den := dir.cross(seg)
+				if absf(den) < 1e-9:
+					continue
+				var rr := pts[0].cross(seg) / den
+				var sc := posmod(s, sectors)
+				out[r][sc] = maxf(out[r][sc], rr)
+	return out
+
+
+## Pesos de la piel más cercana a cada sector del borde superior de la falda.
+func _waist_influences(top_u: float, dirs: PackedVector2Array, rad: PackedFloat32Array) -> Array[Dictionary]:
+	var src_bones: PackedInt32Array = map.arrays[Mesh.ARRAY_BONES]
+	var src_w: PackedFloat32Array = map.arrays[Mesh.ARRAY_WEIGHTS]
+	var per := src_bones.size() / maxi(map.vcount, 1)
+	var near := PackedInt32Array()
+	for i in map.vcount:
+		if map.part[i] == 0 and absf(map.pu[i] - top_u) < 0.05:
+			near.append(i)
+	var out: Array[Dictionary] = []
+	for s in dirs.size():
+		var goal := Vector3(dirs[s].x * rad[s], top_u, dirs[s].y * rad[s])
+		var best := 1e9
+		var bi := -1
+		for i in near:
+			var d := goal.distance_squared_to(Vector3(map.px[i], map.pu[i], map.pz[i]))
+			if d < best:
+				best = d
+				bi = i
+		var infl := {}
+		if bi >= 0:
+			for k in per:
+				if src_w[bi * per + k] > 0.0:
+					infl[src_bones[bi * per + k]] = src_w[bi * per + k]
+		else:
+			infl[maxi(BodyMap.bind_index(body, skeleton, "pelvis"), 0)] = 1.0
+		out.append(infl)
+	return out
 
 
 # --- Accesorios rígidos ------------------------------------------------------------

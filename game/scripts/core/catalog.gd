@@ -73,6 +73,23 @@ const PLANT_HARVEST := {"daisy": 12, "herb": 15, "tulip": 18}
 const PLANT_RIPE_STAGE := 3
 
 
+## Misiones del día: se reinician solas al cambiar la fecha del dispositivo y la recompensa
+## se cobra automáticamente al completarlas (ver main.quest_progress).
+const DAILY_QUESTS := [
+	{"id": "ball_5", "name": "5 toques de pelota", "goal": 5, "reward": 10, "icon": "ball"},
+	{"id": "harvest_1", "name": "Cosecha 1 planta", "goal": 1, "reward": 15, "icon": "drop"},
+	{"id": "gym_3", "name": "3 reps en el Gym", "goal": 3, "reward": 10, "icon": "bolt"},
+	{"id": "slot_win", "name": "Gana en Tragaperras", "goal": 1, "reward": 20, "icon": "coin"},
+]
+
+
+static func quest(id: String) -> Dictionary:
+	for q: Dictionary in DAILY_QUESTS:
+		if q["id"] == id:
+			return q
+	return {}
+
+
 static func harvest_value(plant_type: String) -> int:
 	return clampi(int(PLANT_HARVEST.get(plant_type, 12)), 12, 18)
 

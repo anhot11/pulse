@@ -30,6 +30,10 @@ signal immersive_closed
 
 const INK := UiKit.INK
 const CARD := UiKit.CARD
+## Lado de los botones redondos de la cabecera (caben 5 junto al nombre y las monedas).
+const TOP_BTN := 56
+const GOLD := Color("f2a92c")
+const DONE_GREEN := Color("4caf7a")
 
 var theme_res: Theme
 var root: Control
@@ -58,6 +62,19 @@ var stats_panel: PanelContainer
 var weather_button: Button
 var weather_panel: PanelContainer
 var gestures_panel: PanelContainer
+var quests_button: Button
+var quests_panel: PanelContainer
+var _quests_count_lbl: Label
+var _quests_badge_lbl: Label
+var _quests_badge_sb: StyleBoxFlat
+## Misión -> {bar, fill, status, check, bg} para refrescar su fila sin reconstruir el panel.
+var _quest_rows := {}
+## Aviso destacado (misión cumplida, bono): por encima de los overlays a pantalla completa.
+var banner: PanelContainer
+var _banner_title: Label
+var _banner_sub: Label
+var _banner_tween: Tween
+var _banner_top := 0.0
 var _led_rect: ColorRect
 var _weather_status_icon: TextureRect
 var _weather_status_lbl: Label
@@ -135,6 +152,9 @@ func _ready() -> void:
 	col.add_child(weather_panel)
 	gestures_panel = _build_gestures_panel()
 	col.add_child(gestures_panel)
+	quests_panel = _build_quests_panel()
+	col.add_child(quests_panel)
+	set_quests({}, {})
 	score_label = Label.new()
 	score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	score_label.add_theme_font_size_override("font_size", 84)
@@ -198,6 +218,8 @@ func _ready() -> void:
 	slots_overlay.bet_result.connect(func(d: int, msg: String) -> void: slots_delta.emit(d, msg))
 	slots_overlay.closed.connect(func() -> void: immersive_closed.emit())
 	root.add_child(slots_overlay)
+	banner = _build_banner(insets.x)
+	root.add_child(banner)
 	_transition = _build_transition()
 	root.add_child(_transition)
 	_led_rect = _build_led_overlay()
@@ -269,7 +291,7 @@ func _make_theme() -> Theme:
 func _build_top_row() -> Control:
 	var row := HBoxContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_theme_constant_override("separation", 8)
+	row.add_theme_constant_override("separation", 6)
 	# Texto único limpio: "Lía · Feliz" (sin la barra gigante de anillos).
 	name_label = Label.new()
 	name_label.add_theme_font_size_override("font_size", 36)
@@ -281,14 +303,15 @@ func _build_top_row() -> Control:
 	name_label.add_theme_constant_override("shadow_offset_x", 0)
 	name_label.add_theme_constant_override("shadow_offset_y", 3)
 	name_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	# Ocupa el hueco libre y ajusta la letra: un nombre largo nunca empuja los botones fuera.
+	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_label.clip_text = true
+	name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	name_label.resized.connect(_fit_name)
 	row.add_child(name_label)
 	mood_label = Label.new()
 	mood_label.visible = false
 	row.add_child(mood_label)
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_child(spacer)
 	var pill := PanelContainer.new()
 	# Chip de monedas: cristal cacao con filo dorado (contraste alto con cualquier fondo).
 	var pill_sb := UiKit.glass(0.86, 26, 8)
@@ -318,20 +341,22 @@ func _build_top_row() -> Control:
 	pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(pill)
 	# Botón de Clima (icono dinámico: día, atardecer, noche, lluvia, tormenta, granizo).
-	weather_button = UiKit.icon_button(Catalog.icon("sun"), 60)
+	weather_button = UiKit.icon_button(Catalog.icon("sun"), TOP_BTN)
 	weather_button.tooltip_text = "Clima"
 	weather_button.pressed.connect(func() -> void: open_weather(not weather_panel.visible))
 	row.add_child(weather_button)
+	quests_button = _build_quests_button()
+	row.add_child(quests_button)
 	# Botón compacto de Estados (abre el panel con los 5 anillos).
-	stats_button = UiKit.icon_button(Catalog.icon("stats"), 60)
+	stats_button = UiKit.icon_button(Catalog.icon("stats"), TOP_BTN)
 	stats_button.tooltip_text = "Estados"
 	stats_button.pressed.connect(func() -> void: open_stats(not stats_panel.visible))
 	row.add_child(stats_button)
-	var gest_btn := UiKit.icon_button(Catalog.icon("star"), 60)
+	var gest_btn := UiKit.icon_button(Catalog.icon("star"), TOP_BTN)
 	gest_btn.tooltip_text = "Gestos"
 	gest_btn.pressed.connect(func() -> void: open_gestures(not gestures_panel.visible))
 	row.add_child(gest_btn)
-	gear_button = UiKit.icon_button(Catalog.icon("gear"), 60)
+	gear_button = UiKit.icon_button(Catalog.icon("gear"), TOP_BTN)
 	gear_button.tooltip_text = "Ajustes"
 	gear_button.pressed.connect(func() -> void: open_settings(not settings_panel.visible))
 	row.add_child(gear_button)
@@ -403,6 +428,7 @@ func open_stats(on: bool) -> void:
 	if on:
 		open_weather(false)
 		open_gestures(false)
+		open_quests(false)
 		settings_panel.visible = false
 
 
@@ -412,6 +438,7 @@ func open_weather(on: bool) -> void:
 	if on:
 		open_stats(false)
 		open_gestures(false)
+		open_quests(false)
 		settings_panel.visible = false
 
 
@@ -421,7 +448,269 @@ func open_gestures(on: bool) -> void:
 	if on:
 		open_stats(false)
 		open_weather(false)
+		open_quests(false)
 		settings_panel.visible = false
+
+
+# --- Misiones del día ----------------------------------------------------------------
+
+func open_quests(on: bool) -> void:
+	if quests_panel == null:
+		return
+	quests_panel.visible = on
+	UiKit.set_icon_button_on(quests_button, on)
+	if on:
+		open_stats(false)
+		open_weather(false)
+		open_gestures(false)
+		settings_panel.visible = false
+
+
+## Botón redondo con un trofeo dibujado por código y contador discreto "k/4".
+func _build_quests_button() -> Button:
+	var b := UiKit.icon_button(null, TOP_BTN)
+	b.tooltip_text = "Misiones del día"
+	b.pressed.connect(func() -> void: open_quests(not quests_panel.visible))
+	var art := Control.new()
+	art.set_anchors_preset(Control.PRESET_FULL_RECT)
+	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	art.draw.connect(func() -> void: _draw_trophy(art, Vector2(art.size.x * 0.5, art.size.y * 0.44), art.size.x / 56.0))
+	b.add_child(art)
+	var badge := PanelContainer.new()
+	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	badge.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	badge.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	badge.offset_top = 4
+	badge.offset_bottom = 4
+	_quests_badge_sb = StyleBoxFlat.new()
+	_quests_badge_sb.bg_color = GOLD
+	_quests_badge_sb.set_corner_radius_all(9)
+	_quests_badge_sb.content_margin_left = 7
+	_quests_badge_sb.content_margin_right = 7
+	badge.add_theme_stylebox_override("panel", _quests_badge_sb)
+	_quests_badge_lbl = Label.new()
+	_quests_badge_lbl.add_theme_font_size_override("font_size", 14)
+	_quests_badge_lbl.add_theme_color_override("font_color", Color("3f2e29"))
+	_quests_badge_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge.add_child(_quests_badge_lbl)
+	b.add_child(badge)
+	return b
+
+
+## Trofeo dorado centrado en `c` (escala 1 = unos 30 px de alto).
+static func _draw_trophy(ci: Control, c: Vector2, k: float) -> void:
+	var dark := Color("b8741a")
+	ci.draw_arc(c + Vector2(-9.0, -7.0) * k, 5.0 * k, PI * 0.5, PI * 1.5, 12, dark, 2.6 * k, true)
+	ci.draw_arc(c + Vector2(9.0, -7.0) * k, 5.0 * k, -PI * 0.5, PI * 0.5, 12, dark, 2.6 * k, true)
+	var cup := PackedVector2Array()
+	for p: Vector2 in [Vector2(-10, -14), Vector2(10, -14), Vector2(9, -4), Vector2(5, 2), Vector2(-5, 2), Vector2(-9, -4)]:
+		cup.append(c + p * k)
+	ci.draw_colored_polygon(cup, GOLD)
+	ci.draw_rect(Rect2(c + Vector2(-11.0, -15.5) * k, Vector2(22.0, 3.5) * k), Color("ffc95c"))
+	ci.draw_rect(Rect2(c + Vector2(-2.0, 2.0) * k, Vector2(4.0, 5.0) * k), dark)
+	ci.draw_rect(Rect2(c + Vector2(-8.0, 7.0) * k, Vector2(16.0, 4.0) * k), dark)
+	ci.draw_circle(c + Vector2(-4.5, -7.0) * k, 2.2 * k, Color(1, 1, 1, 0.6))
+
+
+## Marca ✓ dentro de un círculo verde.
+static func _draw_check(ci: Control) -> void:
+	var c := ci.size * 0.5
+	var r := minf(c.x, c.y)
+	ci.draw_circle(c, r, DONE_GREEN)
+	ci.draw_polyline(PackedVector2Array([c + Vector2(-0.42, 0.02) * r, c + Vector2(-0.1, 0.34) * r, c + Vector2(0.46, -0.32) * r]),
+		Color.WHITE, maxf(3.0, r * 0.2), true)
+
+
+func _build_quests_panel() -> PanelContainer:
+	var card := PanelContainer.new()
+	card.visible = false
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 10)
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
+	var t := UiKit.small("Misiones del día")
+	t.add_theme_font_size_override("font_size", 26)
+	t.add_theme_color_override("font_color", INK)
+	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(t)
+	_quests_count_lbl = UiKit.small("")
+	_quests_count_lbl.add_theme_font_size_override("font_size", 22)
+	head.add_child(_quests_count_lbl)
+	var x := UiKit.icon_button(Catalog.icon("close"), 44)
+	x.pressed.connect(func() -> void: open_quests(false))
+	head.add_child(x)
+	col.add_child(head)
+	for q: Dictionary in Catalog.DAILY_QUESTS:
+		col.add_child(_quest_row(q))
+	var foot := UiKit.small("El premio se cobra solo · mañana habrá misiones nuevas")
+	foot.add_theme_font_size_override("font_size", 18)
+	foot.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(foot)
+	card.add_child(col)
+	return card
+
+
+func _quest_row(q: Dictionary) -> PanelContainer:
+	var box := PanelContainer.new()
+	var bsb := StyleBoxFlat.new()
+	bsb.bg_color = Color("fff6ec")
+	bsb.set_corner_radius_all(20)
+	bsb.content_margin_left = 12
+	bsb.content_margin_right = 14
+	bsb.content_margin_top = 8
+	bsb.content_margin_bottom = 8
+	box.add_theme_stylebox_override("panel", bsb)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	var ic := TextureRect.new()
+	ic.texture = Catalog.icon(str(q["icon"]))
+	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	ic.custom_minimum_size = Vector2(40, 40)
+	ic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(ic)
+	var mid := VBoxContainer.new()
+	mid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mid.add_theme_constant_override("separation", 5)
+	var line := HBoxContainer.new()
+	var nm := Label.new()
+	nm.text = str(q["name"])
+	nm.add_theme_font_size_override("font_size", 23)
+	nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	line.add_child(nm)
+	var status := UiKit.small("")
+	status.add_theme_font_size_override("font_size", 20)
+	line.add_child(status)
+	mid.add_child(line)
+	var bar := ProgressBar.new()
+	bar.min_value = 0.0
+	bar.max_value = float(q["goal"])
+	bar.step = 0.01
+	bar.show_percentage = false
+	bar.custom_minimum_size.y = 10
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color("ecd9ca")
+	bg.set_corner_radius_all(5)
+	var fg := StyleBoxFlat.new()
+	fg.bg_color = GOLD
+	fg.set_corner_radius_all(5)
+	bar.add_theme_stylebox_override("background", bg)
+	bar.add_theme_stylebox_override("fill", fg)
+	mid.add_child(bar)
+	row.add_child(mid)
+	# A la derecha: premio y, al completarla, también la marca ✓.
+	var prize := Label.new()
+	prize.text = "$%d" % int(q["reward"])
+	prize.add_theme_font_size_override("font_size", 25)
+	prize.add_theme_color_override("font_color", Color("b87400"))
+	prize.custom_minimum_size.x = 48
+	prize.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	prize.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(prize)
+	var check := Control.new()
+	check.custom_minimum_size = Vector2(32, 32)
+	check.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	check.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	check.draw.connect(func() -> void: _draw_check(check))
+	check.visible = false
+	row.add_child(check)
+	box.add_child(row)
+	_quest_rows[str(q["id"])] = {"bar": bar, "fill": fg, "status": status, "check": check, "bg": bsb}
+	return box
+
+
+## Refleja el progreso de hoy: filas del panel y contador del botón.
+func set_quests(progress: Dictionary, claimed: Dictionary) -> void:
+	var total: int = Catalog.DAILY_QUESTS.size()
+	var completed := 0
+	for q: Dictionary in Catalog.DAILY_QUESTS:
+		var qid: String = str(q["id"])
+		var goal: int = int(q["goal"])
+		var done: bool = bool(claimed.get(qid, false))
+		var n: int = goal if done else clampi(int(progress.get(qid, 0)), 0, goal)
+		if done:
+			completed += 1
+		var r: Dictionary = _quest_rows[qid]
+		(r["bar"] as ProgressBar).value = float(n)
+		(r["fill"] as StyleBoxFlat).bg_color = DONE_GREEN if done else GOLD
+		(r["bg"] as StyleBoxFlat).bg_color = Color("e8f5e6") if done else Color("fff6ec")
+		(r["status"] as Label).text = "¡Hecha!" if done else "%d/%d" % [n, goal]
+		(r["check"] as Control).visible = done
+	_quests_count_lbl.text = "%d/%d" % [completed, total]
+	_quests_badge_lbl.text = "%d/%d" % [completed, total]
+	var all_done: bool = completed >= total
+	_quests_badge_sb.bg_color = DONE_GREEN if all_done else GOLD
+	_quests_badge_lbl.add_theme_color_override("font_color", Color.WHITE if all_done else Color("3f2e29"))
+
+
+func _build_banner(top_inset: float) -> PanelContainer:
+	var card := PanelContainer.new()
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	card.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_banner_top = 12.0 + top_inset
+	card.offset_top = _banner_top
+	card.offset_bottom = 0.0
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(1.0, 0.965, 0.88, 0.98)
+	sb.set_corner_radius_all(30)
+	sb.set_border_width_all(3)
+	sb.border_color = GOLD
+	sb.shadow_color = Color(0.16, 0.08, 0.04, 0.35)
+	sb.shadow_size = 16
+	sb.shadow_offset = Vector2(0, 6)
+	sb.content_margin_left = 16
+	sb.content_margin_right = 26
+	sb.content_margin_top = 8
+	sb.content_margin_bottom = 8
+	card.add_theme_stylebox_override("panel", sb)
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_theme_constant_override("separation", 12)
+	var art := Control.new()
+	art.custom_minimum_size = Vector2(56, 56)
+	art.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	art.draw.connect(func() -> void: _draw_trophy(art, art.size * Vector2(0.5, 0.54), art.size.x / 40.0))
+	row.add_child(art)
+	var vb := VBoxContainer.new()
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	vb.add_theme_constant_override("separation", -2)
+	_banner_title = Label.new()
+	_banner_title.add_theme_font_size_override("font_size", 29)
+	_banner_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(_banner_title)
+	_banner_sub = UiKit.small("")
+	_banner_sub.add_theme_font_size_override("font_size", 20)
+	_banner_sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(_banner_sub)
+	row.add_child(vb)
+	card.add_child(row)
+	card.visible = false
+	return card
+
+
+## Aviso destacado con trofeo que baja desde arriba. No bloquea toques ni pisa el toast.
+func show_banner(title: String, subtitle := "", seconds := 2.4) -> void:
+	_banner_title.text = title
+	_banner_sub.text = subtitle
+	_banner_sub.visible = subtitle != ""
+	if _banner_tween:
+		_banner_tween.kill()
+	banner.visible = true
+	# Rectángulo nulo centrado: el tamaño sale del texto y crece a ambos lados por igual.
+	banner.offset_left = 0.0
+	banner.offset_right = 0.0
+	banner.modulate.a = 0.0
+	banner.offset_top = _banner_top - 60.0
+	_banner_tween = create_tween()
+	_banner_tween.tween_property(banner, "modulate:a", 1.0, 0.15)
+	_banner_tween.parallel().tween_property(banner, "offset_top", _banner_top, 0.35).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_banner_tween.tween_interval(seconds)
+	_banner_tween.tween_property(banner, "modulate:a", 0.0, 0.3)
+	_banner_tween.tween_callback(banner.hide)
 
 
 func _build_gestures_panel() -> PanelContainer:
@@ -666,11 +955,22 @@ func fade_transition(show_fade: bool, text := "", duration := 0.55) -> void:
 # --- API ---------------------------------------------------------------------------
 
 func _update_header_text() -> void:
-	if _mood_text != "":
-		name_label.text = "%s · %s" % [_name_text, _mood_text]
-	else:
-		name_label.text = _name_text
+	var text := "%s · %s" % [_name_text, _mood_text] if _mood_text != "" else _name_text
+	if name_label.text != text:
+		name_label.text = text
+		_fit_name()
 	mood_label.text = _mood_text
+
+
+## Reduce la letra de la cabecera (36 -> 22) hasta que "Nombre · Estado" quepa entero.
+func _fit_name() -> void:
+	var room_w := name_label.size.x - 10.0
+	if room_w < 40.0:
+		return
+	var w := UiKit.font().get_string_size(name_label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 36).x
+	var fs := clampi(int(36.0 * room_w / maxf(w, 1.0)), 22, 36)
+	if name_label.get_theme_font_size("font_size") != fs:
+		name_label.add_theme_font_size_override("font_size", fs)
 
 
 func set_character_name(text: String) -> void:
@@ -736,6 +1036,8 @@ func set_mode(mode: String) -> void:
 		open_stats(false)
 		open_weather(false)
 		open_gestures(false)
+	if mode not in ["main", "food", "busy"]:
+		open_quests(false)
 	score_label.visible = mode == "play"
 	match mode:
 		"bath":
@@ -1152,6 +1454,8 @@ func open_settings(on: bool) -> void:
 	if on:
 		open_stats(false)
 		open_weather(false)
+		open_gestures(false)
+		open_quests(false)
 		_fill_settings()
 
 

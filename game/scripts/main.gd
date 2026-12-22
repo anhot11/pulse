@@ -22,6 +22,8 @@ const WR_SHOT := {"hair": "wr_face", "underwear": "wr_torso", "top": "wr_torso",
 	"accessories": "wr_torso", "colors": "wr_torso", "bottom": "wr_legs", "full_body": "wr_body",
 	"socks": "wr_feet", "footwear": "wr_feet"}
 const HOSPITAL_X := 40.0
+## Tiempo mínimo fuera (s) para el bono de bienvenida.
+const WELCOME_MIN_S := 60.0
 
 var sim := Biosim.new()
 var house: House
@@ -144,8 +146,10 @@ func _boot() -> void:
 	settings.merge(data.get("settings", {}), true)
 	_migrate_mh_default()
 	sim.from_dict(data.get("sim", {}))
+	var away := 0.0
 	if data.has("saved_at"):
-		sim.catch_up(SaveStore.now_utc() - float(data["saved_at"]))
+		away = SaveStore.now_utc() - float(data["saved_at"])
+		sim.catch_up(away)
 
 	gfx = Graphics.new()
 	add_child(gfx)
@@ -206,6 +210,7 @@ func _boot() -> void:
 	hud.set_plant_states(plants)
 	hud.immersive_closed.connect(close_immersive)
 	hud.set_settings(settings)
+	_refresh_quests()
 	hud.set_weather(weather_kind())
 	ball.hit.connect(_on_ball_hit)
 	ball.ended.connect(_on_ball_ended)
@@ -229,6 +234,7 @@ func _boot() -> void:
 	get_viewport().size_changed.connect(_fit_camera)
 	_fit_camera.call_deferred()
 	loading_done = true
+	_welcome_back(away)
 	if loading and is_instance_valid(loading):
 		loading.finish(0.35 if autotest_cfg.is_empty() else 0.1)
 	if not autotest_cfg.is_empty():
@@ -393,6 +399,7 @@ func _process_main(delta: float) -> void:
 
 	_save_t += delta
 	if _save_t > SAVE_INTERVAL:
+		_refresh_quests()
 		save()
 
 
@@ -605,10 +612,12 @@ func _notification(what: int) -> void:
 		if loading_done and sim and human and _paused_at > 0.0:
 			var elapsed := SaveStore.now_utc() - _paused_at
 			_paused_at = 0.0
+			_refresh_quests()
 			if elapsed >= 15.0:
 				var was_asleep := sim.asleep
 				var sleep_before := sim.get_need("sleep")
 				sim.catch_up(elapsed)
+				_welcome_back(elapsed)
 				hud.update_state(sim)
 				save()
 				if was_asleep:
@@ -616,6 +625,80 @@ func _notification(what: int) -> void:
 						_wake("¡Descansaste mientras no estabas!")
 					elif sim.get_need("sleep") > sleep_before + 0.01:
 						hud.say("Recuperaste +%d%% de sueño" % roundi((sim.get_need("sleep") - sleep_before) * 100.0), 2.2)
+
+
+## Bono de bienvenida al volver tras un rato fuera: +$5 más $1 por hora, con tope de $15.
+func _welcome_back(elapsed: float) -> void:
+	if not autotest_cfg.is_empty() or not onboarding_done or not is_finite(elapsed) or elapsed < WELCOME_MIN_S:
+		return
+	var bonus: int = welcome_bonus(elapsed)
+	sim.coins += bonus
+	Sfx.play("coin", -2.0)
+	hud.show_banner("¡Qué alegría volver! +$%d" % bonus, "Bono de bienvenida")
+	_sync_wallets()
+	# Se guarda ya: cerrar y reabrir la app no repite el bono.
+	save()
+
+
+static func welcome_bonus(elapsed: float) -> int:
+	return clampi(5 + int(minf(elapsed / 3600.0, 24.0)), 5, 15)
+
+
+## Monedas al día en el marcador y en el overlay abierto (PC o tragaperras).
+func _sync_wallets() -> void:
+	hud.update_state(sim)
+	if mode == "slots":
+		hud.slots_overlay.set_coins(sim.coins)
+	elif mode == "pc":
+		hud.pc_overlay.update_wallet(sim.coins, owned_items)
+
+
+# --- Misiones del día --------------------------------------------------------------
+
+## Estado de hoy {day, progress, claimed}; se reinicia solo al cambiar la fecha real.
+func _quest_state() -> Dictionary:
+	var today: String = Time.get_date_string_from_system()
+	var q := {}
+	if settings.get("quests", null) is Dictionary:
+		q = settings["quests"]
+	if str(q.get("day", "")) != today or not (q.get("progress", null) is Dictionary) \
+			or not (q.get("claimed", null) is Dictionary):
+		q = {"day": today, "progress": {}, "claimed": {}}
+		settings["quests"] = q
+	return q
+
+
+func _refresh_quests() -> void:
+	var q: Dictionary = _quest_state()
+	hud.set_quests(q["progress"], q["claimed"])
+
+
+## Suma progreso a una misión de hoy. Al llegar a la meta cobra la recompensa una sola
+## vez, lo celebra y guarda.
+func quest_progress(qid: String, amount := 1) -> void:
+	var def: Dictionary = Catalog.quest(qid)
+	if def.is_empty() or amount <= 0:
+		return
+	var q: Dictionary = _quest_state()
+	var progress: Dictionary = q["progress"]
+	var claimed: Dictionary = q["claimed"]
+	if bool(claimed.get(qid, false)):
+		return
+	var goal: int = int(def["goal"])
+	var done: int = mini(goal, int(progress.get(qid, 0)) + amount)
+	progress[qid] = done
+	if done < goal:
+		_refresh_quests()
+		return
+	claimed[qid] = true
+	_refresh_quests()
+	var reward: int = int(def["reward"])
+	sim.coins += reward
+	fx.burst_sparkles(human.chest_global_position())
+	Sfx.play("coin")
+	hud.show_banner("¡Misión cumplida! +$%d" % reward, str(def["name"]))
+	_sync_wallets()
+	save()
 
 
 func _on_graphics_changed() -> void:
@@ -991,6 +1074,7 @@ func on_plant_action(slot: int, op: String) -> void:
 		if not _harvest_plant(slot):
 			hud.say("Aún no está madura · ¡riégala!", 1.2)
 			return
+		quest_progress("harvest_1")
 	elif op == "plant":
 		var next_type := str(Catalog.PLANT_TYPES[(Catalog.PLANT_TYPES.find(str(p.get("type", "daisy"))) + 1) % Catalog.PLANT_TYPES.size()])
 		p["type"] = next_type
@@ -1112,6 +1196,8 @@ func _on_slots_delta(delta_coins: int, msg: String) -> void:
 		hud.say(msg, 1.8)
 	hud.update_state(sim)
 	save()
+	if delta_coins > 0:
+		quest_progress("slot_win")
 
 
 func close_immersive() -> void:
@@ -1209,6 +1295,7 @@ func _do_gym_pulse() -> void:
 			save()
 		else:
 			hud.say("¡PERFECTO x%d!" % _gym_combo, 0.7)
+		quest_progress("gym_3")
 	else:
 		_gym_combo = 0
 		Sfx.play("click_soft", -4.0, 0.7)
@@ -1370,6 +1457,7 @@ func _on_ball_hit(count: int) -> void:
 	if count % 5 == 0:
 		fx.burst_sparkles(bp)
 		hud.say("¡%d toques!" % count, 1.2)
+	quest_progress("ball_5")
 
 
 ## Bonus de monedas durante la ronda (cada 3 toques x combo, hitos de 10).
@@ -1710,6 +1798,8 @@ func _on_wardrobe(kind: String, value: Variant) -> void:
 			_edit_set(func(st: Dictionary) -> Dictionary:
 				st[slot] = [] if slot == "accessories" else ""
 				return st)
+		"random":
+			_surprise_outfit()
 		"hair", "hair_color":
 			style[kind] = str(value)
 			human.apply_style(style, wr_set)
@@ -1734,6 +1824,61 @@ func _on_wardrobe(kind: String, value: Variant) -> void:
 					return st)
 	styles[character_id] = human.style.duplicate(true)
 	_refresh_wardrobe()
+
+
+## «Sorpréndeme»: viste un conjunto aleatorio coherente del conjunto abierto en el armario.
+func _surprise_outfit() -> void:
+	_edit_set(func(st: Dictionary) -> Dictionary: return _random_set(st))
+	cam.set_shot("wr_body")
+	fx.burst_sparkles(human.chest_global_position())
+	human.cheer()
+	var full := str(human.current_set_state().get("full_body", ""))
+	hud.say("¡Nuevo look: %s!" % Wardrobe.item(full)["name"] if full != "" else "¡Nuevo look!", 1.4)
+
+
+## Conjunto aleatorio seguro: en Diario prioriza los trajes MakeHuman reales (3 de cada 4)
+## y si no combina arriba + abajo; Baño y Dormir solo usan prendas de ese tipo.
+func _random_set(prev: Dictionary) -> Dictionary:
+	var g: String = human.gender
+	var st: Dictionary = Wardrobe.default_set(wr_set, g)
+	st["underwear"] = prev.get("underwear", st["underwear"])
+	st["colors"] = prev.get("colors", {})
+	var fulls: Array[String] = []
+	for id: String in Wardrobe.for_slot("full_body", g):
+		var it: Dictionary = Wardrobe.item(id)
+		var fits: bool = str(it["kind"]) == "mh"
+		if wr_set == "swim":
+			fits = bool(it["swim"])
+		elif wr_set == "sleep":
+			fits = bool(it["sleep"])
+		# Nunca repite el traje que ya lleva.
+		if fits and id != str(prev.get("full_body", "")):
+			fulls.append(id)
+	if wr_set != "daily":
+		if not fulls.is_empty():
+			st["full_body"] = fulls.pick_random()
+		return st
+	if not fulls.is_empty() and randf() < 0.75:
+		st["full_body"] = fulls.pick_random()
+	else:
+		var tops: Array[String] = []
+		for id: String in Wardrobe.for_slot("top", g):
+			if id not in ["f_tulle", "m_mesh"]:  # las transparentes solo si se eligen a mano
+				tops.append(id)
+		st["full_body"] = ""
+		st["top"] = tops.pick_random()
+		st["bottom"] = Wardrobe.for_slot("bottom", g).pick_random()
+	st["footwear"] = Wardrobe.for_slot("footwear", g).pick_random()
+	var acc: Array = []
+	if randf() < 0.35:
+		acc.append("glasses")
+	if randf() < 0.3:
+		acc.append("necklace")
+	# El gorro no encaja sobre el afro.
+	if randf() < 0.2 and str(human.style.get("hair", "")) != "afro01":
+		acc.append("beanie")
+	st["accessories"] = acc
+	return st
 
 
 # --- Entrada táctil ------------------------------------------------------------------------

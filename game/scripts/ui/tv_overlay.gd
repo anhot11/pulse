@@ -20,6 +20,9 @@ const CHASSIS := Color("16181d")
 const KEY_BG := Color("2a2e37")
 ## Velocidad del ticker (px/s).
 const TICKER_SPEED := 90.0
+## Margen lateral del texto del ticker y pausa (s) para leer el arranque antes de correr.
+const TICKER_PAD := 14.0
+const TICKER_HOLD := 1.6
 
 var _idx := 0
 var _mat: ShaderMaterial
@@ -31,6 +34,7 @@ var _badge_sb: StyleBoxFlat
 var _ch_lbl: Label
 var _ticker_box: Control
 var _ticker: Label
+var _ticker_hold := 0.0
 var _num_keys: Array[Button] = []
 var _zap_tw: Tween
 
@@ -102,23 +106,29 @@ func _ready() -> void:
 	_badge.add_child(_ch_lbl)
 	screen.add_child(_badge)
 
-	# Ticker inferior con contorno oscuro legible sobre cualquier canal.
+	# Ticker inferior con contorno oscuro legible sobre cualquier canal: banda a todo el
+	# ancho y texto recortado con margen, para que no muera contra el marco de la tele.
+	var tbg := ColorRect.new()
+	tbg.color = Color(0.0, 0.0, 0.0, 0.5)
+	tbg.anchor_right = 1.0
+	tbg.anchor_top = 1.0
+	tbg.anchor_bottom = 1.0
+	tbg.offset_top = -44
+	tbg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	screen.add_child(tbg)
 	_ticker_box = Control.new()
 	_ticker_box.anchor_left = 0.0
 	_ticker_box.anchor_right = 1.0
 	_ticker_box.anchor_top = 1.0
 	_ticker_box.anchor_bottom = 1.0
+	_ticker_box.offset_left = TICKER_PAD
+	_ticker_box.offset_right = -TICKER_PAD
 	_ticker_box.offset_top = -44
 	_ticker_box.clip_contents = true
 	_ticker_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	screen.add_child(_ticker_box)
-	var tbg := ColorRect.new()
-	tbg.color = Color(0.0, 0.0, 0.0, 0.42)
-	tbg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	tbg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_ticker_box.add_child(tbg)
 	_ticker = _outlined_label(24)
-	_ticker.position = Vector2(12, 6)
+	_ticker.position = Vector2(4, 5)
 	_ticker_box.add_child(_ticker)
 
 	var foot := HBoxContainer.new()
@@ -175,7 +185,10 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	if not visible or _ticker == null:
 		return
-	# El ticker cruza la pantalla de derecha a izquierda en bucle.
+	# El ticker espera un instante y cruza la pantalla de derecha a izquierda en bucle.
+	if _ticker_hold > 0.0:
+		_ticker_hold -= delta
+		return
 	_ticker.position.x -= delta * TICKER_SPEED
 	if _ticker.position.x < -_ticker.size.x:
 		_ticker.position.x = _ticker_box.size.x
@@ -216,7 +229,10 @@ func _apply() -> void:
 	_ch_lbl.text = str(ch["name"])
 	_badge_sb.bg_color = accent
 	_ticker.text = str(ch["text"])
-	_ticker.position.x = 12.0
+	# Al cambiar de texto el ancho anterior no debe retrasar el final del bucle.
+	_ticker.reset_size()
+	_ticker.position.x = 4.0
+	_ticker_hold = TICKER_HOLD
 	_mat.set_shader_parameter("channel", _idx)
 	for i in _num_keys.size():
 		_style_key(_num_keys[i], accent if i == _idx else KEY_BG, i == _idx)

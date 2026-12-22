@@ -75,6 +75,7 @@ var _t := 0.0
 var _blink_timer := 2.0
 var _blink := 9.0  # segundos desde que empezó el último parpadeo
 var _blink_double := false
+var _sleep_w := 0.0  # 0 despierto … 1 dormido del todo (párpados, cuello y aliento)
 var _breath_ph := 0.0  # fase [0, 1) del ciclo respiratorio (periodo variable)
 var _chew := 0.0
 var _happy := 0.0
@@ -1237,6 +1238,11 @@ static func _blink_curve(a: float) -> float:
 	return 0.0
 
 
+## Respiración actual en [-1, 1] (la manta de la cama la acompaña).
+func breath_level() -> float:
+	return _breath_wave(_breath_ph)
+
+
 ## Onda respiratoria asimétrica en [-1, 1] (inspiración 40 %, espiración 60 %), con
 ## derivada continua en los cambios de fase: no es un seno de péndulo.
 static func _breath_wave(ph: float) -> float:
@@ -1248,6 +1254,7 @@ static func _breath_wave(ph: float) -> float:
 
 func _update_face(delta: float) -> void:
 	var blink_w := _blink_amount(delta)
+	_sleep_w = move_toward(_sleep_w, 1.0 if pose == Pose.SLEEP else 0.0, delta * (0.9 if pose == Pose.SLEEP else 2.5))
 	_chew = maxf(0.0, _chew - delta)
 	_happy = maxf(0.0, _happy - delta * 0.6)
 
@@ -1309,11 +1316,14 @@ func _update_face(delta: float) -> void:
 	target["mouth_open"] = mouth
 	var closed := blink_w
 	if pose == Pose.SLEEP:
-		closed = 1.0
-		target["smile"] = 0.12
+		# Los párpados caen despacio y la cara se afloja: sin ceño, cejas sueltas, media
+		# sonrisa y labios juntos (entreabiertos asomaban los dientes).
+		closed = maxf(closed, smoothstep(0.0, 0.7, _sleep_w))
+		target["smile"] = 0.1
 		target["frown"] = 0.0
 		target["brows_sad"] = 0.0
-		target["mouth_open"] = 0.06 + sin(_t * TAU / 5.0) * 0.04
+		target["brows_up"] = 0.06
+		target["mouth_open"] = 0.0
 	elif action == "rinse":
 		closed = maxf(closed, 0.85)
 		target["smile"] = maxf(target["smile"], 0.45)
@@ -1515,7 +1525,8 @@ func _update_skeleton(delta: float) -> void:
 			return
 	_begin_pose_mode("proc")
 	# Respiración: onda asimétrica con periodo que deriva lentamente (no metronómica).
-	var period := (5.5 if sleeping else 3.8) * (1.0 + 0.07 * sin(_t * 0.21))
+	# Dormido: profunda y pausada, 0,22 Hz (4,55 s por ciclo).
+	var period := lerpf(3.8, 4.55, _sleep_w) * (1.0 + lerpf(0.07, 0.04, _sleep_w) * sin(_t * 0.21))
 	_breath_ph = fmod(_breath_ph + delta / period, 1.0)
 	var breath := _breath_wave(_breath_ph)
 	var w := _walk_amount
@@ -1579,7 +1590,17 @@ func _update_skeleton(delta: float) -> void:
 		_add(own, "spine_01", Quaternion(_left, lean * 0.5 + 0.04 * w))
 		_add(own, "spine_02", Quaternion(_left, lean * 0.5) * Quaternion(_fwd, roll * 0.6))
 		_add(own, "spine_03", Quaternion(_fwd, roll * 0.4))
-	_add(own, "spine_03", Quaternion(_left, -breath * 0.02))
+	_add(own, "spine_03", Quaternion(_left, -breath * lerpf(0.02, 0.03, _sleep_w)))
+	if sleeping:
+		# Respiración profunda: el pecho se abre y los hombros ceden; el cuello deshace el giro
+		# para que la cabeza repose quieta en la almohada, algo ladeada y sin tensión.
+		var deep := breath * _sleep_w
+		_add(own, "spine_02", Quaternion(_left, -deep * 0.016))
+		_add(own, "neck_01", Quaternion(_left, deep * 0.036 + 0.05 * _sleep_w) * Quaternion(_fwd, 0.05 * _sleep_w))
+		_add(own, "head", Quaternion(_fwd, 0.07 * _sleep_w))
+		for cs: String in ["l", "r"]:
+			var cs_s := 1.0 if cs == "l" else -1.0
+			_add(own, "clavicle_" + cs, Quaternion(_fwd, cs_s * (deep * 0.014 - 0.02 * _sleep_w)))
 	if action == "dance":
 		dance_t += delta
 		if not _clip_active:
@@ -1637,7 +1658,8 @@ func _update_skeleton(delta: float) -> void:
 		var dir_global := (look_target - skeleton.global_transform * _P[head_i]).normalized()
 		want = (skeleton.global_transform.basis.inverse() * dir_global).normalized()
 	elif sleeping:
-		want = (_fwd + _left * 0.35).normalized()
+		# Cara vuelta con suavidad hacia el borde de la cama (el lado de la cámara).
+		want = (_fwd - _left * 0.3).normalized()
 	else:
 		want = (_fwd + _left * sin(_t * 0.37) * 0.16 + _up * sin(_t * 0.23) * 0.06).normalized()
 	if action == "rinse":
@@ -2094,7 +2116,8 @@ func _wrist_goal(side: String) -> Vector3:
 			var top := head + _up * 0.2 + _fwd * 0.03
 			return top + _left * s * (0.06 + sin(_t * 6.0 + s) * 0.03)
 		"dry":
-			return chest + _up * 0.06 + _left * s * 0.14 + _fwd * 0.16 + _left * sin(_t * 7.5) * 0.06 + _up * cos(_t * 7.5 + s) * 0.03
+			# Una mano en cada borde de la toalla, frotando el pecho a la vez de lado a lado.
+			return chest + _up * 0.045 + _left * s * 0.185 + _fwd * 0.245 + _left * sin(_t * 7.5) * 0.045 + _up * cos(_t * 7.5 + s) * 0.022
 		"cheer":
 			return sh + _frame(side, Vector3(0.16, 0.92, 0.12) * L)
 		"cradle":
