@@ -10,6 +10,8 @@ extends RefCounted
 ##   sleeve t                          manga hasta t del brazo (0.5 codo, 1 muñeca)
 ##   armhole r                         sisa: descubre una cápsula alrededor del brazo (sin
 ##                                     mangas siempre hay una mínima, ARM_CLEAR)
+##   racer [x, u, r]                   espalda nadadora: sisa trasera ampliada con ese círculo
+##   cutaway [u_desde, curva]          delanteros redondeados que se abren bajo el último botón
 ##   leg   t                           pernera hasta t de la pierna (0.5 rodilla, 1 tobillo)
 ##   leg_top t                         la pierna empieza en t (medias)
 ##   brief [u, x0, inclinación, trasera]  corte de braguita en las ingles
@@ -18,9 +20,12 @@ extends RefCounted
 ##   cups  [alto, bajo, semiancho]     copas triangulares (en el shader, bordes nítidos)
 ##   straps [[x, u, ref, donde], ...]  tirantes: recorridos sobre la superficie
 ##                                     (ref "bust"/"under"/""; donde 0 detrás, 1 delante, 2 hombro)
+##   strap_side 1 | -1                 tirante solo en el lado izquierdo (1) o derecho (-1)
+##   wrap  [u, pendiente, semiancho, x_max]  dos cintas cruzadas en X alrededor del torso; cada una
+##                                     es un corte plano del cuerpo: anillo cerrado, sin huecos
 ##   strip [u_lo, u_hi, x_max]         banda horizontal exacta en el shader (contorno del sujetador)
 ##   prims_only true                   solo copas y tirantes (sin región por vértice)
-##   sheer "sides"|"sleeves"|"midriff"|"all"  paneles de tul (nunca en zonas íntimas)
+##   sheer "sides"|"sleeves"|"arms"|"midriff"|"all"  paneles de tul (nunca en zonas íntimas)
 ## Las distancias van en unidades normalizadas (≈ 0.5 m por unidad).
 
 const FAR := 9.0
@@ -33,6 +38,9 @@ const ARM_CLEAR := 0.1
 const STRAP_SEGS := 12
 ## Suavizado del vértice del escote en pico (fracción del semiancho).
 const VEE_SOFT := 0.22
+## Radio de fusión de las cintas cruzadas. El shader usa uno algo mayor (0,07): la tela del
+## cruce siempre llega por debajo del cordón.
+const WRAP_SOFT := 0.055
 
 
 static func _mod(p: Variant, nx: float, nz: float) -> float:
@@ -127,6 +135,11 @@ static func vertex_sdf(shape: Dictionary, m: BodyMap, i: int) -> float:
 			var b: Array = shape["brief"]
 			var edge: float = float(b[0]) + float(b[2]) * (absf(x) - float(b[1])) - float(b[3]) * maxf(-nz, 0.0)
 			d = minf(d, (u - edge) / sqrt(1.0 + float(b[2]) * float(b[2])))
+		if shape.has("cutaway"):
+			var cw: Array = shape["cutaway"]
+			var below := float(cw[0]) - u
+			if z > 0.0 and below > 0.0:
+				d = minf(d, (absf(x) - float(cw[1]) * below * below) / sqrt(1.0 + pow(2.0 * float(cw[1]) * below, 2.0)))
 		if shape.has("window"):
 			var w: Array = shape["window"]
 			var inside := minf(minf(u - float(w[0]), float(w[1]) - u), (nx - float(w[2])) * 0.25)
@@ -145,7 +158,13 @@ static func vertex_sdf(shape: Dictionary, m: BodyMap, i: int) -> float:
 			neck -= float(v[0]) * _vee_profile(x, float(v[1]))
 		d = minf(d, neck - u)
 	if not shape.has("sleeve") and not shape.has("leg_top") and part != 2 and (shape.has("neck") or shape.has("armhole")):
-		d = minf(d, _arm_dist(m, Vector3(absf(x), u, z)) - float(shape.get("armhole", ARM_CLEAR)))
+		var hole := _arm_dist(m, Vector3(absf(x), u, z)) - float(shape.get("armhole", ARM_CLEAR))
+		if shape.has("racer"):
+			# La sisa se funde hacia la espalda con un círculo que descubre el omóplato.
+			var rc: Array = shape["racer"]
+			var cut := Vector2(absf(x) - float(rc[0]), u - float(rc[1])).length() - float(rc[2])
+			hole = lerpf(hole, minf(hole - 0.035, cut), smoothstep(0.07, -0.05, z))
+		d = minf(d, hole)
 	return d
 
 
@@ -178,6 +197,13 @@ static func vertex_sheer(shape: Dictionary, m: BodyMap, i: int) -> float:
 	match String(shape["sheer"]):
 		"sleeves":
 			return 1.0 if part == 1 else smoothstep(0.75, 0.9, nx) * smoothstep(m.underbust_u, m.underbust_u + 0.2, u)
+		"arms":
+			# Mangas de tul: el corte sigue la cápsula del brazo (curva limpia de sisa) en vez de
+			# los triángulos donde el tronco cambia a brazo.
+			if part == 2:
+				return 0.0
+			var far_arm := 1.0 if part == 1 and m.ta[i] > 0.12 else 0.0
+			return maxf(far_arm, clampf(0.5 + (0.125 - _arm_dist(m, Vector3(x, u, z))) / 0.12, 0.0, 1.0))
 		"sides":
 			return smoothstep(0.55, 0.8, nx) if part == 0 else 0.0
 		"midriff":
@@ -244,7 +270,8 @@ static func prims(shape: Dictionary, m: BodyMap) -> Dictionary:
 	for k in caps.size():
 		var p := Vector3(caps[k].x, caps[k].y, caps[k].z)
 		box = AABB(p, Vector3.ZERO) if k == 0 else box.expand(p)
-	return {"tris": tris, "caps": caps, "box": box.grow(0.14), "strip": shape.get("strip", [])}
+	return {"tris": tris, "caps": caps, "box": box.grow(0.14), "strip": shape.get("strip", []),
+		"side": int(shape.get("strap_side", 0)), "wrap": shape.get("wrap", [])}
 
 
 ## Vértices y triángulos del tronco (sin cabeza ni miembros), una vez por cuerpo: buscar en
@@ -376,6 +403,9 @@ static func prim_sdf(pr: Dictionary, p: Vector3) -> float:
 	var strip: Array = pr["strip"]
 	if not strip.is_empty():
 		d = minf(minf(p.y - float(strip[0]), float(strip[1]) - p.y), float(strip[2]) - absf(p.x))
+	var wrap: Array = pr.get("wrap", [])
+	if not wrap.is_empty():
+		d = maxf(d, wrap_sdf(wrap, p))
 	var tris: Array = pr["tris"]
 	for k in tris.size() / 2:
 		var a: Vector4 = tris[k * 2]
@@ -386,9 +416,23 @@ static func prim_sdf(pr: Dictionary, p: Vector3) -> float:
 	return maxf(d, caps_sdf(pr, p))
 
 
+## Cintas cruzadas: distancia al plano inclinado más cercano (u = c ± k·x).
+static func wrap_sdf(w: Array, p: Vector3) -> float:
+	var k := float(w[1])
+	var dy := p.y - float(w[0])
+	var inv := 1.0 / sqrt(1.0 + k * k)
+	var a := absf(dy - k * p.x) * inv
+	var b := absf(dy + k * p.x) * inv
+	# Unión suave: el ángulo agudo del cruce queda relleno y redondeado (sin rendijas).
+	var h := maxf(WRAP_SOFT - absf(a - b), 0.0) / WRAP_SOFT
+	return minf(float(w[2]) - minf(a, b) + h * h * WRAP_SOFT * 0.25, float(w[3]) - absf(p.x))
+
+
 ## Solo los tirantes (en espejo: las cápsulas guardan el lado izquierdo).
 static func caps_sdf(pr: Dictionary, q: Vector3) -> float:
 	var d := -FAR
+	if q.x * float(pr.get("side", 0)) < 0.0:
+		return d  # tirante asimétrico: este hombro queda libre
 	var p := Vector3(absf(q.x), q.y, q.z)
 	var caps: Array = pr["caps"]
 	if caps.is_empty() or not (pr["box"] as AABB).has_point(p):

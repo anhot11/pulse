@@ -117,6 +117,8 @@ var _react_t := 0.0
 var _react_dur := 1.0
 var _react_point := Vector3.ZERO
 var _spank_mood := "shy"
+var _spank_el := 9.0  # segundos desde el último azote (el sobresalto se reinicia en cada uno)
+var _spank_turn := 1.6  # giro total (rad) hacia el jugador, repartido entre tronco y cabeza
 ## Máximo traspaso (m) del codo, antebrazo o muñeca dentro del tronco/cabeza en el
 ## último frame (0 = limpio). Lo mide el autotest.
 var arm_clip := 0.0
@@ -778,14 +780,61 @@ func react(zone: String, side: String, point_global: Vector3, duration := 1.3, b
 		_happy = maxf(_happy, 0.8)
 
 
-## Reacción dedicada de nalgada con impulso fuerte en glúteos y estado de humor.
+## Reacción cómica a la nalgada: respingo, giro para mirar al jugador por encima del hombro
+## y actitud según el humor ("shy", "happy"/"playful", "angry" o "tired").
 func react_spank(side: String, point_global: Vector3, mood_kind: String) -> void:
 	_spank_mood = mood_kind
-	react("spank", side, point_global, 1.35, false)
+	Fx.impact_mood = mood_kind
+	react("spank", side, point_global, 1.35 if mood_kind != "tired" else 1.7, false)
+	_spank_el = 0.0
+	_spank_turn = _turn_to_viewer(1.0 if side == "l" else -1.0)
 	if _jig_v.has("glute"):
 		_jig_v["glute"] = (_jig_v["glute"] as Vector3) + Vector3(0.0, 0.18, -0.85)
-	if mood_kind == "happy":
+	if mood_kind in ["happy", "playful"]:
 		_happy = maxf(_happy, 0.95)
+
+
+## Giro (rad, > 0 hacia la izquierda) para mirar a la cámara. Si queda justo detrás, gira por
+## el lado `prefer`; el cuerpo no pasa de 1,85 rad (106°).
+func _turn_to_viewer(prefer: float) -> float:
+	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+	if cam == null or skeleton == null or not _has("head"):
+		return prefer * 1.6
+	var d := skeleton.global_transform.affine_inverse() * cam.global_position - _P[_bones["head"]]
+	var az := atan2(d.dot(_left), d.dot(_fwd))
+	var way := prefer if absf(az) > 2.3 else signf(az)
+	return way * minf(absf(az), 1.85)
+
+
+## Envolvente del azote: entra en 0,1 s (más seca que _react_env) y se va suave.
+func _spank_env() -> float:
+	if react_zone != "spank" or _react_t <= 0.0:
+		return 0.0
+	return smoothstep(0.0, 0.1, _react_dur - _react_t) * smoothstep(0.0, 0.45, _react_t)
+
+
+## Altura del respingo (m): se encoge en 0,1 s, salta y aterriza con un rebote pequeño.
+func _spank_hop() -> float:
+	if react_zone != "spank":
+		return 0.0
+	var k := 1.0
+	match _spank_mood:
+		"happy", "playful":
+			k = 1.3
+		"angry":
+			k = 0.65
+		"tired":
+			k = 0.3
+	return k * (-0.032 * _pulse(_spank_el, 0.0, 0.12) + 0.06 * _pulse(_spank_el, 0.07, 0.34) \
+			- 0.016 * _pulse(_spank_el, 0.32, 0.54))
+
+
+## Campana seno² entre a y b (0 fuera), con arranque y final suaves.
+static func _pulse(t: float, a: float, b: float) -> float:
+	if t <= a or t >= b:
+		return 0.0
+	var v := sin(PI * (t - a) / (b - a))
+	return v * v
 
 
 ## Intensidad (0..1) de la reacción en curso: entra rápido y se va suave.
@@ -834,16 +883,18 @@ func _react_wrist(side: String, sh: Vector3, L: float, s: float, head: Vector3) 
 				"angry":
 					# Manos en la cintura, molesto.
 					return pel + _left * s * 0.24 + _up * 0.04 + _fwd * 0.02
-				"happy":
+				"happy", "playful":
 					# Salto juguetón levantando un poco las manos.
 					return sh + _frame(side, Vector3(0.32, 0.25, 0.35) * L)
 				"tired":
-					return sh + _frame(side, Vector3(0.28, -0.85, 0.05) * L)
+					# Brazos colgando; a mitad del suspiro se encoge de hombros con desgana.
+					var lazy := _pulse(_spank_el, 0.55, 1.35)
+					return sh + _frame(side, Vector3(0.26 + 0.16 * lazy, -0.88 + 0.26 * lazy, 0.05 + 0.3 * lazy) * L)
 				_:
-					# Sonrojo: la mano del lado tocado va hacia atrás y la otra al pecho/cara.
+					# Apuro: la mano del lado tocado va hacia atrás y la otra al pecho.
 					if mine:
 						return pel - _fwd * 0.14 + _left * s * 0.16 - _up * 0.02
-					return head + _left * s * 0.11 + _fwd * 0.09 - _up * 0.04
+					return sh + _frame(side, Vector3(-0.12, -0.26, 0.62) * L)
 	return Vector3.INF
 
 
@@ -1291,25 +1342,40 @@ func _update_face(delta: float) -> void:
 				target["brows_up"] = maxf(target["brows_up"], 0.5 * re)
 				mouth = maxf(mouth, (0.3 + sin(_t * 18.0) * 0.12) * re)
 			"spank":
+				re = _spank_env()
+				# «¡Ay!» común del primer instante: boca abierta y cejas arriba.
+				var ouch := _pulse(_spank_el, 0.0, 0.34)
 				match _spank_mood:
 					"angry":
-						target["frown"] = maxf(target["frown"], 0.85 * re)
+						# Ceño fruncido y boca apretada, seria.
+						target["brows_angry"] = 0.95 * re * (1.0 - ouch)
+						target["frown"] = maxf(target["frown"], 0.8 * re)
 						target["smile"] = lerpf(target["smile"], 0.0, re)
 						target["brows_up"] = 0.0
-						mouth = maxf(mouth, 0.25 * re)
+						target["brows_sad"] = lerpf(target["brows_sad"], 0.0, re)
+						target["pucker"] = 0.22 * re * (1.0 - ouch)
+						mouth = 0.4 * ouch
 					"tired":
-						target["frown"] = maxf(target["frown"], 0.55 * re)
-						target["brows_sad"] = maxf(target["brows_sad"], 0.65 * re)
+						# Suspiro largo con la mirada cansada.
+						target["frown"] = maxf(target["frown"], 0.4 * re)
+						target["brows_sad"] = maxf(target["brows_sad"], 0.8 * re)
+						target["brows_up"] = 0.0
 						target["smile"] = lerpf(target["smile"], 0.0, re)
-					"happy":
-						target["smile"] = lerpf(target["smile"], 0.95, re)
-						target["brows_up"] = maxf(target["brows_up"], 0.55 * re)
-						mouth = maxf(mouth, 0.38 * re)
+						target["pucker"] = 0.3 * _pulse(_spank_el, 0.3, 1.3)
+						mouth = maxf(0.14 * ouch, 0.26 * _pulse(_spank_el, 0.3, 1.2))
+					"happy", "playful":
+						# Carcajada: cejas altas y mandíbula a golpes.
+						target["smile"] = lerpf(target["smile"], 1.0, re)
+						target["brows_up"] = maxf(target["brows_up"], 0.75 * re)
+						target["frown"] = lerpf(target["frown"], 0.0, re)
+						mouth = maxf(mouth, (0.3 + 0.14 * sin(_t * 17.0)) * re)
 					_:
-						target["brows_up"] = maxf(target["brows_up"], 0.7 * re)
-						target["pucker"] = 0.35 * re
-						target["smile"] = lerpf(target["smile"], 0.35, re)
-						mouth = maxf(mouth, 0.2 * re)
+						# Sorpresa y apuro: cejas muy arriba y sonrisa azorada al reponerse.
+						target["brows_up"] = maxf(target["brows_up"], 0.95 * re)
+						target["frown"] = lerpf(target["frown"], 0.0, re)
+						target["smile"] = lerpf(target["smile"], 0.5 * (1.0 - ouch), re)
+						target["pucker"] = 0.3 * ouch
+						mouth = maxf(mouth, 0.42 * ouch + 0.08 * re)
 			_:
 				target["smile"] = lerpf(target["smile"], 0.7, re)
 				mouth = maxf(mouth, (0.15 + sin(_t * 16.0) * 0.08) * re)
@@ -1335,8 +1401,19 @@ func _update_face(delta: float) -> void:
 		target["smile"] = maxf(target["smile"], 0.4)
 	if re > 0.0 and pose != Pose.SLEEP:
 		var shut: float = {"head": 0.9, "face": 1.0, "belly": 0.7, "side": 0.7, "shoulders": 0.5}.get(react_zone, 0.25)
-		if react_zone == "spank" and _spank_mood == "tired":
-			shut = 0.55
+		if react_zone == "spank":
+			match _spank_mood:
+				"tired":
+					shut = 0.58
+				"angry":
+					shut = 0.3
+				"happy", "playful":
+					shut = 0.45
+				_:
+					# Dos parpadeos rápidos de apuro tras la sorpresa.
+					shut = 0.08 + 0.85 * (_pulse(_spank_el, 0.42, 0.56) + _pulse(_spank_el, 0.62, 0.76))
+			# Todos aprietan los ojos en el golpe.
+			closed = maxf(closed, _pulse(_spank_el, 0.0, 0.2) * 0.9)
 		closed = maxf(closed, shut * re)
 	target["blink_L"] = closed
 	target["blink_R"] = closed
@@ -1524,6 +1601,7 @@ func _update_skeleton(delta: float) -> void:
 			_apply_clip_pose(clip_res, delta)
 			return
 	_begin_pose_mode("proc")
+	_spank_el += delta
 	# Respiración: onda asimétrica con periodo que deriva lentamente (no metronómica).
 	# Dormido: profunda y pausada, 0,22 Hz (4,55 s por ciclo).
 	var period := lerpf(3.8, 4.55, _sleep_w) * (1.0 + lerpf(0.07, 0.04, _sleep_w) * sin(_t * 0.21))
@@ -1540,7 +1618,7 @@ func _update_skeleton(delta: float) -> void:
 		var shift_raw := 0.72 * sin(_t * TAU / 9.0) + 0.28 * sin(_t * TAU / 4.1 + 1.3)
 		var shift := shift_raw * (1.0 - w) * (0.0 if lying else 1.0 - sit)
 		var sw := sin(ph) * w  # > 0: apoyo en la pierna izquierda al andar
-		_pelvis_off = _left * shift * 0.022 - _up * (0.012 + absf(shift) * 0.006)
+		_pelvis_off += _left * shift * 0.022 - _up * (0.012 + absf(shift) * 0.006)
 		_pelvis_off += _up * (absf(sin(ph)) * 0.022 - 0.012) * w
 		# Al andar, la pelvis se desplaza sobre la pierna de apoyo.
 		_pelvis_off += _left * sw * 0.016
@@ -1578,9 +1656,7 @@ func _update_skeleton(delta: float) -> void:
 					roll = rs * 0.15 * re  # se aparta del lado tocado
 					lean += 0.07 * re
 				"spank":
-					_pelvis_off += _fwd * 0.045 * re + _up * 0.025 * sin(re * PI)
-					lean -= 0.14 * re
-					_add(own, "spine_02", Quaternion(_up, -rs * 0.25 * re))
+					lean += _spank_body(own, rs)
 			if react_zone in ["belly", "side"]:
 				_add(own, "spine_03", Quaternion(_up, sin(_t * 14.0) * 0.06 * re))
 			if react_zone in ["shoulders", "side"] and _has("clavicle_" + _react_side):
@@ -1670,6 +1746,11 @@ func _update_skeleton(delta: float) -> void:
 	_look_dir = _look_dir.slerp(want, clampf(delta * 4.0, 0.0, 1.0)).normalized()
 	var yaw := clampf(atan2(_look_dir.dot(_left), _look_dir.dot(_fwd)), -0.9, 0.9)
 	var pitch := clampf(asin(clampf(_look_dir.dot(_up), -1.0, 1.0)), -0.5, 0.4)
+	var spk := 0.0 if sleeping else _spank_env()
+	if spk > 0.0:
+		# Mira al jugador por encima del hombro: el tronco ya puso su parte del giro.
+		yaw = lerpf(yaw, clampf(_spank_turn * 0.72, -1.3, 1.3), spk)
+		pitch = lerpf(pitch, 0.04, spk)
 	var nod := sin(_t * 11.0) * 0.025 if _chew > 0.0 else 0.0
 	var head_rot := Quaternion(_up, yaw) * Quaternion(_left, -pitch + nod)
 	_add(own, "neck_01", Quaternion().slerp(head_rot, 0.35))
@@ -1694,9 +1775,22 @@ func _update_skeleton(delta: float) -> void:
 					# Brazo levantado: la cabeza se aparta un poco hacia el otro lado.
 					_add(own, "head", Quaternion(_fwd, hs * 0.1 * hre) * Quaternion(_up, -hs * 0.15 * hre))
 			"spank":
-				# Gira la cabeza sobre el hombro hacia el jugador.
-				_add(own, "neck_01", Quaternion(_up, -hs * 0.35 * hre))
-				_add(own, "head", Quaternion(_up, -hs * 0.55 * hre) * Quaternion(_left, -0.06 * hre))
+				var way := signf(_spank_turn)
+				match _spank_mood:
+					"angry":
+						# Barbilla baja y un «no» seco con la cabeza.
+						var no := sin(_spank_el * 15.0) * 0.12 * _pulse(_spank_el, 0.35, 1.2)
+						_add(own, "head", Quaternion(_up, no) * Quaternion(_left, 0.12 * spk))
+					"tired":
+						# La cabeza cae hacia el hombro y acompaña el suspiro.
+						_add(own, "neck_01", Quaternion(_left, 0.1 * spk))
+						_add(own, "head", Quaternion(_fwd, -way * 0.2 * spk) * Quaternion(_left, 0.12 * _pulse(_spank_el, 0.4, 1.5)))
+					"happy", "playful":
+						# Se ríe echando la cabeza atrás, con pequeñas sacudidas.
+						_add(own, "head", Quaternion(_left, (-0.1 + 0.03 * sin(_t * 17.0)) * spk))
+					_:
+						# Apuro: se esconde un poco tras el hombro.
+						_add(own, "head", Quaternion(_fwd, -way * 0.12 * spk) * Quaternion(_left, 0.08 * spk))
 
 	_physics(delta)
 	_update_secondary(delta)
@@ -1712,6 +1806,40 @@ func _update_skeleton(delta: float) -> void:
 	_fk(own, _pelvis_off)
 	_write_pose(_blend_transition(delta, _pelvis_off))
 	_measure_a_pose()
+
+
+## Tronco durante el azote: respingo, cadera que se aparta del golpe, giro de los hombros hacia
+## el jugador y postura de cada humor. `rs` = 1 si el golpe es a la izquierda. Devuelve la
+## inclinación (rad, > 0 hacia delante) que se suma al tronco.
+func _spank_body(own: Dictionary, rs: float) -> float:
+	var env := _spank_env()
+	# Latigazo inicial que decae en unas tres décimas.
+	var jolt := _pulse(_spank_el, 0.0, 0.36)
+	_pelvis_off += _up * _spank_hop() + _fwd * (0.05 * jolt + 0.012 * env) - _left * rs * (0.03 * jolt + 0.012 * env)
+	_add(own, "pelvis", Quaternion(_up, _spank_turn * 0.06 * env) * Quaternion(_fwd, rs * 0.07 * jolt))
+	_add(own, "spine_01", Quaternion(_up, _spank_turn * 0.06 * env) * Quaternion(_fwd, -rs * 0.05 * jolt))
+	_add(own, "spine_02", Quaternion(_up, _spank_turn * 0.08 * env))
+	_add(own, "spine_03", Quaternion(_up, _spank_turn * 0.08 * env))
+	var lift := 0.16 * jolt  # hombros arriba en el susto
+	var lean := -0.1 * jolt
+	match _spank_mood:
+		"angry":
+			# Hombros tensos e inclinación desafiante.
+			lift += 0.1 * env
+			lean += 0.12 * env
+		"tired":
+			# Se desinfla: espalda vencida y hombros caídos, salvo el encogimiento con desgana.
+			lift = 0.05 * jolt - 0.08 * env + 0.26 * _pulse(_spank_el, 0.55, 1.35)
+			lean = 0.15 * env - 0.05 * _pulse(_spank_el, 0.25, 0.8)
+		"happy", "playful":
+			lean += 0.06 * env + 0.025 * sin(_t * 17.0) * env
+		_:
+			lift += 0.12 * env
+			lean += 0.05 * env
+	for cs: String in ["l", "r"]:
+		var s := 1.0 if cs == "l" else -1.0
+		_add(own, "clavicle_" + cs, Quaternion(_fwd, s * lift))
+	return lean
 
 
 ## Cambio de modo de pose ("proc" o la ruta del clip): congela la pose actual para fundirla.
@@ -2200,6 +2328,8 @@ func _update_arms(own: Dictionary, delta: float) -> void:
 		var cur: Vector3 = _wrist.get(side, goal)
 		var vel: Vector3 = _wrist_vel.get(side, Vector3.ZERO)
 		var omega := 14.0 if _reach_t > 0.0 else 8.5
+		if react_zone == "spank" and _spank_mood != "tired":
+			omega = 11.0
 		# Subpasos: estable y con la misma velocidad aunque el móvil vaya a pocos FPS.
 		var left := minf(delta, 0.5)
 		while left > 0.0:
@@ -2360,6 +2490,11 @@ func _update_legs(own: Dictionary) -> void:
 		# de derivada continua; el tobillo pivota sobre el talón o sobre la bola del pie, así la
 		# punta no se clava en el suelo ni el talón lo atraviesa.
 		var roll := w * (0.34 * _vm_bump(ph, PI * 0.95, 6.0) - 0.22 * _vm_bump(ph, PI * 1.97, 5.0))
+		if react_zone == "spank":
+			# Respingo: talones arriba (de puntillas) y, en lo alto, los pies se despegan.
+			var hop := maxf(0.0, _spank_hop())
+			roll += hop * 7.0
+			target += _up * maxf(0.0, hop - 0.03)
 		if absf(roll) > 1e-4:
 			var pivot := foot_rest - _fwd * 0.045
 			if _has("ball_" + side):

@@ -186,6 +186,11 @@ func shower_global() -> Vector3:
 ## las ventanas, brillos especulares y tonemapping ACES.
 func refresh_quality() -> void:
 	Pbr.refresh(pbr_materials)
+	# Pbr.refresh() repone la proyección en el mundo: la madera anclada a su pieza y los
+	# lacados recuperan aquí sus ajustes.
+	for m in pbr_materials:
+		if m is StandardMaterial3D and m.has_meta("wood_anchor"):
+			_tune_wood(m as StandardMaterial3D)
 	var q := Graphics.q()
 	var sh := int(q["shadow"])
 	key_light.shadow_enabled = sh > 0
@@ -365,6 +370,101 @@ func _pbr_mat(c: Color, kind: String, rough: float, tex_scale: float, normal_sca
 	return m
 
 
+## Madera anclada a la PIEZA (no al mundo): la veta gira con la puerta en vez de resbalar.
+## La textura "wood" son cuatro tablas por repetición, con juntas en v = 0,19, 0,22, 0,35 y
+## 0,76: la escala y el desfase dejan cada pieza (hasta 2,1 m) dentro de una tabla sin juntas.
+const WOOD_U := 0.463  # repeticiones por metro a lo ancho (tablas de 54 cm)
+const WOOD_V := 0.19  # a lo largo de la veta
+const WOOD_GAIN := 1.12  # compensa la media (0,89) de la veta fina
+
+
+## Madera barnizada. `anchor` es el centro de la pieza en su malla; `shift` desplaza las
+## juntas verticales entre tablas (0,125 = pieza centrada en una tabla; 0 = junta en el centro).
+func _wood_mat(c: Color, rough := 0.62, normal_scale := 0.7, anchor := Vector3.ZERO, shift := 0.125) -> StandardMaterial3D:
+	return _woodify(_mat(c, rough), normal_scale, anchor, WOOD_U, shift)
+
+
+## Madera pintada o lacada: relieve de la veta con el color liso del yeso (sin vetas oscuras).
+func _paint_mat(c: Color, rough := 0.5, normal_scale := 0.35, anchor := Vector3.ZERO, shift := 0.125) -> StandardMaterial3D:
+	var m := _mat(c, rough)
+	m.set_meta("paint", true)
+	return _woodify(m, normal_scale, anchor, WOOD_U, shift)
+
+
+## Veta fina de ebanistería para muebles y puertas (el albedo de la tarima, pensado para el
+## suelo, da rayas de cebra de cerca): anillos en V sacados de las curvas de nivel de un ruido
+## suave. Se genera en nativo y en segundo plano, una sola vez; el relieve y la rugosidad
+## siguen siendo los de "wood".
+static var _grain_tex: NoiseTexture2D
+
+
+static func _grain() -> NoiseTexture2D:
+	if _grain_tex == null:
+		var noise := FastNoiseLite.new()
+		noise.seed = 7
+		noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		noise.frequency = 0.013
+		noise.fractal_octaves = 5
+		noise.fractal_gain = 0.3
+		var ramp := Gradient.new()
+		var at := PackedFloat32Array()
+		var tones := PackedColorArray()
+		for i in 27:
+			at.append(float(i) / 26.0)
+			# Anillos alternos con contraste desigual: unos apenas se notan.
+			var g := 0.97 - 0.03 * float(i % 3) if i % 2 == 0 else 0.8 + 0.05 * float((i * 7) % 4) * 0.7
+			tones.append(Color(g, g * 0.985, g * 0.96))
+		ramp.offsets = at
+		ramp.colors = tones
+		_grain_tex = NoiseTexture2D.new()
+		_grain_tex.width = 512
+		_grain_tex.height = 256
+		_grain_tex.seamless = true
+		_grain_tex.noise = noise
+		_grain_tex.color_ramp = ramp
+	return _grain_tex
+
+
+func _woodify(m: StandardMaterial3D, normal_scale := 0.7, anchor := Vector3.ZERO, u := WOOD_U, shift := 0.125) -> StandardMaterial3D:
+	m.set_meta("wood_rough", m.roughness)
+	m.set_meta("wood_scale", Vector3(u, WOOD_V, u))
+	m.set_meta("wood_anchor", Vector3(shift - anchor.x * u, -0.557 - anchor.y * WOOD_V, -shift - anchor.z * u))
+	Pbr.apply_std(m, "wood", 1.0 / u, normal_scale)
+	_tune_wood(m)
+	pbr_materials.append(m)
+	return m
+
+
+func _tune_wood(m: StandardMaterial3D) -> void:
+	if not m.has_meta("pbr_color"):
+		return  # sin texturas generadas: color liso
+	m.uv1_world_triplanar = false
+	m.uv1_scale = m.get_meta("wood_scale")
+	m.uv1_offset = m.get_meta("wood_anchor")
+	var c: Color = m.get_meta("pbr_color")
+	if m.has_meta("paint") and Pbr.has("wall"):
+		m.albedo_texture = Pbr.tex("wall", "albedo")
+	else:
+		m.albedo_texture = _grain()
+		m.albedo_color = Color(c.r * WOOD_GAIN, c.g * WOOD_GAIN, c.b * WOOD_GAIN, c.a)
+	if Pbr.full():
+		# La textura de rugosidad ronda 0,6: se escala al acabado pedido.
+		m.roughness = clampf(float(m.get_meta("wood_rough")) * 1.6, 0.0, 1.0)
+
+
+## Pieza de madera maciza con la veta siguiendo su lado más largo.
+func _wood_box(size: Vector3, mat: Material, pos: Vector3, parent: Node = null) -> MeshInstance3D:
+	if size.x > size.y and size.x >= size.z:
+		var mx := _box(Vector3(size.y, size.x, size.z), mat, pos, parent)
+		mx.rotation.z = PI * 0.5
+		return mx
+	if size.z > size.y:
+		var mz := _box(Vector3(size.x, size.z, size.y), mat, pos, parent)
+		mz.rotation.x = PI * 0.5
+		return mz
+	return _box(size, mat, pos, parent)
+
+
 func _mat(c: Color, rough := 0.7, metal := 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = c
@@ -477,6 +577,40 @@ static func m_shaker(st: SurfaceTool, center: Vector3, w: float, h: float, rail 
 		m_box(st, Vector3(rail, h - rail * 2.0, depth), center + Vector3(s * (w - rail) * 0.5, 0, depth * 0.5))
 
 
+## Tablero en relieve con los cuatro cantos biselados; `at` es el centro de su base y `side`
+## (1 o -1) la cara hacia la que sobresale (+Z o -Z).
+static func m_raised(st: SurfaceTool, at: Vector3, size: Vector2, depth: float, bevel: float, side := 1.0) -> void:
+	var o := size * 0.5
+	var i := o - Vector2(bevel, bevel)
+	var ring: Array[Vector3] = [Vector3(-o.x, -o.y, 0), Vector3(o.x, -o.y, 0), Vector3(o.x, o.y, 0), Vector3(-o.x, o.y, 0),
+		Vector3(-i.x, -i.y, depth), Vector3(i.x, -i.y, depth), Vector3(i.x, i.y, depth), Vector3(-i.x, i.y, depth)]
+	var quads: Array[Vector4i] = [Vector4i(4, 5, 6, 7), Vector4i(0, 1, 5, 4), Vector4i(1, 2, 6, 5), Vector4i(2, 3, 7, 6), Vector4i(3, 0, 4, 7)]
+	var v := PackedVector3Array()
+	var n := PackedVector3Array()
+	var idx := PackedInt32Array()
+	for q in quads:
+		var base := v.size()
+		for k in 4:
+			var p := ring[q[k]]
+			v.append(Vector3(p.x, p.y, p.z * side))
+		var nq := (v[base + 1] - v[base]).cross(v[base + 2] - v[base]).normalized() * side
+		for k in 4:
+			n.append(nq)
+		var order: Array[int] = [0, 2, 1, 0, 3, 2]
+		if side < 0.0:
+			order = [0, 1, 2, 0, 2, 3]
+		for k in order:
+			idx.append(base + k)
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = v
+	arr[Mesh.ARRAY_NORMAL] = n
+	arr[Mesh.ARRAY_INDEX] = idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	st.append_from(mesh, 0, Transform3D(Basis.IDENTITY, at))
+
+
 ## Tirador de barra (horizontal o vertical) con sus dos apoyos; `pos.z` = plano del mueble.
 static func m_handle(st: SurfaceTool, pos: Vector3, l: float, vertical := false) -> void:
 	var axis := Vector3.UP if vertical else Vector3.RIGHT
@@ -553,10 +687,9 @@ static var _halo_tex: ImageTexture
 
 ## Moldura de techo oscura en la pared del fondo (la misma línea que en la Sala).
 func _crown(cx: float) -> void:
-	var st := m_new()
-	m_box(st, Vector3(HALF * 2.0, 0.09, 0.05), Vector3(cx, 3.25, BACK_Z + 0.025))
-	m_box(st, Vector3(HALF * 2.0, 0.025, 0.08), Vector3(cx, 3.19, BACK_Z + 0.04))
-	_merged(st, _mat(Color("543929"), 0.55))
+	var wood := _wood_mat(Color("543929"), 0.55)
+	_wood_box(Vector3(HALF * 2.0, 0.09, 0.05), wood, Vector3(cx, 3.25, BACK_Z + 0.025))
+	_wood_box(Vector3(HALF * 2.0, 0.025, 0.08), wood, Vector3(cx, 3.19, BACK_Z + 0.04))
 
 
 ## Carga un modelo .glb opcional de game/assets/props/, lo autoescala a `target_h` metros
@@ -611,8 +744,13 @@ func _disable_shadows(root: Node) -> void:
 
 
 func _window(x: float, y: float, w: float, h: float) -> void:
-	var frame_mat := _mat(Color("fffaf3"), 0.6)
-	_box(Vector3(w + 0.15, h + 0.15, 0.06), frame_mat, Vector3(x, y, BACK_Z + 0.02))
+	var frame_mat := _paint_mat(Color("e8dfd2"), 0.6, 0.35, Vector3(x, y, BACK_Z))
+	# Marco moldurado: cerco, tapajuntas en relieve con filete exterior y junquillo interior.
+	var frame := m_new()
+	m_box(frame, Vector3(w + 0.15, h + 0.15, 0.06), Vector3(x, y, BACK_Z + 0.02))
+	m_shaker(frame, Vector3(x, y, BACK_Z + 0.05), w + 0.17, h + 0.17, 0.066, 0.018)
+	m_shaker(frame, Vector3(x, y, BACK_Z + 0.05), w + 0.2, h + 0.2, 0.024, 0.03)
+	m_shaker(frame, Vector3(x, y, BACK_Z + 0.05), w + 0.034, h + 0.034, 0.02, 0.026)
 	var glass_mat := ShaderMaterial.new()
 	glass_mat.shader = SKY_SHADER
 	glass_mat.set_shader_parameter("sky_bottom", y - h * 0.55)
@@ -623,8 +761,11 @@ func _window(x: float, y: float, w: float, h: float) -> void:
 	var glass := QuadMesh.new()
 	glass.size = Vector2(w, h)
 	_add(glass, glass_mat, Vector3(x, y, BACK_Z + 0.06))
-	_box(Vector3(0.04, h, 0.03), frame_mat, Vector3(x, y, BACK_Z + 0.08))
-	_box(Vector3(w, 0.04, 0.03), frame_mat, Vector3(x, y, BACK_Z + 0.08))
+	m_box(frame, Vector3(0.034, h, 0.03), Vector3(x, y, BACK_Z + 0.08))
+	m_box(frame, Vector3(w, 0.034, 0.03), Vector3(x, y, BACK_Z + 0.08))
+	m_box(frame, Vector3(0.014, h, 0.012), Vector3(x, y, BACK_Z + 0.098))
+	m_box(frame, Vector3(w, 0.014, 0.012), Vector3(x, y, BACK_Z + 0.098))
+	_merged(frame, frame_mat)
 
 
 # --- Estructura ----------------------------------------------------------------------
@@ -666,8 +807,12 @@ func _build_room_shell(id: String) -> void:
 
 func _build_partitions() -> void:
 	var wall_mat := _shader_mat(WALL_SHADER, {"top_color": Color("fbf2ea"), "bottom_color": Color("eadbd0")})
-	var trim := _mat(Color("fffaf3"), 0.5)
-	var door_mat := _mat(Color("d9a77c"), 0.55)
+	var trim := _paint_mat(Color("ddd1c0"), 0.55)
+	# Hoja de roble miel con tableros algo más tostados y herrajes de latón envejecido.
+	var oak := _wood_mat(Color("b0865c"), 0.58, 0.8)
+	var oak_panel := _wood_mat(Color("9a7049"), 0.6, 0.8, Vector3.ZERO, 0.0)
+	var sill := _wood_mat(Color("6b4630"), 0.55)
+	var brass := _mat(Color("b8924a"), 0.34, 0.85)
 	var front := 1.0
 	var t := 0.12
 	# Tabiques con puerta entre cuartos.
@@ -677,21 +822,187 @@ func _build_partitions() -> void:
 		var front_len := front - DOOR_HALF
 		_box(Vector3(t, WALL_H, front_len), wall_mat, Vector3(x, WALL_H * 0.5, DOOR_HALF + front_len * 0.5))
 		_box(Vector3(t, WALL_H - DOOR_H, DOOR_HALF * 2.0), wall_mat, Vector3(x, (WALL_H + DOOR_H) * 0.5, 0.0))
-		# Marco.
-		_box(Vector3(t + 0.04, 0.08, DOOR_HALF * 2.0 + 0.16), trim, Vector3(x, DOOR_H + 0.04, 0.0))
-		for s: float in [-1.0, 1.0]:
-			_box(Vector3(t + 0.04, DOOR_H, 0.08), trim, Vector3(x, DOOR_H * 0.5, s * (DOOR_HALF + 0.04)))
+		_door_casing(x, t, trim, sill, -1.0)
 		# Hoja de la puerta (bisagra en el lado del fondo); se abre hacia el cuarto de la derecha.
 		var hinge := Node3D.new()
 		hinge.position = Vector3(x, 0.0, -DOOR_HALF)
 		add_child(hinge)
-		_box(Vector3(0.045, DOOR_H - 0.04, DOOR_HALF * 2.0 - 0.02), door_mat, Vector3(0, (DOOR_H - 0.04) * 0.5, DOOR_HALF), hinge)
-		for s: float in [-1.0, 1.0]:
-			_sphere(0.03, _mat(Color("c9b27a"), 0.3, 0.8), Vector3(s * 0.05, 1.0, DOOR_HALF * 2.0 - 0.12), Vector3.ONE, hinge)
+		_build_paneled_door(hinge, DOOR_HALF * 2.0 - 0.02, DOOR_H - 0.024, 0.045, oak, oak_panel, brass, true,
+				{"yaw": -PI * 0.5, "hinge_z": -1.0})
 		_doors.append({"node": hinge, "x": x, "open": 0.0, "dir": 1.0})
 	# Pared ciega del extremo del baño; en el de la cocina va la puerta de entrada.
 	_box(Vector3(t, WALL_H, front - BACK_Z), wall_mat, Vector3(-11.25, WALL_H * 0.5, (BACK_Z + front) * 0.5))
 	_build_entrance(wall_mat, trim, t, front)
+
+
+# --- Puertas ---------------------------------------------------------------------------
+
+## Hoja de cuarterones: largueros, peinazos y tableros biselados en relieve, bisagras de
+## tres nudillos y herrajes. La hoja nace en el eje de `hinge` y se extiende hacia +X (o -X
+## con dir = -1), con las caras mirando a ±Z; `yaw` la orienta dentro de la bisagra.
+## Con más de 0,8 m de ancho lleva 2 × 2 cuarterones; si es más estrecha, 1 × 2.
+## opts: yaw, dir, gap (holgura del canto), y0 (altura del bajo), hinge_z (cara de los
+## nudillos), handle ("lever", "plate" o "bar"), glass (material del montante acristalado)
+## y knocker (cara, 1 o -1, del llamador).
+## Cuatro llamadas de dibujo: montantes, peinazos (veta horizontal), tableros y herrajes.
+func _build_paneled_door(hinge: Node3D, w: float, h: float, thick: float, mat_wood: Material, mat_panel: Material,
+		mat_hw: Material, both_sides: bool, opts := {}) -> Node3D:
+	var dir := float(opts.get("dir", 1.0))
+	var y0 := float(opts.get("y0", 0.012))
+	var glass: Material = opts.get("glass")
+	var handle := str(opts.get("handle", "lever"))
+	var wide := w > 0.8
+	var stile := 0.13 if wide else 0.078
+	var mullion := 0.11 if wide else 0.0
+	var rec := 0.011  # rehundido de los tableros respecto a los largueros
+	var half := thick * 0.5
+	# Origen en el centro de la hoja: la madera anclada a la pieza no enseña juntas.
+	var leaf := Node3D.new()
+	leaf.rotation.y = float(opts.get("yaw", 0.0))
+	leaf.position.y = y0 + h * 0.5
+	hinge.add_child(leaf)
+	var cx := dir * (float(opts.get("gap", 0.01)) + w * 0.5)
+	var bot := -h * 0.5
+	var lock := 1.0 - y0 + bot  # peinazo de la cerradura, a 1 m del suelo
+	var inner_w := w - stile * 2.0
+	var bottom_h := 0.2 if wide else 0.12
+	var top_h := 0.13 if wide else 0.085
+	var lock_h := 0.16 if wide else 0.09
+	var top := h * 0.5 - top_h
+	# Peinazos (centro, alto) y filas de cuarterones (desde, hasta).
+	var rails: Array[Vector2] = [Vector2(bot + bottom_h * 0.5, bottom_h), Vector2(lock, lock_h), Vector2(h * 0.5 - top_h * 0.5, top_h)]
+	var rows: Array[Vector2] = [Vector2(bot + bottom_h, lock - lock_h * 0.5), Vector2(lock + lock_h * 0.5, top)]
+	if glass:
+		rails.append(Vector2(top - 0.3, 0.08))
+		rows[1].y = top - 0.34
+	var frame := m_new()
+	var cross := m_new()
+	var panels := m_new()
+	for s: float in [-1.0, 1.0]:
+		m_box(frame, Vector3(stile, h, thick), Vector3(cx + s * (w - stile) * 0.5, 0, 0))
+	# Los peinazos se modelan tumbados en un nodo girado 90°: su veta corre en horizontal.
+	for r in rails:
+		m_box(cross, Vector3(r.y, inner_w, thick), Vector3(r.x, -cx, 0))
+	m_box(panels, Vector3(inner_w + 0.01, h - (bottom_h + top_h) * 0.8, thick - rec * 2.0), Vector3(cx, 0, 0))
+	var sides: Array[float] = [1.0]
+	if both_sides:
+		sides.append(-1.0)
+	var cols := 2 if wide else 1
+	var pw := (inner_w - mullion) / float(cols)
+	for row in rows:
+		var ph := row.y - row.x
+		var py := (row.x + row.y) * 0.5
+		if wide:
+			m_box(frame, Vector3(mullion, ph, thick), Vector3(cx, py, 0))
+		for c in cols:
+			var px := cx + (float(c) - float(cols - 1) * 0.5) * (pw + mullion)
+			for f in sides:
+				_door_bead(frame, Vector3(px, py, f * (half - rec)), pw, ph, f)
+				m_raised(panels, Vector3(px, py, f * (half - rec)), Vector2(pw - 0.05, ph - 0.05), 0.009, 0.032, f)
+	if glass:
+		# Montante esmerilado de tres vidrios: asoma 2 mm sobre el tablero por ambas caras.
+		var gy := top - 0.13
+		_box(Vector3(inner_w, 0.26, thick - rec * 2.0 + 0.004), glass, Vector3(cx, gy, 0), leaf)
+		for s: float in [-1.0, 1.0]:
+			m_box(frame, Vector3(0.022, 0.26, thick - 0.006), Vector3(cx + s * inner_w / 6.0, gy, 0))
+		for f in sides:
+			_door_bead(frame, Vector3(cx, gy, f * (half - rec)), inner_w, 0.26, f)
+	_merged(frame, mat_wood, leaf)
+	_merged(cross, mat_wood, leaf).rotation.z = PI * 0.5
+	_merged(panels, mat_panel, leaf)
+	var hw := m_new()
+	var hz := float(opts.get("hinge_z", 1.0))
+	for hy: float in [bot + 0.24, 0.0, h * 0.5 - 0.24]:
+		var at := Vector3(0, hy, hz * (half + 0.003))
+		for k: float in [-0.034, 0.0, 0.034]:
+			m_cyl(hw, 0.0085, 0.0085, 0.031, at + Vector3(0, k, 0), Vector3.ZERO, 10)
+		for s: float in [-1.0, 1.0]:
+			m_sphere(hw, 0.0075, at + Vector3(0, s * 0.053, 0), 1.0, 8)
+		m_box(hw, Vector3(0.034, 0.1, 0.003), at + Vector3(dir * 0.025, 0, -hz * 0.002))
+	var hx := cx + dir * (w * 0.5 - (0.11 if wide else 0.04))
+	if handle == "bar":
+		# Tirador vertical largo de barra, con casquillos en los extremos.
+		var by := lock + 0.06
+		m_rod(hw, Vector3(hx, by - 0.3, half + 0.036), Vector3(hx, by + 0.3, half + 0.036), 0.0085, 12)
+		for s: float in [-1.0, 1.0]:
+			m_cyl(hw, 0.011, 0.011, 0.018, Vector3(hx, by + s * 0.3, half + 0.036), Vector3.ZERO, 12)
+			m_rod(hw, Vector3(hx, by + s * 0.22, half), Vector3(hx, by + s * 0.22, half + 0.036), 0.007, 8)
+			m_cyl(hw, 0.014, 0.014, 0.005, Vector3(hx, by + s * 0.22, half + 0.0025), Vector3(PI * 0.5, 0, 0), 12)
+	else:
+		var holes := m_new()
+		for f in sides:
+			_door_lever(hw, holes, Vector3(hx, lock, f * half), f, dir, handle == "plate")
+		_merged(holes, _mat(Color("17130f"), 0.8), leaf, false)
+	if opts.has("knocker"):
+		# Llamador de aro con su base y, encima, la mirilla.
+		var f := float(opts["knocker"])
+		var face := f * half
+		var ky := lock + 0.4
+		m_cyl(hw, 0.03, 0.034, 0.014, Vector3(cx, ky, face + f * 0.007), Vector3(PI * 0.5, 0, 0), 20)
+		m_sphere(hw, 0.016, Vector3(cx, ky, face + f * 0.018), 1.0, 12)
+		m_ring(hw, 0.036, 0.05, Vector3(cx, ky - 0.044, face + f * 0.02), Vector3(PI * 0.5 - f * 0.1, 0, 0), 24)
+		m_cyl(hw, 0.012, 0.012, 0.008, Vector3(cx, ky - 0.088, face + f * 0.004), Vector3(PI * 0.5, 0, 0), 12)
+		for e in sides:
+			m_ring(hw, 0.007, 0.014, Vector3(cx, ky + 0.11, e * (half + 0.002)), Vector3(PI * 0.5, 0, 0), 16)
+	_merged(hw, mat_hw, leaf)
+	return leaf
+
+
+## Junquillo que remata el rehundido de un cuarterón (a media altura entre tablero y larguero).
+static func _door_bead(st: SurfaceTool, at: Vector3, w: float, h: float, side: float) -> void:
+	for s: float in [-1.0, 1.0]:
+		m_box(st, Vector3(w, 0.01, 0.006), at + Vector3(0, s * (h - 0.01) * 0.5, side * 0.003))
+		m_box(st, Vector3(0.01, h - 0.02, 0.006), at + Vector3(s * (w - 0.01) * 0.5, 0, side * 0.003))
+
+
+## Manilla de palanca (apunta hacia las bisagras). Con roseta y bocallave aparte o, si
+## `plate`, sobre una placa larga con bombín. `holes` recoge las bocallaves oscuras.
+static func _door_lever(hw: SurfaceTool, holes: SurfaceTool, at: Vector3, side: float, dir: float, plate: bool) -> void:
+	var flat := Vector3(PI * 0.5, 0, 0)
+	var out := Vector3(0, 0, side)
+	var key_at := at - Vector3(0, 0.1, 0)
+	if plate:
+		m_box(hw, Vector3(0.05, 0.25, 0.006), at + Vector3(0, -0.04, 0) + out * 0.003)
+		m_box(hw, Vector3(0.038, 0.236, 0.004), at + Vector3(0, -0.04, 0) + out * 0.008)
+		# Bombín a la altura de lock_global().
+		m_cyl(hw, 0.017, 0.019, 0.016, key_at + out * 0.016, flat, 18)
+		m_box(holes, Vector3(0.003, 0.014, 0.002), key_at + out * 0.0245)
+	else:
+		m_cyl(hw, 0.026, 0.026, 0.006, at + out * 0.003, flat, 20)
+		m_cyl(hw, 0.021, 0.021, 0.005, at + out * 0.008, flat, 20)
+		m_cyl(hw, 0.02, 0.02, 0.006, key_at + out * 0.003, flat, 20)
+		m_cyl(holes, 0.0048, 0.0048, 0.002, key_at + Vector3(0, 0.004, 0) + out * 0.0066, flat, 10)
+		m_box(holes, Vector3(0.005, 0.014, 0.002), key_at + Vector3(0, -0.004, 0) + out * 0.0066)
+	m_rod(hw, at, at + out * 0.05, 0.0095, 12)
+	m_sphere(hw, 0.0115, at + out * 0.05, 1.0, 12)
+	var tip := at + out * 0.05 - Vector3(dir * 0.115, 0, 0)
+	m_rod(hw, at + out * 0.05, tip, 0.0085, 12)
+	m_sphere(hw, 0.0095, tip, 1.0, 10)
+
+
+## Cerco de una puerta en el plano x: jambas con filete y zócalo, cabezal con cornisa, tope
+## interior y umbral bajo (8 mm). `stop` es el lado (±1) donde la hoja hace tope al cerrar.
+func _door_casing(x: float, t: float, trim: Material, sill: Material, stop: float, leaf_half := 0.0225) -> void:
+	var n := Node3D.new()
+	n.position = Vector3(x, DOOR_H * 0.5, 0)
+	add_child(n)
+	var up := DOOR_H * 0.5
+	var in_z := DOOR_HALF - 0.005  # 5 mm por delante del canto del muro
+	var st := m_new()
+	for s: float in [-1.0, 1.0]:
+		m_box(st, Vector3(t + 0.036, DOOR_H, 0.085), Vector3(0, 0, s * (in_z + 0.0425)))
+		m_box(st, Vector3(t + 0.066, 0.17, 0.098), Vector3(0, 0.085 - up, s * (in_z + 0.0505)))
+		m_box(st, Vector3(0.012, DOOR_H, 0.012), Vector3(stop * (leaf_half + 0.0065), 0, s * (in_z - 0.004)))
+		for f: float in [-1.0, 1.0]:
+			m_box(st, Vector3(0.016, DOOR_H, 0.022), Vector3(f * (t * 0.5 + 0.024), 0, s * (in_z + 0.073)))
+			m_box(st, Vector3(0.01, DOOR_H, 0.01), Vector3(f * (t * 0.5 + 0.021), 0, s * (in_z + 0.014)))
+	m_box(st, Vector3(t + 0.036, 0.104, 1.27), Vector3(0, up + 0.048, 0))
+	m_box(st, Vector3(t + 0.058, 0.014, 1.29), Vector3(0, up + 0.022, 0))
+	m_box(st, Vector3(t + 0.07, 0.022, 1.32), Vector3(0, up + 0.095, 0))
+	m_box(st, Vector3(t + 0.1, 0.024, 1.36), Vector3(0, up + 0.117, 0))
+	m_box(st, Vector3(0.012, 0.012, in_z * 2.0), Vector3(stop * (leaf_half + 0.0065), up - 0.01, 0))
+	_merged(st, trim, n)
+	_wood_box(Vector3(t + 0.07, 0.008, in_z * 2.0), sill, Vector3(x, 0.004, 0))
 
 
 # --- Entrada y porche ------------------------------------------------------------------
@@ -700,7 +1011,7 @@ func _build_partitions() -> void:
 ## y fuera un porche: tarima, felpudo, buzón con la llave, farol y seto.
 func _build_entrance(wall_mat: Material, trim: Material, t: float, front: float) -> void:
 	var x := ENTRY_X
-	var facade := _mat(Color("d9c7b0"), 0.85)
+	var facade := _pbr_mat(Color("d9c7b0"), "wall", 0.9, 0.9, 1.5)
 	var back_len := (-DOOR_HALF) - BACK_Z
 	var front_len := front - DOOR_HALF
 	_box(Vector3(t, WALL_H, back_len), wall_mat, Vector3(x, WALL_H * 0.5, BACK_Z + back_len * 0.5))
@@ -711,43 +1022,76 @@ func _build_entrance(wall_mat: Material, trim: Material, t: float, front: float)
 	_box(Vector3(0.02, WALL_H, back_len), facade, Vector3(ox, WALL_H * 0.5, BACK_Z + back_len * 0.5))
 	_box(Vector3(0.02, WALL_H, front_len), facade, Vector3(ox, WALL_H * 0.5, DOOR_HALF + front_len * 0.5))
 	_box(Vector3(0.02, WALL_H - DOOR_H, DOOR_HALF * 2.0), facade, Vector3(ox, (WALL_H + DOOR_H) * 0.5, 0.0))
-	_box(Vector3(t + 0.08, 0.1, DOOR_HALF * 2.0 + 0.2), trim, Vector3(x, DOOR_H + 0.05, 0.0))
-	for s: float in [-1.0, 1.0]:
-		_box(Vector3(t + 0.08, DOOR_H, 0.1), trim, Vector3(x, DOOR_H * 0.5, s * (DOOR_HALF + 0.05)))
+	# Zócalo de piedra al pie de la fachada, con vierteaguas.
+	var stone := _pbr_mat(Color("a89b8b"), "stone", 0.92, 0.8, 1.2)
+	var base := m_new()
+	var side_z := DOOR_HALF + 0.09
+	for zs: Vector2 in [Vector2(BACK_Z, -side_z), Vector2(side_z, front)]:
+		m_box(base, Vector3(0.03, 0.4, zs.y - zs.x), Vector3(ox + 0.02, 0.2, (zs.x + zs.y) * 0.5))
+		m_box(base, Vector3(0.044, 0.03, zs.y - zs.x), Vector3(ox + 0.024, 0.41, (zs.x + zs.y) * 0.5))
+	# Umbral de piedra, algo volado hacia el porche.
+	m_box(base, Vector3(t + 0.2, 0.01, DOOR_HALF * 2.0 - 0.01), Vector3(x + 0.03, 0.005, 0.0))
+	_merged(base, stone)
+	_door_casing(x, t + 0.05, trim, stone, 1.0, 0.025)
 	var hinge := Node3D.new()
 	hinge.position = Vector3(x, 0.0, -DOOR_HALF)
 	add_child(hinge)
-	var door_mat := _mat(Color("3f6e8c"), 0.5)
-	_box(Vector3(0.05, DOOR_H - 0.03, DOOR_HALF * 2.0 - 0.02), door_mat, Vector3(0, (DOOR_H - 0.03) * 0.5, DOOR_HALF), hinge)
-	# Cuarterones en relieve por fuera.
-	for i in 2:
-		_box(Vector3(0.012, 0.7, 0.36), _mat(Color("356079"), 0.55), Vector3(0.03, 0.6 + i * 0.85, DOOR_HALF - 0.02), hinge)
+	# Hoja lacada en azul petróleo con montante esmerilado, llamador y manilla con bombín.
 	var brass := _mat(Color("c9a64a"), 0.3, 0.85)
-	for s: float in [-1.0, 1.0]:
-		_sphere(0.032, brass, Vector3(s * 0.055, 1.0, DOOR_HALF * 2.0 - 0.12), Vector3.ONE, hinge)
-	# Bombín de la cerradura (por fuera, bajo el pomo).
-	_cyl(0.022, 0.022, 0.02, brass, Vector3(0.035, 0.9, DOOR_HALF * 2.0 - 0.12), hinge).rotation.z = PI * 0.5
+	var glass := _glow_mat(Color("8fabb8"), Color("8fb2c4"), 0.16, 0.04)
+	Pbr.apply_std(glass, "stone", 0.35, 1.0)
+	pbr_materials.append(glass)
+	_build_paneled_door(hinge, DOOR_HALF * 2.0 - 0.02, DOOR_H - 0.024, 0.05, _paint_mat(Color("2f6076"), 0.5, 0.8),
+			_paint_mat(Color("254d61"), 0.52, 0.8, Vector3.ZERO, 0.0), brass, true,
+			{"yaw": -PI * 0.5, "handle": "plate", "glass": glass, "knocker": -1.0})
 	front_door = hinge
 	_doors.append({"node": hinge, "x": x, "open": 0.0, "dir": -1.0})
-	# Felpudo exterior junto a la puerta.
-	_box(Vector3(0.6, 0.012, 0.85), _mat(Color("8c5a3c"), 1.0), Vector3(x + 0.42, 0.008, 0.0))
+	# Felpudo de coco con cenefa oscura.
+	_box(Vector3(0.6, 0.011, 0.85), _pbr_mat(Color("35241c"), "fabric", 1.0, 0.16, 1.6), Vector3(x + 0.46, 0.0065, 0.0))
+	_box(Vector3(0.5, 0.005, 0.75), _pbr_mat(Color("7a5736"), "fabric", 1.0, 0.1, 1.8), Vector3(x + 0.46, 0.0125, 0.0))
 	# Buzón sobre un poste; la tapa se abre para sacar la llave.
-	var post := _mat(Color("6b4a3a"), 0.7)
+	var post := _wood_mat(Color("7a553c"), 0.75)
 	_box(Vector3(0.07, 1.0, 0.07), post, Vector3(MAILBOX.x, 0.5, MAILBOX.z - 0.02))
-	var box_mat := _mat(Color("d4483b"), 0.45)
+	_box(Vector3(0.16, 0.03, 0.26), post, Vector3(MAILBOX.x, MAILBOX.y - 0.13, MAILBOX.z))
+	var box_mat := _pbr_mat(Color("d4483b"), "wall", 0.5, 0.5, 0.6)
 	_box(Vector3(0.24, 0.2, 0.34), box_mat, Vector3(MAILBOX.x, MAILBOX.y - 0.02, MAILBOX.z))
+	# Tejadillo abovedado más oscuro, ranura de cartas y banderín de latón.
+	var roof := _cyl(0.125, 0.125, 0.36, _pbr_mat(Color("9a3029"), "wall", 0.5, 0.5, 0.6), Vector3(MAILBOX.x, MAILBOX.y + 0.08, MAILBOX.z), null, 24)
+	roof.rotation.x = PI * 0.5
+	roof.scale = Vector3(1.0, 1.0, 0.55)
 	mailbox_lid = Node3D.new()
 	mailbox_lid.position = Vector3(MAILBOX.x, MAILBOX.y + 0.08, MAILBOX.z + 0.17)
 	add_child(mailbox_lid)
-	_box(Vector3(0.25, 0.2, 0.02), box_mat, Vector3(0, -0.1, 0.0), mailbox_lid)
+	var lid := m_new()
+	m_box(lid, Vector3(0.25, 0.2, 0.02), Vector3(0, -0.1, 0.0))
+	m_raised(lid, Vector3(0, -0.115, 0.01), Vector2(0.2, 0.13), 0.006, 0.012)
+	_merged(lid, box_mat, mailbox_lid)
+	_box(Vector3(0.15, 0.012, 0.004), _mat(Color("2a1a16"), 0.8), Vector3(0, -0.032, 0.011), mailbox_lid)
+	var flag := m_new()
+	m_sphere(flag, 0.011, Vector3(0, -0.185, 0.018), 1.0, 10)
+	_merged(flag, brass, mailbox_lid, false)
+	var mast := m_new()
+	m_box(mast, Vector3(0.006, 0.17, 0.014), MAILBOX + Vector3(0.125, 0.06, 0.06))
+	m_box(mast, Vector3(0.006, 0.045, 0.07), MAILBOX + Vector3(0.125, 0.125, 0.03))
+	_merged(mast, brass, null, false)
 	# Farol junto a la puerta (se enciende de noche).
 	var glow := _mat(Color("fff1c9"), 0.6)
 	glow.emission_enabled = true
 	glow.emission = Color("ffc070")
 	glow.emission_energy_multiplier = 0.0
 	_lamp_mats.append(glow)
-	_box(Vector3(0.06, 0.06, 0.06), _mat(Color("2c2c30"), 0.5), Vector3(ox + 0.03, 2.25, DOOR_HALF + 0.35))
 	_box(Vector3(0.12, 0.2, 0.12), glow, Vector3(ox + 0.1, 2.15, DOOR_HALF + 0.35))
+	# Armazón de forja: placa, brazo, tejadillo, base y cuatro montantes.
+	var iron := m_new()
+	var lp := Vector3(ox + 0.1, 2.15, DOOR_HALF + 0.35)
+	m_box(iron, Vector3(0.014, 0.22, 0.08), lp + Vector3(-0.093, 0.04, 0))
+	m_box(iron, Vector3(0.1, 0.018, 0.018), lp + Vector3(-0.05, 0.125, 0))
+	m_cyl(iron, 0.02, 0.115, 0.06, lp + Vector3(0, 0.135, 0), Vector3(0, PI * 0.25, 0), 4)
+	m_box(iron, Vector3(0.144, 0.014, 0.144), lp + Vector3(0, -0.105, 0))
+	for sx: float in [-1.0, 1.0]:
+		for sz: float in [-1.0, 1.0]:
+			m_box(iron, Vector3(0.012, 0.21, 0.012), lp + Vector3(sx * 0.062, 0, sz * 0.062))
+	_merged(iron, _mat(Color("2c2c30"), 0.5, 0.3))
 	# Llave dentro del buzón.
 	key = make_key()
 	key.position = MAILBOX + Vector3(0.0, -0.06, 0.06)
@@ -801,7 +1145,9 @@ func _build_bath(cx: float) -> void:
 	var tiles := _shader_mat(TILE_SHADER, {"tile_a": Color("9fd3e6"), "tile_b": Color("8cc6dc"), "tile_size": 0.15})
 	# Hornacina de la ducha: pared alicatada detrás del personaje y plato de ducha.
 	_box(Vector3(1.6, 2.3, 0.1), tiles, Vector3(cx, 1.15, -0.62))
-	_box(Vector3(1.1, 0.012, 1.0), white, Vector3(cx, 0.006, -0.08))
+	# Plato de resina con textura de piedra y bordillo más claro.
+	var tray := _pbr_mat(Color("e3e6e4"), "stone", 0.5, 0.7, 0.9)
+	_box(Vector3(1.1, 0.012, 1.0), tray, Vector3(cx, 0.006, -0.08))
 	# Reflejo estático único del baño (UPDATE_ONCE: cero coste por frame en móvil).
 	var bath_probe := ReflectionProbe.new()
 	bath_probe.position = Vector3(cx, 1.25, 0.2)
@@ -858,7 +1204,7 @@ func _build_bath(cx: float) -> void:
 		m_box(grid, Vector3(0.28, 0.012, 0.1), nc + Vector3(0, s * 0.174, 0.05))
 	_merged(grid, black)
 	_box(Vector3(0.258, 0.338, 0.006), _mat(Color("6f9a8d"), 0.4), nc + Vector3(0, 0, 0.004))
-	_box(Vector3(0.256, 0.014, 0.092), _mat(Color("b98a5c"), 0.6), nc + Vector3(0, -0.161, 0.05))
+	_wood_box(Vector3(0.256, 0.014, 0.092), _wood_mat(Color("b98a5c"), 0.6), nc + Vector3(0, -0.161, 0.05))
 	var bottle_cols: Array[Color] = [Color("f1e6d0"), Color("9db59a")]
 	var pumps := m_new()
 	var labels := m_new()
@@ -906,7 +1252,8 @@ func _build_bath(cx: float) -> void:
 	var brass := _mat(Color("c9a64a"), 0.3, 0.85)
 	# Mueble acanalado de roble cálido: zócalo remetido, listones de media caña y tiradores.
 	# Emisión propia mínima: rebote de los apliques, para que no se hunda en la sombra.
-	var oak := _glow_mat(Color("d6a676"), Color("8f6038"), 0.75, 0.42)
+	var oak := _woodify(_glow_mat(Color("d6a676"), Color("8f6038"), 0.55, 0.36), 0.6, Vector3(0, 0, 0), 0.34)
+	var oak_st := _woodify(_glow_mat(Color("d6a676"), Color("8f6038"), 0.55, 0.36), 0.6, Vector3(sx, 0.42, BACK_Z + 0.47), 0.34)
 	_box(Vector3(0.64, 0.08, 0.38), _mat(Color("3b2a20"), 0.7), Vector3(sx, 0.04, BACK_Z + 0.23))
 	_box(Vector3(0.7, 0.67, 0.45), oak, Vector3(sx, 0.415, BACK_Z + 0.25))
 	var flutes := m_new()
@@ -915,11 +1262,11 @@ func _build_bath(cx: float) -> void:
 		m_cyl(flutes, 0.0132, 0.0132, 0.6, Vector3(sx - 0.328 + float(i) * 0.0278 + side * 0.004, 0.42, BACK_Z + 0.474), Vector3.ZERO, 8)
 	m_box(flutes, Vector3(0.7, 0.022, 0.03), Vector3(sx, 0.738, BACK_Z + 0.474))
 	m_box(flutes, Vector3(0.7, 0.022, 0.03), Vector3(sx, 0.105, BACK_Z + 0.474))
-	_merged(flutes, oak)
+	_merged(flutes, oak_st)
 	var fittings := m_new()
 	for s: float in [-1.0, 1.0]:
 		m_handle(fittings, Vector3(sx + s * 0.036, 0.5, BACK_Z + 0.482), 0.16, true)
-	_box(Vector3(0.74, 0.05, 0.48), white, Vector3(sx, 0.775, BACK_Z + 0.26))
+	_box(Vector3(0.74, 0.05, 0.48), _pbr_mat(Color("f1eee8"), "stone", 0.3, 0.7, 0.6), Vector3(sx, 0.775, BACK_Z + 0.26))
 	_sphere(0.2, white, Vector3(sx, 0.8, BACK_Z + 0.28), Vector3(1.0, 0.35, 0.8))
 	_cyl(0.012, 0.012, 0.16, chrome, Vector3(sx, 0.88, BACK_Z + 0.1))
 	var spout := _cyl(0.01, 0.01, 0.1, chrome, Vector3(sx, 0.95, BACK_Z + 0.15))
@@ -946,7 +1293,15 @@ func _build_bath(cx: float) -> void:
 	_merged(fittings, brass)
 	# Toallero con toalla.
 	_cyl(0.01, 0.01, 0.5, chrome, Vector3(cx - 1.35, 1.35, BACK_Z + 0.08)).rotation.z = PI * 0.5
-	_box(Vector3(0.42, 0.55, 0.03), _mat(Color("ff9e8a"), 0.95), Vector3(cx - 1.35, 1.1, BACK_Z + 0.1))
+	# Toalla de rizo doblada sobre la barra, con cenefa crema.
+	var hang := _pbr_mat(Color("f0917d"), "fabric", 0.95, 0.14, 1.2)
+	_box(Vector3(0.42, 0.55, 0.03), hang, Vector3(cx - 1.35, 1.1, BACK_Z + 0.1))
+	var fold := _cyl(0.024, 0.024, 0.42, hang, Vector3(cx - 1.35, 1.362, BACK_Z + 0.09), null, 14)
+	fold.rotation.z = PI * 0.5
+	var band := m_new()
+	for e: Vector2 in [Vector2(0.9, 0.05), Vector2(0.955, 0.012), Vector2(0.845, 0.012)]:
+		m_box(band, Vector3(0.424, e.y, 0.034), Vector3(cx - 1.35, e.x, BACK_Z + 0.1))
+	_merged(band, _pbr_mat(Color("fbeee0"), "fabric", 0.95, 0.14, 1.0), null, false)
 	# Alfombrilla tejida (nido de abeja con cenefa) sobre una base algo mayor: canto mullido.
 	_box(Vector3(0.7, 0.014, 0.46), _pbr_mat(Color("efe6d6"), "fabric", 1.0, 0.25, 1.4), Vector3(cx + 0.95, 0.007, 0.55))
 	var bathmat := PlaneMesh.new()
@@ -967,7 +1322,7 @@ func _build_bedroom(cx: float) -> void:
 	# Barra de nogal, alféizar y cortinas de lino empolvado (sin tapar cuadro ni armario).
 	var walnut := _mat(Color("4b3426"), 0.5)
 	var rod := m_new()
-	m_box(rod, Vector3(1.2, 0.04, 0.13), Vector3(cx + 0.1, 1.305, BACK_Z + 0.065))
+	_wood_box(Vector3(1.2, 0.04, 0.13), _wood_mat(Color("5a3f2e"), 0.5), Vector3(cx + 0.1, 1.305, BACK_Z + 0.065))
 	m_rod(rod, Vector3(cx - 0.58, 2.42, BACK_Z + 0.13), Vector3(cx + 0.78, 2.42, BACK_Z + 0.13), 0.014, 8)
 	for ex: float in [cx - 0.58, cx + 0.78]:
 		m_sphere(rod, 0.026, Vector3(ex, 2.42, BACK_Z + 0.13))
@@ -978,14 +1333,17 @@ func _build_bedroom(cx: float) -> void:
 	m_curtain(drapes, cx - 0.46, 2.41, 1.3, BACK_Z + 0.115)
 	m_curtain(drapes, cx + 0.66, 2.41, 1.3, BACK_Z + 0.115)
 	_merged(drapes, _pbr_mat(Color("eadcd6"), "fabric", 0.95, 0.3), null, false)
-	var wood := _mat(Color("c98f63"), 0.55)
-	var dark := _mat(Color("9c6a48"), 0.6)
+	var wood := _wood_mat(Color("bf8656"), 0.58)
+	var dark := _wood_mat(Color("8a5a3a"), 0.6)
 	var sheet := _pbr_mat(Color("f4f1ff"), "bed", 0.9, 0.6, 0.6)
 	bed = Node3D.new()
 	bed.position = bed_center()
 	add_child(bed)
 	# Somier, patas, cabecero y colchón con volumen (cantos redondeados).
-	_box(Vector3(BED_LEN + 0.08, 0.16, BED_W + 0.08), wood, Vector3(0, 0.26, 0), bed)
+	_wood_box(Vector3(BED_LEN + 0.08, 0.16, BED_W + 0.08), wood, Vector3(0, 0.26, 0), bed)
+	# Larguero con filete oscuro arriba y abajo.
+	for e: float in [0.187, 0.333]:
+		_wood_box(Vector3(BED_LEN + 0.084, 0.014, BED_W + 0.092), dark, Vector3(0, e, 0), bed)
 	for sx: float in [-1.0, 1.0]:
 		for sz: float in [-1.0, 1.0]:
 			_box(Vector3(0.07, 0.2, 0.07), dark, Vector3(sx * BED_LEN * 0.48, 0.1, sz * BED_W * 0.46), bed)
@@ -1036,7 +1394,13 @@ func _build_bedroom(cx: float) -> void:
 	# Mesita de noche con lámpara.
 	var nx := cx + BED_DX - BED_LEN * 0.5 - 0.35
 	_box(Vector3(0.45, 0.55, 0.4), wood, Vector3(nx, 0.275, BED_Z - 0.2))
-	_box(Vector3(0.4, 0.02, 0.36), dark, Vector3(nx, 0.3, BED_Z + 0.0))
+	_wood_box(Vector3(0.4, 0.02, 0.36), dark, Vector3(nx, 0.3, BED_Z + 0.0))
+	# Sobre volado y frente del cajón enmarcado.
+	_wood_box(Vector3(0.47, 0.016, 0.42), dark, Vector3(nx, 0.543, BED_Z - 0.2))
+	var drawer := m_new()
+	m_shaker(drawer, Vector3(nx, 0.42, BED_Z), 0.41, 0.19, 0.03, 0.009)
+	m_shaker(drawer, Vector3(nx, 0.15, BED_Z), 0.41, 0.25, 0.03, 0.009)
+	_merged(drawer, dark)
 	_cyl(0.02, 0.06, 0.3, wood, Vector3(nx, 0.7, BED_Z - 0.2))
 	var shade := _mat(Color("ffe9c9"), 0.8)
 	shade.emission_enabled = true
@@ -1084,25 +1448,49 @@ func _build_bedroom(cx: float) -> void:
 	_halo(Vector3(cx - 1.18, 2.36, BACK_Z + 0.003), Vector2(1.5, 0.8), Color("ffb870"), 0.05, 0.26)
 	# Armario de dos puertas (se abre al vestirse).
 	var ax := cx + 1.45
-	_box(Vector3(1.1, 2.1, 0.55), wood, Vector3(ax, 1.05, BACK_Z + 0.3))
-	_box(Vector3(1.14, 0.06, 0.6), dark, Vector3(ax, 2.13, BACK_Z + 0.3))
-	_box(Vector3(1.0, 1.9, 0.02), _mat(Color("5a4a40"), 0.9), Vector3(ax, 1.08, BACK_Z + 0.56))
+	# Caja hueca (costados, trasera, suelo y techo): al abrir se ve la ropa colgada.
+	var carcass := Node3D.new()
+	carcass.position = Vector3(ax, 1.05, BACK_Z + 0.3)
+	add_child(carcass)
+	for s: float in [-1.0, 1.0]:
+		_box(Vector3(0.03, 2.1, 0.55), wood, Vector3(s * 0.535, 0, 0), carcass)
+	_wood_box(Vector3(1.04, 0.08, 0.55), wood, Vector3(0, -1.01, 0), carcass)
+	_wood_box(Vector3(1.04, 0.05, 0.55), wood, Vector3(0, 1.025, 0), carcass)
+	_box(Vector3(1.04, 2.0, 0.02), dark, Vector3(0, 0, -0.262), carcass)
+	_wood_box(Vector3(1.04, 0.022, 0.46), dark, Vector3(0, -0.62, -0.02), carcass)
+	# Cornisa en dos escalones.
+	_wood_box(Vector3(1.14, 0.03, 0.6), dark, Vector3(ax, 2.115, BACK_Z + 0.3))
+	_wood_box(Vector3(1.19, 0.035, 0.63), dark, Vector3(ax, 2.147, BACK_Z + 0.315))
+	var door_wood := _wood_mat(Color("b0865c"), 0.56, 0.75)
+	var door_panel := _wood_mat(Color("9a7049"), 0.58, 0.75, Vector3.ZERO, 0.0)
+	var closet_brass := _mat(Color("c9a64a"), 0.3, 0.85)
 	for i in 2:
 		var s := -1.0 if i == 0 else 1.0
 		var hinge := Node3D.new()
-		hinge.position = Vector3(ax + s * 0.53, 0.0, BACK_Z + 0.58)
+		hinge.position = Vector3(ax + s * 0.53, 0.0, BACK_Z + 0.594)
 		add_child(hinge)
-		_box(Vector3(0.52, 1.96, 0.03), _mat(Color("d9a77c"), 0.5), Vector3(-s * 0.265, 1.06, 0), hinge)
-		_cyl(0.012, 0.012, 0.22, _mat(Color("c9b27a"), 0.3, 0.8), Vector3(-s * 0.48, 1.1, 0.03), hinge)
+		_build_paneled_door(hinge, 0.52, 1.96, 0.03, door_wood, door_panel, closet_brass, true,
+				{"dir": -s, "gap": 0.006, "y0": 0.08, "handle": "bar"})
 		closet_doors.append(hinge)
-	# Ropa colgada dentro (se ve al abrir).
+	# Ropa colgada dentro (se ve al abrir): prenda de tela con hombros caídos y su percha.
+	var rail := m_new()
+	m_rod(rail, Vector3(ax - 0.52, 1.9, BACK_Z + 0.3), Vector3(ax + 0.52, 1.9, BACK_Z + 0.3), 0.011, 10)
 	for i in 5:
-		var c: Color = [Color("ff8a7a"), Color("7fb8ff"), Color("ffd36b"), Color("8fd3a8"), Color("c49cff")][i]
-		_box(Vector3(0.14, 0.75, 0.38), _mat(c, 0.9), Vector3(ax - 0.36 + i * 0.18, 1.45, BACK_Z + 0.3))
+		var c: Color = [Color("d9776a"), Color("6f9fd6"), Color("dcb45a"), Color("7fb896"), Color("a98ad0")][i]
+		var gx := ax - 0.36 + i * 0.18
+		var drop := 0.62 + float((i * 2) % 3) * 0.09
+		var cloth := m_new()
+		m_box(cloth, Vector3(0.1, drop, 0.34), Vector3(gx, 1.74 - drop * 0.5, BACK_Z + 0.3))
+		m_cyl(cloth, 0.02, 0.05, 0.05, Vector3(gx, 1.765, BACK_Z + 0.3), Vector3.ZERO, 10)
+		for e: float in [-1.0, 1.0]:
+			m_box(cloth, Vector3(0.085, 0.05, 0.19), Vector3(gx, 1.735, BACK_Z + 0.3 + e * 0.085), Vector3(e * 0.28, 0, 0))
+		_merged(cloth, _pbr_mat(c, "fabric", 0.92, 0.25, 1.0), null, false)
+		m_rod(rail, Vector3(gx, 1.775, BACK_Z + 0.3), Vector3(gx, 1.9, BACK_Z + 0.3), 0.004, 6)
+	_merged(rail, closet_brass, null, false)
 	# Alfombra suave y cálida bajo los pies (dos tonos de arena).
-	var rug := _cyl(0.9, 0.9, 0.012, _pbr_mat(Color("d8b79c"), "fabric", 1.0, 0.3, 1.4), Vector3(cx + 0.2, 0.006, 0.25), null, 40)
+	var rug := _cyl(0.9, 0.9, 0.012, _pbr_mat(Color("b98f72"), "fabric", 1.0, 0.3, 1.4), Vector3(cx + 0.2, 0.006, 0.25), null, 40)
 	rug.scale = Vector3(1.3, 1, 0.75)
-	var rug_in := _cyl(0.72, 0.72, 0.004, _pbr_mat(Color("ecd9c3"), "fabric", 1.0, 0.3, 1.4), Vector3(cx + 0.2, 0.0135, 0.25), null, 40)
+	var rug_in := _cyl(0.72, 0.72, 0.004, _pbr_mat(Color("d2bba0"), "fabric", 1.0, 0.3, 1.4), Vector3(cx + 0.2, 0.0135, 0.25), null, 40)
 	rug_in.scale = Vector3(1.3, 1, 0.75)
 	# Cuadro nocturno sobre el cabecero (a la izquierda de la ventana, sin taparla).
 	_wall_art(_art_tex("night"), Vector3(cx - 0.85, 1.95, BACK_Z), Vector2(0.3, 0.375), _mat(Color("4b3426"), 0.5))
@@ -1315,13 +1703,13 @@ func _rebuild(v: PackedVector3Array, idx: PackedInt32Array, _r: float) -> ArrayM
 
 func _build_living(cx: float) -> void:
 	var walnut := _mat(Color("4b3426"), 0.5)
-	var shelf_wood := _mat(Color("634431"), 0.55)
+	var shelf_wood := _wood_mat(Color("6d4a35"), 0.55)
 	var legs := _mat(Color("3e2a1f"), 0.45)
 	var brass := _mat(Color("c9a64a"), 0.3, 0.85)
 	# Ventana con alféizar de madera, barra de nogal y cortinas de lino a los lados.
 	var wx := cx - 1.05
 	_window(wx, 1.85, 1.1, 0.9)
-	_box(Vector3(1.34, 0.04, 0.14), walnut, Vector3(wx, 1.305, BACK_Z + 0.07))
+	_wood_box(Vector3(1.34, 0.04, 0.14), _wood_mat(Color("5a3f2e"), 0.5), Vector3(wx, 1.305, BACK_Z + 0.07))
 	var rod := _cyl(0.014, 0.014, 1.42, walnut, Vector3(cx - 1.15, 2.42, BACK_Z + 0.13), null, 8)
 	rod.rotation.z = PI * 0.5
 	for ex: float in [cx - 1.86, cx - 0.44]:
@@ -1332,9 +1720,7 @@ func _build_living(cx: float) -> void:
 			var fold := _cyl(0.026, 0.031, 1.28, linen, Vector3(px + (float(k) - 1.5) * 0.038, 1.76, BACK_Z + 0.12 + float(k % 2) * 0.016), null, 10)
 			fold.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	# Moldura de techo oscura sobre la pared del fondo.
-	var crown := _mat(Color("543929"), 0.55)
-	_box(Vector3(HALF * 2.0, 0.09, 0.05), crown, Vector3(cx, 3.25, BACK_Z + 0.025))
-	_box(Vector3(HALF * 2.0, 0.025, 0.08), crown, Vector3(cx, 3.19, BACK_Z + 0.04))
+	_crown(cx)
 	# Dos cuadros mid-century sobre el sofá y reloj de latón a la derecha.
 	_wall_art(_art_tex("arcs"), Vector3(cx - 0.18, 2.48, BACK_Z), Vector2(0.28, 0.35), walnut)
 	_wall_art(_art_tex("shapes"), Vector3(cx + 0.56, 2.48, BACK_Z), Vector2(0.28, 0.35), walnut)
@@ -1399,7 +1785,7 @@ func _build_living(cx: float) -> void:
 	# Estantería flotante de nogal con libros en tonos curados y suculenta colgante.
 	var shx := cx + 0.15
 	var shelf_top := 1.5725
-	_box(Vector3(1.0, 0.045, 0.24), shelf_wood, Vector3(shx, 1.55, BACK_Z + 0.13))
+	_wood_box(Vector3(1.0, 0.045, 0.24), shelf_wood, Vector3(shx, 1.55, BACK_Z + 0.13))
 	for bs: float in [-0.38, 0.38]:
 		_box(Vector3(0.03, 0.1, 0.18), shelf_wood, Vector3(shx + bs, 1.48, BACK_Z + 0.1))
 	var book_cols: Array[Color] = [Color("7a2e3a"), Color("c8902f"), Color("7f9f86"), Color("4f6d8a"),
@@ -1430,9 +1816,9 @@ func _build_living(cx: float) -> void:
 	# Tele sobre mueble bajo de nogal (con cajones y patas cónicas), bajo la ventana.
 	var tv_x := cx - 1.12
 	var tv_frame := _mat(Color("24262c"), 0.42)
-	_box(Vector3(0.96, 0.34, 0.36), shelf_wood, Vector3(tv_x, 0.27, BACK_Z + 0.2))
+	_wood_box(Vector3(0.96, 0.34, 0.36), shelf_wood, Vector3(tv_x, 0.27, BACK_Z + 0.2))
 	for s: float in [-1.0, 1.0]:
-		_box(Vector3(0.44, 0.24, 0.012), _mat(Color("7a5640"), 0.5), Vector3(tv_x + s * 0.235, 0.27, BACK_Z + 0.384))
+		_wood_box(Vector3(0.44, 0.24, 0.012), _wood_mat(Color("85603f"), 0.5), Vector3(tv_x + s * 0.235, 0.27, BACK_Z + 0.384))
 		_sphere(0.014, brass, Vector3(tv_x + s * 0.06, 0.27, BACK_Z + 0.395))
 		for lgz: float in [BACK_Z + 0.06, BACK_Z + 0.34]:
 			_cyl(0.02, 0.012, 0.1, legs, Vector3(tv_x + s * 0.42, 0.05, lgz), null, 8)
@@ -1452,9 +1838,18 @@ func _build_living(cx: float) -> void:
 	_add(screen, _tv_mat, Vector3(tv_x, 0.76, BACK_Z + 0.182))
 	# Escritorio con computadora (monitor, teclado, ratón y silla) a la derecha.
 	var dx := cx + 1.48
-	var wood := _mat(Color("a77b58"), 0.55)
+	var wood := _wood_mat(Color("a77b58"), 0.55)
 	var dark := _mat(Color("2f333b"), 0.4)
-	_box(Vector3(0.98, 0.045, 0.54), wood, Vector3(dx, 0.74, BACK_Z + 0.32))
+	_wood_box(Vector3(0.98, 0.045, 0.54), wood, Vector3(dx, 0.74, BACK_Z + 0.32))
+	# Faldón con dos cajones bajo el tablero, enmarcados y con tirador de latón.
+	_wood_box(Vector3(0.79, 0.11, 0.02), wood, Vector3(dx, 0.662, BACK_Z + 0.53))
+	var desk_front := m_new()
+	var desk_pulls := m_new()
+	for s: float in [-1.0, 1.0]:
+		m_shaker(desk_front, Vector3(dx + s * 0.198, 0.662, BACK_Z + 0.54), 0.37, 0.096, 0.014, 0.007)
+		m_handle(desk_pulls, Vector3(dx + s * 0.198, 0.662, BACK_Z + 0.54), 0.12)
+	_merged(desk_front, _wood_mat(Color("8a6040"), 0.55, 0.7, Vector3(dx, 0.66, BACK_Z)), null, false)
+	_merged(desk_pulls, brass, null, false)
 	for sx: float in [-0.42, 0.42]:
 		_box(Vector3(0.05, 0.74, 0.05), dark, Vector3(dx + sx, 0.37, BACK_Z + 0.12))
 		_box(Vector3(0.05, 0.74, 0.05), dark, Vector3(dx + sx, 0.37, BACK_Z + 0.52))
@@ -1476,9 +1871,15 @@ func _build_living(cx: float) -> void:
 	_box(Vector3(0.36, 0.018, 0.13), _mat(Color("e8ecf0"), 0.5), Vector3(dx - 0.04, 0.772, BACK_Z + 0.42))
 	_box(Vector3(0.05, 0.022, 0.08), _mat(Color("3a404a"), 0.35), Vector3(dx + 0.24, 0.774, BACK_Z + 0.42))
 	# Silla de escritorio.
-	_cyl(0.22, 0.22, 0.05, _mat(Color("52658f"), 0.7), Vector3(dx, 0.46, BACK_Z + 0.86))
+	var chair := _pbr_mat(Color("52658f"), "fabric", 0.9, 0.22, 1.2)
+	_cyl(0.22, 0.22, 0.05, chair, Vector3(dx, 0.46, BACK_Z + 0.86))
 	_cyl(0.03, 0.03, 0.44, dark, Vector3(dx, 0.22, BACK_Z + 0.86))
-	_box(Vector3(0.42, 0.38, 0.05), _mat(Color("52658f"), 0.7), Vector3(dx, 0.72, BACK_Z + 1.05))
+	var chair_back := MeshInstance3D.new()
+	chair_back.mesh = _rounded_box(Vector3(0.43, 0.39, 0.07), 0.05)
+	chair_back.material_override = chair
+	chair_back.position = Vector3(dx, 0.72, BACK_Z + 1.05)
+	add_child(chair_back)
+	_box(Vector3(0.05, 0.3, 0.02), dark, Vector3(dx, 0.58, BACK_Z + 1.09))
 	# Props 3D reales DENTRO del encuadre vertical: monstera a la izquierda del sofá,
 	# planta en maceta a su derecha (adelantada: entre brazo y escritorio solo hay 12 cm)
 	# y altavoz delante del mueble de la tele (detrás se atravesaría con él).
@@ -1800,10 +2201,12 @@ func _build_kitchen(cx: float) -> void:
 	var walnut := _mat(Color("4b3426"), 0.5)
 	var brass := _mat(Color("c9a64a"), 0.3, 0.85)
 	# Bajos en salvia profundo y altos en crema: cuerpo algo más oscuro que los marcos.
-	var low_body := _mat(Color("5d8571"), 0.6)
-	var low_frame := _mat(Color("6f9882"), 0.55)
-	var up_body := _mat(Color("e2d6c0"), 0.6)
-	var up_frame := _mat(Color("f1e7d5"), 0.55)
+	var low_body := _paint_mat(Color("5d8571"), 0.6)
+	var low_frame := _pbr_mat(Color("6f9882"), "wall", 0.55, 0.7, 0.7)
+	var up_body := _paint_mat(Color("e2d6c0"), 0.6)
+	var up_frame := _pbr_mat(Color("f1e7d5"), "wall", 0.55, 0.7, 0.7)
+	# Alféizar de nogal bajo la ventana.
+	_wood_box(Vector3(1.12, 0.036, 0.13), _wood_mat(Color("5a3f2e"), 0.5), Vector3(cx - 0.9, 1.437, BACK_Z + 0.065))
 	var top_mat := _pbr_mat(Color("f5f1ea"), "stone", 0.3, 0.8)
 	var steel := _mat(Color("cfd6da"), 0.25, 0.85)
 	# Encimera del fondo con fogones, fregadero, armarios altos y nevera.
@@ -1872,10 +2275,26 @@ func _build_kitchen(cx: float) -> void:
 	_box(Vector3(0.4, 0.006, 0.09), warm, Vector3(hob_x, 1.674, BACK_Z + 0.3)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_halo(Vector3(hob_x, 1.42, BACK_Z + 0.016), Vector2(0.95, 0.8), Color("ffc27a"), 0.14, 0.42)
 	_box(Vector3(0.5, 0.02, 0.36), steel, Vector3(cx - 0.4, 0.9, BACK_Z + 0.3))
-	_box(Vector3(0.7, 1.9, 0.65), _mat(Color("f2f4f5"), 0.3), Vector3(cx + 1.75, 0.95, BACK_Z + 0.33))
-	_box(Vector3(0.03, 0.5, 0.03), steel, Vector3(cx + 1.45, 1.2, BACK_Z + 0.68))
+	# Nevera: cuerpo gris, dos puertas crema con bisel, junta oscura, pantalla y tiradores.
+	var fx := cx + 1.75
+	var fr := BACK_Z + 0.655
+	_box(Vector3(0.7, 1.9, 0.6), _pbr_mat(Color("c3cac9"), "wall", 0.45, 0.6, 0.5), Vector3(fx, 0.95, BACK_Z + 0.305))
+	_box(Vector3(0.68, 1.86, 0.05), _mat(Color("2c3032"), 0.8), Vector3(fx, 0.96, BACK_Z + 0.625))
+	var fridge := m_new()
+	for d: Vector2 in [Vector2(0.4, 0.66), Vector2(1.32, 1.13)]:
+		m_box(fridge, Vector3(0.692, d.y, 0.03), Vector3(fx, d.x, fr - 0.004))
+		m_raised(fridge, Vector3(fx, d.x, fr + 0.011), Vector2(0.692, d.y), 0.014, 0.02)
+	_merged(fridge, _pbr_mat(Color("f0ebdf"), "wall", 0.35, 0.6, 0.45))
+	_box(Vector3(0.13, 0.05, 0.004), _mat(Color("1b2226"), 0.15, 0.3), Vector3(fx + 0.12, 1.6, fr + 0.027))
+	var pulls := m_new()
+	m_handle(pulls, Vector3(fx - 0.27, 1.1, fr + 0.025), 0.5, true)
+	m_handle(pulls, Vector3(fx - 0.27, 0.56, fr + 0.025), 0.26, true)
+	_merged(pulls, steel)
 	# Isla delante del personaje con el plato.
-	_box(Vector3(1.4, COUNTER_H - 0.04, 0.5), _glow_mat(Color("a57654"), Color("7a4c2e"), 0.0, 0.2), Vector3(cx, (COUNTER_H - 0.04) * 0.5, COUNTER_Z))
+	# Madera con las juntas entre tablas justo en la separación de los tres módulos.
+	var isl_u := 0.25 / 0.4633
+	_box(Vector3(1.4, COUNTER_H - 0.04, 0.5), _woodify(_glow_mat(Color("a57654"), Color("7a4c2e"), 0.0, 0.2), 0.7, Vector3.ZERO, isl_u),
+			Vector3(cx, (COUNTER_H - 0.04) * 0.5, COUNTER_Z))
 	var isl_z := COUNTER_Z + 0.25
 	var isl_st := m_new()
 	for i in 3:
@@ -1884,7 +2303,7 @@ func _build_kitchen(cx: float) -> void:
 		m_shaker(isl_st, Vector3(ix, 0.375, isl_z), 0.45, 0.55, 0.055)
 		m_handle(brass_st, Vector3(ix, 0.75, isl_z), 0.15)
 		m_handle(brass_st, Vector3(ix + (0.0 if i == 1 else (0.17 if i == 0 else -0.17)), 0.54, isl_z + 0.014), 0.12, i != 1)
-	_merged(isl_st, _glow_mat(Color("b68862"), Color("8a5a38"), 0.0, 0.22))
+	_merged(isl_st, _woodify(_glow_mat(Color("bd8d64"), Color("8a5a38"), 0.0, 0.22), 0.6, Vector3(cx, 0.45, isl_z), isl_u))
 	_box(Vector3(1.4, 0.08, 0.008), _mat(Color("4b3426"), 0.8), Vector3(cx, 0.04, isl_z + 0.003))
 	_box(Vector3(1.5, 0.04, 0.58), top_mat, Vector3(cx, COUNTER_H - 0.02, COUNTER_Z))
 	plate = Node3D.new()
@@ -2008,7 +2427,7 @@ func _build_kitchen_appliances(cx: float, steel: Material, walnut: Material, bra
 	m_box(brass_st, Vector3(0.012, 0.016, 0.034), t + Vector3(-0.138, 0.13, 0))
 	m_cyl(brass_st, 0.015, 0.015, 0.012, t + Vector3(-0.05, 0.06, 0.086), Vector3(PI * 0.5, 0, 0), 14)
 	# Tabla de cortar apoyada en el alicatado y otra redonda más pequeña delante.
-	var board := _mat(Color("c9985f"), 0.65)
+	var board := _wood_mat(Color("c9985f"), 0.65)
 	var tilt := Vector3(-0.14, 0, 0)
 	_box(Vector3(0.2, 0.3, 0.016), board, Vector3(cx - 0.02, y0 + 0.15, BACK_Z + 0.046)).rotation = tilt
 	var hole := _cyl(0.013, 0.013, 0.018, _mat(Color("3b2a20"), 0.8), Vector3(cx + 0.055, y0 + 0.272, BACK_Z + 0.03), null, 12)
@@ -2040,32 +2459,32 @@ func _build_patio(cx: float) -> void:
 	_skies.append(sky_mat)
 	_add(sky, sky_mat, Vector3(cx, 9.5, BACK_Z - 4.4))
 	# Fondo escénico lejano sin repetición: colinas mate DETRÁS de la arboleda (no tapan troncos).
-	_sphere(3.0, _mat(Color("4c7f47"), 0.96), Vector3(cx - 2.2, -1.35, BACK_Z - 4.15), Vector3(1.5, 0.72, 0.22))
-	_sphere(2.7, _mat(Color("5b8e53"), 0.96), Vector3(cx + 2.3, -1.25, BACK_Z - 4.2), Vector3(1.45, 0.74, 0.22))
-	_sphere(4.0, _mat(Color("5a8a74"), 0.97), Vector3(cx + 0.15, -1.2, BACK_Z - 4.3), Vector3(1.65, 0.78, 0.2))
+	_sphere(3.0, _pbr_mat(Color("4c7f47"), "stone", 0.96, 1.6, 1.6), Vector3(cx - 2.2, -1.35, BACK_Z - 4.15), Vector3(1.5, 0.72, 0.22))
+	_sphere(2.7, _pbr_mat(Color("5b8e53"), "stone", 0.96, 1.6, 1.6), Vector3(cx + 2.3, -1.25, BACK_Z - 4.2), Vector3(1.45, 0.74, 0.22))
+	_sphere(4.0, _pbr_mat(Color("5a8a74"), "stone", 0.97, 1.9, 1.6), Vector3(cx + 0.15, -1.2, BACK_Z - 4.3), Vector3(1.65, 0.78, 0.2))
 	# Árboles lejanos delante de las colinas (z = -2.55..-3.15): ciprés, roble y arbolito.
-	var trunk_m := _mat(Color("6c4c34"), 0.94)
+	var trunk_m := _pbr_mat(Color("8a6244"), "wood", 0.94, 0.7, 1.4)
 	# Ciprés alto a la izquierda-atrás.
 	var c1 := Vector3(cx - 2.55, 0.0, BACK_Z - 2.65)
 	_cyl(0.06, 0.1, 1.2, trunk_m, c1 + Vector3(0, 0.6, 0))
-	_cyl(0.18, 0.58, 1.5, _mat(Color("2f6038"), 0.95), c1 + Vector3(0, 1.85, 0), null, 10)
-	_cyl(0.04, 0.42, 1.4, _mat(Color("3b7444"), 0.95), c1 + Vector3(0, 2.95, 0), null, 10)
+	_cyl(0.18, 0.58, 1.5, _leafy(Color("2f6038"), 0.95), c1 + Vector3(0, 1.85, 0), null, 10)
+	_cyl(0.04, 0.42, 1.4, _leafy(Color("3b7444"), 0.95), c1 + Vector3(0, 2.95, 0), null, 10)
 	# Roble irregular al centro-atrás, tronco firme en el suelo.
 	var o1 := Vector3(cx - 0.85, 0.0, BACK_Z - 3.1)
 	_cyl(0.09, 0.13, 1.9, trunk_m, o1 + Vector3(0, 0.95, 0))
-	_sphere(0.62, _mat(Color("3c7640"), 0.94), o1 + Vector3(0.0, 2.25, 0.0), Vector3(1.25, 0.85, 0.9))
-	_sphere(0.42, _mat(Color("4e8f4b"), 0.94), o1 + Vector3(0.48, 2.0, 0.18), Vector3(1.05, 0.8, 0.88))
-	_sphere(0.4, _mat(Color("36693a"), 0.94), o1 + Vector3(-0.45, 2.08, -0.08), Vector3(1.08, 0.78, 0.85))
+	_sphere(0.62, _leafy(Color("3c7640"), 0.94), o1 + Vector3(0.0, 2.25, 0.0), Vector3(1.25, 0.85, 0.9))
+	_sphere(0.42, _leafy(Color("4e8f4b"), 0.94), o1 + Vector3(0.48, 2.0, 0.18), Vector3(1.05, 0.8, 0.88))
+	_sphere(0.4, _leafy(Color("36693a"), 0.94), o1 + Vector3(-0.45, 2.08, -0.08), Vector3(1.08, 0.78, 0.85))
 	# Arbolito lejano con copa cohesiva a la derecha-atrás (sin puntos sueltos).
 	var s1 := Vector3(cx + 1.15, 0.0, BACK_Z - 2.95)
 	_cyl(0.06, 0.09, 1.45, trunk_m, s1 + Vector3(0, 0.72, 0))
-	_sphere(0.48, _mat(Color("5d9a54"), 0.93), s1 + Vector3(0.0, 1.72, 0.0), Vector3(1.05, 0.92, 0.92))
-	_sphere(0.32, _mat(Color("6eb062"), 0.93), s1 + Vector3(0.24, 1.92, 0.08), Vector3(0.95, 0.85, 0.88))
+	_sphere(0.48, _leafy(Color("5d9a54"), 0.93), s1 + Vector3(0.0, 1.72, 0.0), Vector3(1.05, 0.92, 0.92))
+	_sphere(0.32, _leafy(Color("6eb062"), 0.93), s1 + Vector3(0.24, 1.92, 0.08), Vector3(0.95, 0.85, 0.88))
 	# Pino / ciprés lejano extremo derecho.
 	var c2 := Vector3(cx + 2.7, 0.0, BACK_Z - 2.75)
 	_cyl(0.07, 0.11, 1.3, trunk_m, c2 + Vector3(0, 0.65, 0))
-	_cyl(0.14, 0.56, 1.65, _mat(Color("33633c"), 0.95), c2 + Vector3(0, 2.0, 0), null, 10)
-	_cyl(0.04, 0.38, 1.25, _mat(Color("41794a"), 0.95), c2 + Vector3(0, 3.05, 0), null, 10)
+	_cyl(0.14, 0.56, 1.65, _leafy(Color("33633c"), 0.95), c2 + Vector3(0, 2.0, 0), null, 10)
+	_cyl(0.04, 0.38, 1.25, _leafy(Color("41794a"), 0.95), c2 + Vector3(0, 3.05, 0), null, 10)
 	# Valla de madera con textura PBR real y seto variado al fondo.
 	var fence_mat := _pbr_mat(Color("9d6f45"), "wood", 0.86, 1.6, 1.25)
 	_box(Vector3(HALF * 2.0, 0.08, 0.06), fence_mat, Vector3(cx, 0.45, BACK_Z + 0.02))
@@ -2085,15 +2504,15 @@ func _build_patio(cx: float) -> void:
 	_merged(caps, _mat(Color("4a3125"), 0.7))
 	_build_patio_ivy(cx)
 	_build_patio_pergola(cx)
-	var hedge_m := _mat(Color("437c3f"), 0.95)
-	var hedge_hi := _mat(Color("59954d"), 0.93)
+	var hedge_m := _leafy(Color("437c3f"), 0.95, 0.3)
+	var hedge_hi := _leafy(Color("59954d"), 0.93, 0.3)
 	for i in 7:
 		var hs := 0.27 + (i % 3) * 0.05
 		_sphere(hs, hedge_m if i % 2 == 0 else hedge_hi, Vector3(cx - 1.6 + i * 0.54, hs + 0.06, BACK_Z + 0.25), Vector3(1.18, 0.96, 0.78))
 		_sphere(hs * 0.58, hedge_hi, Vector3(cx - 1.48 + i * 0.54, hs * 1.65, BACK_Z + 0.3), Vector3(1.2, 0.82, 0.78))
 	# Tres macetas donde el jugador puede plantar y regar.
 	_planters.clear()
-	var pot_mat := _mat(Color("c96b45"), 0.75)
+	var pot_mat := _pbr_mat(Color("c96b45"), "wall", 0.8, 0.45, 1.3)
 	var soil_mat := _mat(Color("33221a"), 1.0)
 	soil_mat.metallic_specular = 0.1
 	var crumb_mat := _mat(Color("452f22"), 1.0)
@@ -2164,6 +2583,11 @@ func _build_patio(cx: float) -> void:
 		_sphere(float(gp[1]), tuft_m, gp[0], Vector3(1.4, 0.55, 1.1))
 	_build_patio_fireflies(cx)
 	_build_sky_fx(cx)
+
+
+## Follaje: moteado de hojas a partir del grano de la piedra, sin geometría extra.
+func _leafy(c: Color, rough: float, tex_scale := 0.55) -> StandardMaterial3D:
+	return _pbr_mat(c, "stone", rough, tex_scale, 2.0)
 
 
 ## Camino curvo de losas irregulares: sale de la puerta, rodea la manta y llega a la
@@ -2369,13 +2793,14 @@ func _build_patio_gym(gx: float) -> void:
 		_cyl(0.19, 0.19, 0.04, rubber, Vector3(gx + sx, 1.24, 0.08)).rotation.z = PI * 0.5
 		_cyl(0.14, 0.14, 0.035, accent, Vector3(gx + sx * 1.08, 1.24, 0.08)).rotation.z = PI * 0.5
 	# Banco de press desplazado a un lado para no atravesar al personaje al entrenar.
-	_box(Vector3(0.32, 0.065, 0.78), _mat(Color("2b2d34"), 0.58), Vector3(gx - 0.48, 0.44, -0.05))
-	_box(Vector3(0.32, 0.065, 0.42), _mat(Color("2b2d34"), 0.58), Vector3(gx - 0.48, 0.58, -0.42)).rotation.x = 0.65
+	var bench := _pbr_mat(Color("2f3240"), "wall", 0.6, 0.25, 1.4)
+	_box(Vector3(0.32, 0.065, 0.78), bench, Vector3(gx - 0.48, 0.44, -0.05))
+	_box(Vector3(0.32, 0.065, 0.42), bench, Vector3(gx - 0.48, 0.58, -0.42)).rotation.x = 0.65
 	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.48, 0.21, -0.28))
 	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.48, 0.21, 0.22))
 	# Saco de boxeo colgante a un lado del rack.
 	_cyl(0.012, 0.012, 0.45, chrome, Vector3(gx + 0.58, 1.8, -0.25))
-	_cyl(0.14, 0.14, 0.82, _mat(Color("b83834"), 0.52), Vector3(gx + 0.58, 1.18, -0.25))
+	_cyl(0.14, 0.14, 0.82, _pbr_mat(Color("b83834"), "wall", 0.55, 0.3, 1.5), Vector3(gx + 0.58, 1.18, -0.25))
 	_box(Vector3(0.34, 0.05, 0.06), steel, Vector3(gx + 0.46, 2.02, -0.25))
 	# Rack compacto con par de mancuernas.
 	_box(Vector3(0.46, 0.04, 0.26), steel, Vector3(gx - 0.44, 0.28, 1.04))

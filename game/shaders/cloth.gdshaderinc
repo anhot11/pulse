@@ -18,7 +18,8 @@ uniform vec4 color_a : source_color = vec4(0.9, 0.9, 0.9, 1.0);
 uniform vec4 color_b : source_color = vec4(0.2, 0.2, 0.25, 1.0);
 // 0 algodón, 1 vaquero, 2 licra, 3 satén, 4 encaje, 5 malla, 6 punto/canalé
 uniform int fabric = 0;
-// 0 liso, 1 raya diplomática fina, 2 vichy/escocés fino, 3 lunares, 4 bloque inferior, 5 bloque lateral, 6 franja deportiva lateral
+// 0 liso, 1 raya diplomática fina, 2 vichy/escocés fino, 3 lunares, 4 bloque inferior, 5 bloque lateral, 6 franja deportiva lateral,
+// 7 jaspeado deportivo (heather/mélange) con costuras planas
 uniform int pattern = 0;
 // Ribete en el borde: 0 nada, 1 color secundario, 2 encaje festoneado
 uniform int trim_style = 0;
@@ -45,6 +46,26 @@ uniform float hem_cut = 0.0;
 uniform bool placket = false;
 // Banda horizontal exacta (contorno del sujetador): u inferior, u superior, |x| máximo.
 uniform vec3 strip = vec3(0.0, -1.0, 0.0);
+// --- Confección opcional (apagada por defecto: ver Outfit._detail_params) ---
+// Cinturilla/banda del mismo tejido, con canalé elástico, en vez del color secundario.
+uniform bool band_self = false;
+// Cordón con lazada en el centro de la cinturilla.
+uniform bool drawcord = false;
+// Hilo metálico (lurex) entretejido: destellos finos que se promedian de lejos.
+uniform float lurex : hint_range(0.0, 1.0) = 0.0;
+// Frunces horizontales recogidos en los costados, por debajo de la altura ruche_u.
+uniform float ruching : hint_range(0.0, 1.0) = 0.0;
+uniform float ruche_u = 0.26;
+// Canesú de encaje forrado por encima de esta altura (9 = sin canesú).
+uniform float yoke_u = 9.0;
+// Americana: solapas, camisa, botones y pañuelo. suit_v = (u del botón, u del cuello, semiancho).
+uniform bool suit_detail = false;
+uniform vec3 suit_v = vec3(0.33, 0.94, 0.12);
+uniform bool trouser_crease = false;
+// Tirante asimétrico (1 izquierda, -1 derecha, 0 los dos) y cintas cruzadas al torso
+// (u, pendiente, semiancho, |x| máximo). Ver GarmentShape.wrap_sdf.
+uniform float strap_side = 0.0;
+uniform vec4 wrap = vec4(0.0);
 // Ejes del brazo (hombro, codo, muñeca) y la pierna (cadera, rodilla, tobillo) izquierdos
 // en reposo, en coordenadas del cuerpo (x, u, z).
 uniform vec3 limb_arm0 = vec3(0.3, 0.85, 0.0);
@@ -118,6 +139,18 @@ float c_tri2d(vec2 p, vec2 p0, vec2 p1, vec2 p2) {
 	return -sqrt(max(d.x, 0.0)) * (d.y < 0.0 ? -1.0 : 1.0);
 }
 
+// Dos cintas en X alrededor del torso (positivo = tela).
+float wrap_sdf(vec3 p) {
+	float dy = p.y - wrap.x;
+	float inv = inversesqrt(1.0 + wrap.y * wrap.y);
+	float a = abs(dy - wrap.y * p.x) * inv;
+	float b = abs(dy + wrap.y * p.x) * inv;
+	// Unión suave en el cruce, algo mayor que GarmentShape.WRAP_SOFT: la tela llega siempre por
+	// debajo del cordón y no queda rendija en el ángulo agudo.
+	float h = max(0.07 - abs(a - b), 0.0) / 0.07;
+	return min(wrap.z - min(a, b) + h * h * 0.07 * 0.25, wrap.w - abs(p.x));
+}
+
 // Copas y tirantes (mismas uniformes que garment_prims). Las copas son triángulos
 // redondeados (tri_b.w = radio de esquina, ya encogidos en GarmentShape.prims) y se
 // cortan por delante con una intersección continua (sin escalón en z): curvas suaves en
@@ -133,6 +166,12 @@ float cloth_prims(vec3 p) {
 		vec4 b = tri_b[k];
 		float cup = max(b.w, 0.0) - c_tri2d(p.xy, a.xy, a.zw, b.xy);
 		d = max(d, min(cup, p.z - b.z));
+	}
+	if (wrap.z > 0.0) {
+		d = max(d, wrap_sdf(p));
+	}
+	if (p.x * strap_side < 0.0) {
+		return d;
 	}
 	// Tirantes en espejo: las 12 cápsulas describen el lado izquierdo.
 	p.x = abs(p.x);
@@ -178,6 +217,57 @@ float vnoise(vec2 q) {
 	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+// Ruido que se funde en su media (0,5) cuando el grano baja de un par de píxeles.
+// px = tamaño del píxel en las unidades de q antes de escalar; k = frecuencia mayor.
+float vnoise_aa(vec2 q, float px, float k) {
+	return mix(vnoise(q), 0.5, smoothstep(0.45, 1.1, px * k));
+}
+
+// Fibras entremezcladas del punto jaspeado (0 oscura .. 1 clara): hebras cortas en dos
+// direcciones más un moteado de baja frecuencia que sobrevive de lejos sin moaré.
+// Cada octava va girada un ángulo distinto: la rejilla del ruido nunca se alinea.
+float heather(vec2 q, float px) {
+	float a = vnoise_aa(vec2(q.x * 88.0 + q.y * 46.0, q.y * 300.0 - q.x * 92.0), px, 310.0);
+	float b = vnoise_aa(vec2(q.x * 330.0 + q.y * 120.0, q.y * 105.0 - q.x * 64.0) + vec2(31.0, 7.0), px, 350.0);
+	float c = vnoise_aa(vec2(q.x * 88.0 - q.y * 62.0, q.y * 150.0 + q.x * 70.0) + vec2(3.0, 19.0), px, 165.0);
+	float d = vnoise(vec2(q.x * 31.0 + q.y * 23.0, q.y * 34.0 - q.x * 19.0) + vec2(11.0, 5.0));
+	return clamp(0.5 + (a - 0.5) * 0.8 + (b - 0.5) * 0.65 + (c - 0.5) * 0.6 + (d - 0.5) * 0.3, 0.0, 1.0);
+}
+
+// Encaje floral del canesú: flores de cinco pétalos al tresbolillo, cada una con su giro,
+// sobre una red fina. Devuelve la densidad de hilo (0..1), con antialias por derivadas.
+float lace_floral(vec2 q) {
+	q *= 13.0;
+	float fw = clamp(max(fwidth(q.x), fwidth(q.y)), 1e-3, 1.0);
+	float row = floor(q.y);
+	q.x += 0.5 * mod(row, 2.0);
+	vec2 id = vec2(floor(q.x), row);
+	vec2 c = fract(q) - 0.5;
+	float r = length(c);
+	float a = atan(c.y, c.x + (r < 1e-5 ? 1e-5 : 0.0)) + hash12(id) * 6.2832;
+	float petal = 0.27 + 0.13 * abs(cos(a * 2.5));
+	float w = 0.03 + fw;
+	float fill = smoothstep(w, -w, r - petal) * (0.62 + 0.38 * smoothstep(0.1, 0.2, abs(fract(r * 9.0) - 0.5)));
+	float rim = smoothstep(0.025 + w, 0.025 - w * 0.5, abs(r - petal));
+	float heart = smoothstep(0.07 + w, 0.07 - w, r);
+	vec2 n = abs(fract(vec2(q.x + q.y, q.x - q.y) * 3.0) - 0.5);
+	float net = smoothstep(0.12, 0.04, min(n.x, n.y)) * 0.45;
+	float t = max(max(fill * 0.75, rim), max(heart, net));
+	return mix(t, 0.5, smoothstep(0.35, 0.9, fw * 2.0));
+}
+
+// Frunce horizontal (-1 valle .. 1 cresta): pliegues que nacen apretados en la costura
+// lateral, cuelgan hacia el centro y se bifurcan; x = alrededor (0 en el costado).
+float ruche_wave(vec3 p, vec3 c) {
+	float side = 1.0 - smoothstep(0.0, 0.34, abs(c.x));
+	float y = p.y + 0.045 * (1.0 - side) * (1.0 - side);
+	float warp = vnoise(vec2(c.x * 7.0 + p.x * 3.0, y * 9.0)) - 0.5;
+	float ph = y * 128.0 + warp * 5.5;
+	float w = clamp(1.5 - fwidth(ph) * 0.6, 0.0, 1.0);
+	float s = sin(ph) + 0.4 * sin(ph * 1.9 + 2.0 + warp * 6.0);
+	return s * 0.72 * w * (0.55 + 0.45 * side);
+}
+
 // Línea o raya con antialias: duty = fracción cubierta; de lejos se funde en su media.
 float bar(float x, float duty) {
 	float w = clamp(fwidth(x), 1e-4, 1.0);
@@ -216,7 +306,7 @@ float folds(vec3 p, vec3 c) {
 	vec2 rv = low ? cv : bv;
 	float rl = length(rv);
 	float ray = vnoise(vec2(atan(rv.x, -rv.y + (rl < 1e-4 ? 1e-4 : 0.0)) * 5.0 + 9.0, rl * 5.0));
-	float rk = trunk * step(0.0, p.z) * smoothstep(0.05, 0.12, rl) * smoothstep(0.36, 0.16, rl) * (low ? 0.55 : 0.45 * smoothstep(0.0, -0.08, bv.y));
+	float rk = trunk * step(0.0, p.z) * smoothstep(0.05, 0.12, rl) * smoothstep(0.36, 0.16, rl) * (low ? 0.55 : 0.45 * smoothstep(0.0, -0.08, bv.y) * smoothstep(0.3, 0.38, p.y));
 	f = mix(f, ray, rk);
 	// Arrugas de compresión cruzadas al miembro.
 	float joint = c.z > 0.5 ? (-c.y - length(limb_arm1 - limb_arm0)) / 0.14 : (p.y - limb_leg1.y) / 0.13;
@@ -373,6 +463,7 @@ void fragment() {
 	float sheen = 0.0;
 	// Atenuación de los detalles finos con la distancia (evita moaré y centelleo).
 	vec2 wq = v_c.xy;
+	float wq_px = max(fwidth(wq.x), fwidth(wq.y));
 	float fine_fw = fwidth(wq.x * 260.0) + fwidth(wq.y * 260.0);
 	float fine_aa = clamp(1.0 - fine_fw * 0.45, 0.0, 1.0);
 	// Costura de la sisa: franja donde el patrón pasa del tronco a la manga.
@@ -381,10 +472,12 @@ void fragment() {
 	float arm_band = 1.0 - smoothstep(0.16, 0.42, arm_d);
 	// Entrepierna: por dentro de la pierna el ángulo salta de +pi a -pi; esa franja queda lisa.
 	float outer = 1.0;
+	vec2 leg_c = limb_leg0.xz;
 	if (!tube && p.y < 0.0) {
 		float kn = clamp((limb_leg0.y - p.y) / max(limb_leg0.y - limb_leg1.y, 1e-3), 0.0, 1.0);
 		float an = clamp((limb_leg1.y - p.y) / max(limb_leg1.y - limb_leg2.y, 1e-3), 0.0, 1.0);
 		vec2 lc = mix(mix(limb_leg0.xz, limb_leg1.xz, kn), limb_leg2.xz, an);
+		leg_c = lc;
 		outer = max(smoothstep(-0.03, 0.02, abs(p.x) - lc.x), smoothstep(-0.02, 0.0, p.y));
 		arm_band = max(arm_band, (1.0 - outer) * (1.0 - smoothstep(0.03, 0.075, abs(p.z - lc.y))));
 	}
@@ -421,6 +514,11 @@ void fragment() {
 		float s2 = 1.0 - smoothstep(0.004 - fs, 0.004 + fs, abs(ax - 0.021));
 		float mask = clamp(s1 + s2 * 0.85, 0.0, 1.0) * (1.0 - arm_band) * outer;
 		col = mix(col, color_b.rgb, mask);
+	} else if (pattern == 7) {
+		// Jaspeado: base saturada con hebras claras y sombra entre fibras.
+		// Inclinado al revés en cada mitad: el ruido no se refleja en el centro ni salta en él.
+		float hn = heather(vec2(wq.x, wq.y + p.x * 0.35), wq_px);
+		col = mix(col * 0.78, mix(col, color_b.rgb, 0.36), hn);
 	}
 
 	// Separación física de los 7 tejidos.
@@ -459,6 +557,23 @@ void fragment() {
 		spec = 0.48;
 		sheen = 0.28;
 		fold_k = 0.08;
+		if (pattern == 7) {
+			// Punto técnico: más mate que la licra lisa.
+			rough = 0.66;
+			spec = 0.3;
+			sheen = 0.1;
+		}
+		if (lurex > 0.0) {
+			// Lurex: hilo metálico en pasadas horizontales. El grano es fijo en la prenda y se
+			// funde en su media al alejarse, así no parpadea.
+			float gl = vnoise_aa(vec2(wq.x * 520.0 + wq.y * 190.0, wq.y * 760.0 - wq.x * 230.0), wq_px, 800.0);
+			float gm = vnoise_aa(vec2(wq.x * 250.0 - wq.y * 90.0, wq.y * 300.0 + wq.x * 110.0) + vec2(5.0, 23.0), wq_px, 320.0);
+			float glint = smoothstep(0.5, 0.95, gl * 0.62 + gm * 0.38);
+			float haze = vnoise(wq * vec2(16.0, 24.0));
+			col = mix(col, col * 1.5 + vec3(0.07, 0.065, 0.02), lurex * (0.6 * glint + 0.16 * haze));
+			rough = mix(rough, mix(0.46, 0.26, clamp(glint * 0.7 + haze * 0.3, 0.0, 1.0)), lurex);
+			spec = mix(spec, 0.62, lurex);
+		}
 	} else if (fabric == 3) {
 		// Satén: brillo ancho y sedoso (charmeuse, no vinilo) con vetas alargadas anisotrópicas.
 		float streak = vnoise(vec2(wq.x * 90.0, wq.y * 6.0));
@@ -466,6 +581,12 @@ void fragment() {
 		spec = mix(0.34, 0.44, 1.0 - streak);
 		sheen = 0.44;
 		fold_k = 0.21;
+		if (ruching > 0.0) {
+			// Satén encerado de noche: reflejo más prieto que el del camisón.
+			rough = mix(rough, 0.27 + 0.08 * streak, 0.85);
+			spec = 0.6;
+			fold_k = 0.12;
+		}
 	} else if (fabric == 4) {
 		col = mix(col, color_b.rgb, lace_aa(p) * 0.65);
 		rough = 0.55;
@@ -502,7 +623,37 @@ void fragment() {
 	float fold_n = mix(folds(p, v_c), 0.5, arm_band);
 	float fold_s = clamp((fold_n - 0.5) * 2.6, -1.0, 1.0);
 	fold_s = fold_s * (1.5 - 0.5 * fold_s * fold_s);
+	float ruche = 0.0;
+	if (ruching > 0.0 && panel) {
+		float zone = ruching * smoothstep(ruche_u + 0.05, ruche_u - 0.05, p.y);
+		ruche = ruche_wave(p, v_c) * zone;
+		fold_s *= 0.55 - 0.4 * zone;
+		// Valle oscuro y cresta con luz: se lee también sin especular (calidad ligera).
+		col *= 1.0 + 0.3 * min(ruche, 0.0) + 0.26 * max(ruche, 0.0);
+	}
 	col *= 1.0 + fold_k * (0.4 * max(fold_s, 0.0) + min(fold_s, 0.0));
+	if (panel && p.y > yoke_u - 0.04 && v_g.y < 0.5) {
+		// Canesú: encaje sobre forro de tul rosado, con el borde ondulado de la puntilla.
+		float yl = yoke_u + 0.012 * abs(sin(wq.x * 34.0)) + 0.02 * smoothstep(0.0, 0.2, abs(p.x));
+		float yw = clamp(fwidth(p.y), 1e-5, 0.01);
+		float yk = smoothstep(yl - yw, yl + yw, p.y);
+		vec3 lined = mix(color_a.rgb, vec3(0.62, 0.33, 0.28), 0.34) * 0.9;
+		vec3 lc_col = mix(lined, mix(color_a.rgb, color_b.rgb, 0.6), lace_floral(vec2(p.x + p.z * 0.35, p.y)));
+		col = mix(col, lc_col, yk);
+		col *= 1.0 - 0.3 * (1.0 - smoothstep(0.0, 0.007 + yw, abs(p.y - yl)));
+		rough = mix(rough, 0.6, yk);
+		spec = mix(spec, 0.3, yk);
+	}
+	if (panel && v_g.y > 0.5 && fabric == 3) {
+		// Manga de tul de una prenda de satén: red fina y mate.
+		vec2 tq = wq * 150.0;
+		float tn = max(abs(fract(tq.x + tq.y * 0.5) - 0.5), abs(fract(tq.x - tq.y * 0.5) - 0.5));
+		// Teñido hacia la piel que transparenta: menos contraste en el tramado.
+		col = mix(color_a.rgb, vec3(0.55, 0.24, 0.19), 0.36) * mix(0.95, 0.8 + 0.3 * smoothstep(0.32, 0.48, tn), fine_aa);
+		rough = 0.7;
+		spec = 0.25;
+		sheen = 0.1;
+	}
 
 	if (tube && panel) {
 		// Oclusión de las ondas de la falda: valles más oscuros, crestas con luz.
@@ -511,7 +662,10 @@ void fragment() {
 
 	// Dobladillo grueso y costuras dobles: el canto redondeado oscurece hacia la piel y
 	// levanta brillo en el lomo de la vuelta para dar grosor real (nunca aspecto de papel).
-	bool hems = panel && fabric != 4 && fabric != 5 && trim_style != 2;
+	// Las cintas finas cruzadas van enteras en el color principal, sin vivo ni pespuntes.
+	float wrap_d = wrap.z > 0.0 ? wrap_sdf(p) : -9.0;
+	float no_wrap = 1.0 - smoothstep(-0.012, -0.006, wrap_d);
+	bool hems = panel && fabric != 4 && fabric != 5 && trim_style != 2 && no_wrap > 0.5 && !(tube && ruching > 0.0);
 	float hw = max(hem_w, 1e-4);
 	float hem = 0.0;
 	float seam_st = 0.0;
@@ -612,13 +766,100 @@ void fragment() {
 		relief = flap * 0.5 + btn * 1.1;
 	}
 
+	// Costuras planas (flatlock) del punto deportivo: dos hilos y el zigzag que los une.
+	if (pattern == 7 && panel) {
+		float fd = abs(wq.x);
+		float fw2 = clamp(fwidth(wq.x), 1e-4, 0.02);
+		float rails = 1.0 - smoothstep(0.0012, 0.0028 + fw2, abs(fd - 0.0095));
+		float bridge = (1.0 - smoothstep(0.0085 - fw2, 0.0095 + fw2, fd)) * bar(wq.y * 85.0 + sign(wq.x) * 0.25, 0.45);
+		float fl = (1.0 - arm_band) * outer;
+		col = mix(col, color_a.rgb * 0.62, rails * fl * 0.7);
+		col = mix(col, mix(color_a.rgb, color_b.rgb, 0.4), bridge * fl * 0.45);
+		relief = max(relief, (1.0 - smoothstep(0.009, 0.013, fd)) * fl * 0.5);
+	}
+	// Americana: camisa en el pico, solapas con muesca, cierre, botones, bolsillos y pañuelo.
+	if (suit_detail && panel && v_c.z < 0.01) {
+		col *= 0.96 + 0.08 * vnoise_aa(wq * vec2(210.0, 60.0), wq_px, 210.0);
+		if (p.z > 0.0) {
+			float ax = abs(p.x);
+			float fx = clamp(fwidth(p.x) + fwidth(p.y), 1e-4, 0.02);
+			float t = (p.y - suit_v.x) / max(suit_v.y - suit_v.x, 0.05);
+			float tc = clamp(t, 1e-3, 1.0);
+			float dv = ax - suit_v.z * pow(tc, 0.85);
+			float up = smoothstep(0.0, 0.01, t);
+			float shirt = smoothstep(fx * 0.6, -fx * 0.6, dv) * up;
+			// Solapa: crece desde el botón; por encima de la muesca sigue el cuello, más estrecho.
+			float lw = 0.08 * smoothstep(0.0, 0.6, tc) * mix(1.0, 0.78, smoothstep(0.735, 0.745, tc));
+			float dl = dv - lw;
+			float k_l = clamp(dv / max(lw, 1e-3), 0.0, 1.0);
+			float gorge = abs(tc - 0.74 + 0.05 * (k_l - 1.0));
+			float notch = smoothstep(fx, -fx, gorge - 0.028 * smoothstep(0.45, 1.0, k_l));
+			float lapel = smoothstep(fx * 0.6, -fx * 0.6, dl) * up * (1.0 - shirt) * (1.0 - notch * step(0.4, k_l));
+			float edge_l = (1.0 - smoothstep(0.0015, 0.004 + fx, abs(dl))) * up;
+			float seam_g = (1.0 - smoothstep(0.001, 0.003 + fx, gorge)) * step(0.0, dv) * step(dl, 0.0);
+			// Sombra que arroja la solapa sobre el delantero.
+			col *= 1.0 - 0.34 * up * step(0.0, dl) * (1.0 - smoothstep(0.0, 0.028, dl));
+			col *= (1.0 + 0.16 * lapel) * (1.0 - 0.45 * max(edge_l, seam_g * up));
+			relief = max(relief, lapel * 1.4);
+			// Cierre: el delantero izquierdo monta sobre el derecho.
+			float close = (1.0 - smoothstep(0.001, 0.003 + fx, abs(p.x + 0.004))) * (1.0 - up);
+			col *= 1.0 - 0.5 * close;
+			// Camisa con tapeta, botoncitos y cuello vuelto.
+			vec3 sc = color_b.rgb * (0.95 + 0.05 * fold_s);
+			sc *= 1.0 - 0.14 * (1.0 - smoothstep(0.001, 0.003 + fx, abs(ax - 0.021)));
+			float sb = length(vec2(p.x, (fract((p.y - suit_v.x) / 0.125) - 0.5) * 0.125));
+			sc *= 1.0 - 0.3 * smoothstep(0.008 + fx, 0.008 - fx, sb);
+			// Cuello abierto: dos palas que siguen el escote y acaban en punta.
+			float leaf_y = p.y - (suit_v.y - 0.135 - 0.55 * ax);
+			float leaf = min(0.062 - sd, leaf_y * 0.88);
+			sc *= 1.0 - 0.3 * step(leaf, 0.0) * smoothstep(-0.024, 0.0, leaf);
+			sc *= 1.0 - 0.22 * (1.0 - smoothstep(0.0, 0.003 + fx, abs(leaf)));
+			relief = max(relief, smoothstep(0.0, 0.004, leaf) * shirt);
+			sc *= mix(0.68, 1.0, smoothstep(0.0, 0.035, -dv));
+			col = mix(col, sc, shirt);
+			rough = mix(rough, 0.72, shirt);
+			// Botones del cierre.
+			for (int k = 0; k < 2; k++) {
+				vec2 bq = p.xy - vec2(0.012, suit_v.x - 0.025 - 0.11 * float(k));
+				float br = length(bq);
+				float bm = smoothstep(0.0155 + fx, 0.0155 - fx * 0.5, br);
+				col *= 1.0 - 0.35 * smoothstep(0.024, 0.014, length(bq + vec2(0.0, 0.004)));
+				col = mix(col, color_a.rgb * 0.5 + vec3(0.05, 0.045, 0.04) * smoothstep(0.008, 0.014, br), bm);
+				rough = mix(rough, 0.3, bm);
+				relief = max(relief, bm * 1.6);
+			}
+			// Bolsillo de pecho con pañuelo blanco (a la izquierda de quien lo lleva).
+			vec2 pq = vec2(p.x - 0.222, p.y - 0.64 - 0.12 * (p.x - 0.222));
+			float welt = max(abs(pq.x) - 0.048, abs(pq.y) - 0.009);
+			col *= 1.0 - 0.4 * (1.0 - smoothstep(0.0, 0.003 + fx, abs(welt)));
+			float peak = 0.03 - 0.012 * abs(fract(pq.x * 21.0 + 0.2) - 0.5) * 2.0;
+			float sq = max(abs(pq.x) - 0.037, max(0.008 - pq.y, pq.y - peak));
+			float sm = smoothstep(fx * 0.6, -fx * 0.6, sq);
+			vec3 linen = mix(color_b.rgb, vec3(0.97), 0.6) * (0.86 + 0.14 * smoothstep(0.008, 0.02, pq.y));
+			col = mix(col, linen, sm);
+			relief = max(relief, max(sm * 1.4, smoothstep(0.002, -0.002, welt)));
+			// Bolsillos de cadera con tapeta.
+			vec2 hq = abs(vec2(ax - 0.2, p.y - 0.08 + 0.1 * (ax - 0.2))) - vec2(0.06, 0.02);
+			float hp = max(hq.x, hq.y);
+			col *= 1.0 - 0.36 * (1.0 - smoothstep(0.0, 0.003 + fx, abs(hp)));
+			relief = max(relief, smoothstep(0.002, -0.002, hp) * 0.8);
+		}
+	}
+	// Raya planchada en el centro de cada pernera.
+	if (trouser_crease && panel && p.y < 0.0) {
+		float cd = abs(abs(p.x) - leg_c.x);
+		float cr = (1.0 - smoothstep(0.0, 0.022, cd)) * smoothstep(-0.02, -0.14, p.y);
+		col *= 1.0 + 0.16 * cr;
+		relief = max(relief, cr * 1.6);
+	}
+
 	// Ribete del borde.
 	float trim_aa = clamp(fwidth(hem_d), 1e-5, 0.01);
 	if (panel && trim_style == 1 && trim_w > 0.0) {
 		// Vivo de color contrastado, con su costura.
-		float tk = smoothstep(trim_w + trim_aa, trim_w - trim_aa, hem_d) * (tube ? 0.0 : 1.0);
+		float tk = smoothstep(trim_w + trim_aa, trim_w - trim_aa, hem_d) * (tube ? 0.0 : 1.0) * no_wrap;
 		float groove = 1.0 - smoothstep(0.0, 0.003 + trim_aa, abs(hem_d - trim_w));
-		col = mix(col, color_b.rgb * (0.97 + 0.05 * fold_s), tk) * (1.0 - 0.25 * groove);
+		col = mix(col, color_b.rgb * (0.97 + 0.05 * fold_s), tk) * (1.0 - 0.25 * groove * no_wrap);
 	} else if (panel && trim_style == 2 && fabric != 3 && trim_w > 0.0) {
 		// Encaje aplicado: ondas del color secundario sobre la tela.
 		float sc = trim_w * (0.7 + 0.5 * abs(sin(wq.x * 130.0 + wq.y * 60.0)));
@@ -630,13 +871,40 @@ void fragment() {
 		float bk = smoothstep(bw, -bw, bdist);
 		float groove = 1.0 - smoothstep(0.0, 0.004 + bw, abs(bdist));
 		// Goma o cinturilla: canto hundido y lomo iluminado.
-		col = mix(col, color_b.rgb * (0.86 + 0.16 * (1.0 - clamp(abs(p.y - band.x) / band.y, 0.0, 1.0))), bk) * (1.0 - 0.3 * groove);
+		vec3 band_c = color_b.rgb;
+		if (band_self) {
+			// Mismo tejido, algo más tupido, con el canalé vertical del elástico.
+			band_c = col * (pattern == 7 ? 0.84 : 0.98) * (0.93 + 0.1 * thread(wq.x * 210.0));
+		}
+		col = mix(col, band_c * (0.86 + 0.16 * (1.0 - clamp(abs(p.y - band.x) / band.y, 0.0, 1.0))), bk) * (1.0 - 0.3 * groove);
 		relief = max(relief, bk);
+	}
+	if (drawcord && panel && p.z > 0.0 && v_c.z < 0.01) {
+		// Cordón: lazada en la cinturilla y dos cabos con herrete que cuelgan algo desiguales.
+		float sgn = p.x < 0.0 ? -1.0 : 1.0;
+		float drop = band.x - p.y;
+		float len = 0.15 + 0.022 * sgn;
+		float fc = clamp(fwidth(p.x) + fwidth(p.y), 1e-4, 0.01);
+		float mid = 0.012 + 0.016 * smoothstep(0.0, 0.09, drop) + 0.003 * sin(drop * 46.0 + sgn);
+		float cx = abs(p.x) - mid;
+		float vis = step(0.0, drop) * step(drop, len);
+		float cd = max(abs(cx) - 0.0052, 0.0);
+		vec2 kq = vec2(abs(p.x) - 0.02, drop + 0.002);
+		float loop_d = abs(length(kq * vec2(1.0, 1.7)) - 0.016) - 0.0045;
+		float cm = max(smoothstep(fc, 0.0, cd) * vis, smoothstep(fc, 0.0, max(loop_d, 0.0)));
+		float sh_c = (1.0 - smoothstep(0.0, 0.012, abs(cx - 0.007) - 0.004)) * vis;
+		vec3 cc = mix(color_a.rgb, color_b.rgb, 0.72) * (0.85 + 0.2 * bar(drop * 120.0, 0.5));
+		cc = mix(cc, color_b.rgb * 0.7, step(len - 0.02, drop));
+		col = mix(col * (1.0 - 0.3 * sh_c), cc, cm);
+		relief = max(relief, cm * 1.8);
 	}
 	if (rim_z) {
 		// Cordón del dobladillo: ribete si lo hay; el lomo recoge luz y al bajar hacia la
 		// piel se oscurece (sombra de contacto).
 		if (trim_style == 1) {
+			col = mix(color_a.rgb, color_b.rgb, 1.0 - smoothstep(-0.036, -0.028, wrap_d));
+		} else if (suit_detail && (p.y > 0.7 || v_c.z > 0.5)) {
+			// Cuello y puños de la camisa asoman por el borde de la americana.
 			col = color_b.rgb;
 		} else if (trim_style == 2 && fabric == 4) {
 			col = mix(col, color_b.rgb, 0.5);
@@ -652,6 +920,10 @@ void fragment() {
 	// Panel de tul/encaje: transparencia suave sin agujerear todo el sujetador.
 	if (!lace_z && v_g.y > 0.5) {
 		float op = fabric == 4 ? mix(max(sheer_opacity, 0.72), 0.98, lace(p)) : max(sheer_opacity, 0.55);
+		if (fabric == 3) {
+			// El tul se cierra en los bordes del brazo, donde la tela se ve de canto.
+			op = mix(op, 0.96, pow(1.0 - clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0), 1.5));
+		}
 		if (dither > op) {
 			discard;
 		}
@@ -685,6 +957,7 @@ void fragment() {
 	}
 	// Pliegue: ±5 mm sobre ondas de varios cm (pendiente real, no un tinte plano).
 	h += fold_s * fold_k * 0.042;
+	h += ruche * 0.0017;
 	h += hem * 0.003 * aa_e - seam * 0.0007 * aa_z - seam_st * 0.0006 + relief * 0.0012;
 	if (panel) {
 		NORMAL = bump_normal(NORMAL, VERTEX, h, 1.0);

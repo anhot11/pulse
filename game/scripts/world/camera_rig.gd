@@ -37,6 +37,10 @@ const STILL_SHOTS := {"pc_sit": 0.06, "tv_sit": 0.06, "sleep": 0.05, "hospital":
 const MAX_DT := 0.05
 ## Los planos se definen relativos al cuarto; la cámara sigue este X (suavizado).
 var follow_x := 0.0
+## Acercamiento del armario: escala el plano alrededor de su foco (solo planos con "focus").
+const ZOOM_MIN := 0.8
+const ZOOM_MAX := 2.0
+var zoom := 1.0
 
 
 func _ready() -> void:
@@ -66,14 +70,50 @@ func define_shot(shot_name: String, pos: Vector3, look: Vector3, fov_deg := 40.0
 	shots[shot_name] = {"pos": pos, "look": look, "fov": fov_deg}
 
 
+## Plano que mete de `low_y` a `high_y` (y al menos `min_w` metros de ancho) en la franja
+## libre de la pantalla, entre top_frac y bottom_frac. `tilt` eleva la cámara sobre el punto
+## al que mira. El centro de la zona queda como foco: ahí se ancla el zoom.
+func frame_zone(shot_name: String, low_y: float, high_y: float, min_w: float, top_frac: float,
+		bottom_frac: float, tilt := 0.1, fov_deg := 40.0) -> void:
+	var free := clampf(bottom_frac - top_frac, 0.3, 0.95)
+	var view := get_viewport().get_visible_rect().size
+	var aspect := view.x / maxf(view.y, 1.0)
+	var span := maxf((high_y - low_y) / free, min_w / aspect)
+	var dist := span / (2.0 * tan(deg_to_rad(fov_deg) * 0.5))
+	var mid := (low_y + high_y) * 0.5
+	var center_y := mid - (0.5 - (top_frac + bottom_frac) * 0.5) * span
+	shots[shot_name] = {"pos": Vector3(0.0, maxf(center_y + tilt, 0.12), dist), "look": Vector3(0.0, center_y, 0.0),
+		"fov": fov_deg, "focus": Vector3(0.0, mid, 0.0)}
+
+
+func set_zoom(z: float) -> void:
+	zoom = clampf(snappedf(z, 0.1), ZOOM_MIN, ZOOM_MAX)
+
+
+## La cámara ya ha llegado al plano actual.
+func settled(eps := 0.02) -> bool:
+	return _pos.distance_to(_goal("pos")) < eps and _look.distance_to(_goal("look")) < eps
+
+
+## Posición o punto de mira del plano actual, con el zoom y el cuarto aplicados.
+func _goal(key: String) -> Vector3:
+	var s: Dictionary = shots[shot]
+	var p: Vector3 = s[key]
+	if s.has("focus"):
+		var f: Vector3 = s["focus"]
+		p = f + (p - f) / zoom
+		if key == "pos":
+			p.y = maxf(p.y, 0.12)  # nunca bajo el suelo
+	return p + Vector3(follow_x, 0, 0)
+
+
 func set_shot(shot_name: String, instant := false) -> void:
 	shot = shot_name
 	if instant:
 		_sway_k = float(STILL_SHOTS.get(shot, 1.0))
-		var s: Dictionary = shots[shot]
-		_pos = s["pos"] + Vector3(follow_x, 0, 0)
-		_look = s["look"] + Vector3(follow_x, 0, 0)
-		_fov = s["fov"]
+		_pos = _goal("pos")
+		_look = _goal("look")
+		_fov = shots[shot]["fov"]
 		_vel_pos = Vector3.ZERO
 		_vel_look = Vector3.ZERO
 		_apply()
@@ -84,8 +124,8 @@ func _process(delta: float) -> void:
 	# es estable en cualquier fotograma y conserva su velocidad aunque el móvil vaya lento.
 	var dt := clampf(delta, 0.0, MAX_DT * 4.0)
 	var s: Dictionary = shots[shot]
-	var goal_pos: Vector3 = s["pos"] + Vector3(follow_x, 0, 0)
-	var goal_look: Vector3 = s["look"] + Vector3(follow_x, 0, 0)
+	var goal_pos := _goal("pos")
+	var goal_look := _goal("look")
 	var left := dt
 	while left > 1e-6:
 		var h := minf(left, MAX_DT)

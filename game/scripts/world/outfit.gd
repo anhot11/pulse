@@ -328,10 +328,18 @@ func _material(pc: Dictionary) -> ShaderMaterial:
 	var col: Array = pc["colors"]
 	var m := ShaderMaterial.new()
 	m.shader = CLOTH_LITE if lite else CLOTH
-	m.set_shader_parameter("color_a", Color(str(col[0])))
-	m.set_shader_parameter("color_b", Color(str(col[1] if col.size() > 1 else col[0])))
+	var ca := Color(str(col[0]))
+	var cb := Color(str(col[1] if col.size() > 1 else col[0]))
+	# Conjuntos de dos piezas: una puede intercambiar los colores o ir en un tono más oscuro.
+	if bool(part.get("swap", false)):
+		var tmp := ca
+		ca = cb
+		cb = tmp
+	var shade: float = part.get("shade", 1.0)
+	m.set_shader_parameter("color_a", Color(ca.r * shade, ca.g * shade, ca.b * shade))
+	m.set_shader_parameter("color_b", cb)
 	m.set_shader_parameter("fabric", int(part.get("fabric", 0)))
-	m.set_shader_parameter("pattern", int(it.get("pattern", 0)))
+	m.set_shader_parameter("pattern", int(part.get("pattern", it.get("pattern", 0))))
 	m.set_shader_parameter("trim_style", int(it.get("trim", 0)))
 	m.set_shader_parameter("trim_w", float(it.get("trim_w", 0.0)))
 	m.set_shader_parameter("sheer_opacity", float(part.get("sheer_opacity", 0.42)))
@@ -341,6 +349,7 @@ func _material(pc: Dictionary) -> ShaderMaterial:
 	# La tela termina debajo del lomo del cordón: nunca asoma por fuera de él.
 	m.set_shader_parameter("hem_cut", float((HEM[part["layer"]] as Array)[2]) * 0.4 / map.scale)
 	m.set_shader_parameter("placket", bool(part.get("placket", false)))
+	_detail_params(m, it, part)
 	# Ejes de brazo y pierna en reposo (coordenadas de patronaje del shader).
 	for k: int in 3:
 		var arm: Vector3 = ([map._shoulders, map._elbows, map._wrists][k] as Dictionary).get("l", Vector3(0.3 + 0.25 * k, 0.85 - 0.25 * k, 0.0))
@@ -352,6 +361,27 @@ func _material(pc: Dictionary) -> ShaderMaterial:
 		_sleep_fabric(m, int(part.get("fabric", 0)))
 	_materials.append(m)
 	return m
+
+
+## Detalles opcionales de confección. Solo se envían si la prenda los pide: el resto conserva
+## los valores por defecto del shader (apagados).
+func _detail_params(m: ShaderMaterial, it: Dictionary, part: Dictionary) -> void:
+	for flag: String in ["band_self", "drawcord", "trouser_crease"]:
+		if bool(part.get(flag, false)):
+			m.set_shader_parameter(flag, true)
+	if it.has("lurex"):
+		m.set_shader_parameter("lurex", float(it["lurex"]))
+	if part.has("ruche"):
+		var rc: Array = part["ruche"]
+		m.set_shader_parameter("ruching", float(rc[0]))
+		m.set_shader_parameter("ruche_u", float(rc[1]))
+	if part.has("yoke"):
+		# Canesú de encaje: altura sobre el busto (cada cuerpo tiene el suyo).
+		m.set_shader_parameter("yoke_u", map.bust.y + float(part["yoke"]))
+	if part.has("suit"):
+		var sv: Array = part["suit"]
+		m.set_shader_parameter("suit_detail", true)
+		m.set_shader_parameter("suit_v", Vector3(float(sv[0]), float(sv[1]), float(sv[2])))
 
 
 ## Ropa de dormir: textura PBR real (algodón del pijama o satén del camisón) con normal y
@@ -395,6 +425,10 @@ func _set_prims(m: ShaderMaterial, pr: Dictionary) -> void:
 	m.set_shader_parameter("cap_a", ca)
 	m.set_shader_parameter("cap_b", cb)
 	m.set_shader_parameter("cap_n", n)
+	m.set_shader_parameter("strap_side", float(pr.get("side", 0)))
+	var wrap: Array = pr.get("wrap", [])
+	if not wrap.is_empty():
+		m.set_shader_parameter("wrap", Vector4(float(wrap[0]), float(wrap[1]), float(wrap[2]), float(wrap[3])))
 	var strip: Array = pr.get("strip", [])
 	if not strip.is_empty():
 		m.set_shader_parameter("strip", Vector3(float(strip[0]), float(strip[1]), float(strip[2])))
@@ -466,7 +500,8 @@ func _build_shell(pc: Dictionary, hidden: PackedByteArray) -> bool:
 		c1[j * 4 + 2] = map.pz[i]
 		c1[j * 4 + 3] = float(map.part[i])
 	var pr: Dictionary = data["prims"]
-	if (pr["tris"] as Array).is_empty() and (pr["caps"] as Array).is_empty() and (pr["strip"] as Array).is_empty():
+	if (pr["tris"] as Array).is_empty() and (pr["caps"] as Array).is_empty() and (pr["strip"] as Array).is_empty() \
+			and not (pc["data"]["shape"] as Dictionary).has("wrap"):
 		# Sin copas ni tirantes las coordenadas salen de la tela drapeada, no de la piel: rayas
 		# y cuadros caen rectos en vez de ondular con cada músculo.
 		for j in n:
@@ -621,6 +656,8 @@ func _drape(pc: Dictionary, data: Dictionary) -> void:
 	# Caída recta de perneras sueltas (joggers, vaqueros, pijama): evita el efecto "pintado/malla"
 	# sobre rodillas y gemelos y añade pliegues de acumulación en el tobillo.
 	var straight_leg := ease_leg >= 0.010 and fabric != Wardrobe.FABRIC["lycra"]
+	# Corte recto (jogger urbano): la pernera conserva el diámetro del muslo hasta el bajo.
+	var straight_cut: bool = part.get("straight", false)
 	if straight_leg:
 		var hip_l: Vector3 = map._hips.get("l", Vector3(map.hip_x, 0.0, 0.0))
 		var ank_l: Vector3 = map._ankles.get("l", Vector3(map.hip_x, -1.6, 0.0))
@@ -651,6 +688,10 @@ func _drape(pc: Dictionary, data: Dictionary) -> void:
 				var slot := side_i * NB + bi
 				r_max = maxf(r_max * 0.875, leg_col[slot])
 				leg_col[slot] = lerpf(leg_col[slot], r_max, keep_k) if leg_cnt[slot] > 0 else r_max
+		var thigh_r := PackedFloat32Array([0.0, 0.0])
+		for side_i in 2:
+			for bi in [3, 4]:
+				thigh_r[side_i] = maxf(thigh_r[side_i], leg_col[side_i * NB + bi])
 		for v in used:
 			if map.part[v] != 2:
 				continue
@@ -671,10 +712,16 @@ func _drape(pc: Dictionary, data: Dictionary) -> void:
 				var st_k := smoothstep(0.72, 0.88, tl) * smoothstep(1.0, 0.94, tl)
 				stack = (0.0038 if fabric == Wardrobe.FABRIC["knit"] else 0.0022) * st_k * (0.5 + 0.5 * sin(tl * 40.0 + float(side_i) * 1.1))
 			var lift := minf(maxf((target_r - r_xz) * 0.44, 0.0) + stack, lift_cap)
+			if straight_cut:
+				# Perfil continuo (sin escalones por tramo), algo más estrecho hacia el bajo.
+				var tube_r := thigh_r[side_i] * lerpf(1.0, 0.7, smoothstep(0.1, 0.75, tl))
+				lift = minf(maxf(tube_r - r_xz, 0.0) * smoothstep(0.12, 0.5, tl) + stack * 0.5, 0.045)
 			# Los joggers ajustan en el tobillo; vaqueros y pijama caen algo más rectos.
 			var inner_w := smoothstep(0.02, 0.14, sdf[v])
 			if fabric != Wardrobe.FABRIC["knit"] and tl > 0.75:
 				inner_w = maxf(inner_w, 0.55)
+			if straight_cut:
+				inner_w = maxf(inner_w, smoothstep(0.3, 0.6, tl))
 			low[v] += lift * inner_w
 			pos[v] = vs[v] + ns[v] * low[v]
 	var sum := PackedVector3Array()
@@ -1207,6 +1254,10 @@ func _build_tube(pc: Dictionary) -> void:
 	# Pares siempre: hay un vértice en el centro de la espalda, donde el estampado hace espejo.
 	var sectors := 36 if lite else 56
 	var rings := 10 if lite else 14
+	# Falda fruncida: anillos bastante juntos para que las ondas horizontales sean geometría.
+	var ruche: Array = part.get("ruche", [])
+	if not ruche.is_empty():
+		rings = 20 if lite else 34
 	var w := sectors + 1
 	# Soporte radial del cuerpo (tronco y piernas) por altura y sector.
 	var support: Array[PackedFloat32Array] = []
@@ -1260,6 +1311,8 @@ func _build_tube(pc: Dictionary) -> void:
 	var mm := 0.001 / map.scale
 	var off_top := 4.5 * mm if full else (float(Wardrobe.LAYERS["bottom"]) + 0.001) / map.scale
 	var off_n := (float(Wardrobe.LAYERS["outer"]) + 0.004) / map.scale
+	if not ruche.is_empty():
+		off_n = (float(Wardrobe.LAYERS["top"]) + 0.005) / map.scale
 	var wave := (9.0 if fabric == Wardrobe.FABRIC["satin"] else 7.5) * mm
 	var rows: Array[Dictionary] = []  # {r: radios, u: altura, t, zone, v, edge}
 	for r in rings + 1:
@@ -1276,7 +1329,15 @@ func _build_tube(pc: Dictionary) -> void:
 			rr += flare * bell * (0.7 + 0.3 * absf(dirs[s].y))
 			# Ondas del vuelo: ocho pliegues irregulares que crecen hacia el bajo.
 			var ripple := sin(ang * 8.0 + 0.9 * sin(ang * 3.0 + 0.7)) + 0.35 * sin(ang * 13.0 + 1.9)
-			rr += wave * t * sqrt(t) * (ripple + 0.6)
+			if ruche.is_empty():
+				rr += wave * t * sqrt(t) * (ripple + 0.6)
+			else:
+				# Ceñida: en vez de vuelo, frunces horizontales recogidos en las costuras laterales.
+				var side_k := absf(dirs[s].x)
+				var ru := lerpf(top_u, hem_u, t) + 0.045 * (1.0 - side_k * side_k)
+				var gather := sin(ru * 128.0 + 1.7 * sin(ang * 2.0 + ru * 17.0) + 1.1 * sin(ang * 5.0 + 0.6))
+				rr += mm * float(ruche[0]) * (2.3 + 1.2 * side_k) * (gather + 1.0) * smoothstep(0.02, 0.14, t) * smoothstep(1.0, 0.94, t)
+				ripple = gather * 0.55  # el shader sombrea el fondo de cada frunce
 			rad.append(rr)
 			fold.append(ripple * t)
 			# El bajo sube y baja un poco con cada pliegue: no es un corte de tijera.

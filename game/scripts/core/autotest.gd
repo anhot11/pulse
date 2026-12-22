@@ -251,6 +251,7 @@ func _run() -> void:
 	await _wait(0.4)
 	main.hud.select_wardrobe_tab("top")
 	await _wait(1.2)
+	await _check_wardrobe_view("arriba", false)
 	await _shot("09_armario_arriba")
 	var g: String = main.human.gender
 	var start_full := str(main.human.current_set_state().get("full_body", ""))
@@ -264,6 +265,11 @@ func _run() -> void:
 	main._on_wardrobe("color_a:" + str(tops[1] if tops.size() > 1 else ""), "c0396b")
 	_check_outfit("armario")
 	await _wait(1.0)
+	await _shot("09b_armario_abajo")
+	# Pestaña de color: cuerpo entero con todo el conjunto a la vista.
+	main.hud.select_wardrobe_tab("colors")
+	await _wait(1.2)
+	await _check_wardrobe_view("cuerpo", true)
 	await _shot("10_armario_cuerpo")
 	main.hud.select_wardrobe_tab("full_body")
 	var fulls := Wardrobe.for_slot("full_body", g)
@@ -285,7 +291,18 @@ func _run() -> void:
 			_fail("el camisón no queda puesto para 10c (full_body=%s, esperado %s)" % [now_full, gown])
 		_check_outfit("camison:" + gown)
 	await _wait(1.0)
+	await _check_wardrobe_view("camison", true)
 	await _shot("10c_armario_camison")
+	# Zoom: acerca, se acota y vuelve a 1 al cambiar de pestaña.
+	var far: float = main.cam.global_position.distance_to(main.human.chest_global_position())
+	for i in 20:
+		main._on_wardrobe("zoom", 0.2)
+	await _wait(0.6)
+	await _until(func() -> bool: return main.cam.settled(), 6.0)
+	var near: float = main.cam.global_position.distance_to(main.human.chest_global_position())
+	_metrics["wardrobe_zoom"] = {"zoom": main.cam.zoom, "far": snappedf(far, 0.01), "near": snappedf(near, 0.01)}
+	if not is_equal_approx(main.cam.zoom, CameraRig.ZOOM_MAX) or near > far * 0.75:
+		_fail("el zoom del armario no acerca la cámara (%.2f -> %.2f)" % [far, near])
 	# Vuelve a la ropa de calle del conjunto para los pasos siguientes.
 	main._on_wardrobe("clear_slot", "full_body")
 	if tops.size() > 0:
@@ -334,11 +351,12 @@ func _run() -> void:
 	main.hud.select_wardrobe_tab("hair")
 	await _wait(1.0)
 	await _shot("12_armario_cara")
-	main.hud.select_wardrobe_tab("bottom")
+	main.hud.select_wardrobe_tab("full_body")
 	for k in 30:
 		main.rotate_wardrobe(9.0)
 		await _wait(0.03)
-	await _wait(0.4)
+	await _wait(0.8)
+	await _check_wardrobe_view("giro", true)
 	await _shot("13_armario_giro")
 	# Nalgada en el armario (de espaldas): pose de reacción + anillo de impacto.
 	var spanks0: int = main._spank_count
@@ -366,6 +384,21 @@ func _run() -> void:
 	_metrics["wardrobe_close_set"] = main.human.current_set
 	if main.human.current_set != "swim":
 		_fail("al cerrar el armario cambia el conjunto elegido (%s)" % main.human.current_set)
+	if main.room != "bedroom" or House.room_at(main.human.position.x) != "bedroom":
+		_fail("al cerrar el armario no vuelve a su cuarto (%s)" % main.room)
+	# Desde el baño (mampara) y la cocina (encimera) nada puede tapar la ropa.
+	for rid: String in ["bath", "kitchen"]:
+		main._place_in(rid)
+		main.open_wardrobe()
+		await _wait(1.2)
+		await _check_wardrobe_view("desde " + rid, true)
+		if rid == "bath":
+			await _shot("13c_armario_desde_bano")
+		main._on_wardrobe("close", null)
+		await _wait(0.3)
+		if main.room != rid or House.room_at(main.human.position.x) != rid:
+			_fail("al cerrar el armario no vuelve a %s (%s)" % [rid, main.room])
+	main._place_in("bedroom")
 	await _go("living")
 	await _go("bedroom")
 	if main.human.current_set != "swim":
@@ -633,6 +666,7 @@ func _check_patio_and_living() -> void:
 		_fail("la TV no actualiza la proporción del radar (aspect=%s)" % str(tv_aspect))
 	# Asentamiento del encuadre sentado y fin de la estática del zap.
 	await _wait(0.9)
+	_check_sofa()
 	await _shot("03d_tv")
 	main.close_immersive()
 	if main.human.sit > 0.0 or main.mode != "main":
@@ -706,6 +740,40 @@ func _check_quests() -> void:
 
 
 ## El personaje (cabeza y pelvis) dentro de la pantalla en esa captura.
+## Sentada en el sofá: rodillas y tobillos por delante del cojín y pelvis apoyada encima.
+func _check_sofa() -> void:
+	var front := House.BACK_Z + 0.93  # canto delantero del cojín
+	var info := {}
+	for e: Array in main.human.body_points(false):
+		var n := str(e[0])
+		var g: Vector3 = main.human.global_transform * (e[1] as Vector3)
+		if n.begins_with("calf_") or n.begins_with("foot_"):
+			info[n] = "%.2f, %.2f" % [g.y, g.z]
+			if g.z - float(e[2]) < front:
+				_fail("en la TV la pierna atraviesa el sofá (%s en z=%.2f, cojín hasta %.2f)" % [n, g.z, front])
+		elif n == "pelvis":
+			info[n] = "%.2f, %.2f" % [g.y, g.z]
+			if g.y < 0.52:
+				_fail("en la TV la cadera se hunde en el cojín (y=%.2f)" % g.y)
+	_metrics["sofa"] = info
+
+
+## Armario: en la Sala despejada y, si se pide, de pies a cabeza entre la fila superior y el panel.
+func _check_wardrobe_view(tag: String, whole: bool) -> void:
+	# Con render por software hay pocos fotogramas por segundo: espera a que la cámara llegue.
+	await _until(func() -> bool: return main.cam.settled(), 6.0)
+	var h: Human = main.human
+	if House.room_at(h.global_position.x) != "living" or absf(main.cam.global_position.x - House.room_x("living")) > 0.3:
+		_fail("armario (%s): la vista no está en la Sala despejada" % tag)
+	var top: float = main.hud.top_ui_bottom()
+	var bottom: float = main.hud.bottom_ui_top()
+	var head: Vector2 = main.cam.unproject_position(h.global_position + Vector3(0, h.height(), 0))
+	var feet: Vector2 = main.cam.unproject_position(h.global_position)
+	_metrics["wardrobe_view_" + tag] = {"top": int(top), "head": int(head.y), "feet": int(feet.y), "panel": int(bottom)}
+	if whole and (head.y < top or feet.y > bottom):
+		_fail("armario (%s): el personaje no se ve entero (cabeza %d, pies %d, libre %d-%d)" % [tag, head.y, feet.y, top, bottom])
+
+
 func _check_on_screen(tag: String) -> void:
 	var h: Human = main.human
 	var vr := get_viewport().get_visible_rect()

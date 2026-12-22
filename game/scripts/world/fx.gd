@@ -66,13 +66,54 @@ void fragment() {
 }
 """
 
+## Golpe cómico de tebeo en un solo quad: onda expansiva nítida con eco interior, líneas
+## radiales de «pop» y una nubecita festoneada. `k` avanza de 0 a 1 y todo se apaga solo.
+const POP_SHADER := """
+shader_type spatial;
+render_mode blend_mix, depth_draw_never, cull_disabled, shadows_disabled, unshaded;
+uniform float k = 1.0;
+uniform float turn = 0.0;
+uniform float power = 1.0;
+uniform vec3 tint : source_color = vec3(1.0, 0.6, 0.7);
+uniform vec3 puff : source_color = vec3(1.0, 0.95, 0.9);
+void fragment() {
+	vec2 p = (UV - 0.5) * 2.0;
+	float r = length(p);
+	float a = atan(p.y, p.x) + turn;
+	float e = 1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k);
+	float out_k = 1.0 - k;
+	// Onda: borde fino que se abre deprisa y se afila; el eco va por dentro, más tenue.
+	float R = mix(0.14, 0.62, e) * mix(0.8, 1.0, power);
+	float w = mix(0.075, 0.012, e);
+	float ring = 1.0 - smoothstep(w * 0.55, w, abs(r - R));
+	float echo = 1.0 - smoothstep(w * 0.3, w * 0.7, abs(r - R * 0.7));
+	// Doce rayos alternos (largo y corto) que nacen en la onda y se encogen hacia fuera.
+	float s = a / 6.2831853 * 12.0;
+	float id = floor(s);
+	float across = abs(fract(s) - 0.5) * 6.2831853 / 12.0 * r;
+	float len = mix(0.27, 0.16, mod(id, 2.0)) * power;
+	float from = R + 0.05 + 0.1 * e;
+	float along = (r - from) / max(len * (1.0 - 0.6 * e), 0.001);
+	float line = step(0.0, along) * step(along, 1.0)
+			* (1.0 - smoothstep(0.55, 1.0, across / (0.046 * (1.0 - along * 0.75) * (0.45 + out_k * 0.55))));
+	// Nubecita: contorno de lóbulos, translúcida y solo al principio.
+	float lobes = mix(0.14, 0.44, e) * (0.82 + 0.18 * abs(sin(a * 3.5)));
+	float cloud = (1.0 - smoothstep(lobes * 0.72, lobes, r)) * 0.42 * out_k * out_k;
+	float ink = clamp(ring + line, 0.0, 1.0);
+	float fade = 1.0 - smoothstep(0.55, 1.0, k);
+	ALBEDO = mix(puff, mix(tint, vec3(1.0), ring * 0.35 * out_k), clamp(ink + echo * 0.6, 0.0, 1.0));
+	ALPHA = clamp(max(max(ink * 0.95, echo * 0.4), cloud), 0.0, 1.0) * fade;
+}
+"""
+
 const STREAMS := 14
 ## Altura de la película de agua sobre el plato de ducha (House: plato a 1,2 cm).
 const TRAY_Y := 0.0175
 const ZZZ_COUNT := 3
 const ZZZ_PERIOD := 4.2  # segundos que tarda cada letra en nacer, subir y desvanecerse
 const TOWEL_W := 0.34
-const TERRY_SCALE := 0.042  # metros que cubre la textura del rizo
+const TERRY_SCALE := 0.024  # metros que cubre la textura del rizo (bucles de 3 mm)
+const POP_TIME := 0.42
 
 var sparkles: CPUParticles3D
 var splash: CPUParticles3D
@@ -91,6 +132,13 @@ var _zzz_t := 0.0
 var _zzz_k := 0.0  # 0 oculto … 1 visible (fundido de entrada y salida)
 var _zzz_on := false
 var _letters: Array[Label3D] = []
+## Humor de la última nalgada (lo fija Human.react_spank): elige colores y partículas.
+static var impact_mood := "shy"
+var _pop: MeshInstance3D
+var _pop_mat: ShaderMaterial
+var _pop_tw: Tween
+var _pop_bits: CPUParticles3D
+var _pop_bits_mat: StandardMaterial3D
 var _bath_t := 0.0  # segundos que quedan de «contexto de baño» desde la última llamada
 var _bath_wet := false  # ya ha corrido el agua en este baño
 var _bubble_auto := false
@@ -109,6 +157,7 @@ func _ready() -> void:
 	_build_zzz()
 	_build_towel()
 	_build_water()
+	_build_pop()
 	refresh_quality()
 
 
@@ -376,7 +425,8 @@ func _terry_mat(c: Color) -> StandardMaterial3D:
 
 
 ## Algodón anclado al objeto: la toalla se mueve con las manos y la trama va con ella. Sobre
-## el perfil "cotton" se pone el bucle del rizo (64 px), que a esta escala se lee mullido.
+## el perfil "cotton" se pone el bucle del rizo (64 px): bucle menudo y relieve suave, para que
+## se lea tejido y mullido, no empedrado.
 func _apply_terry(m: StandardMaterial3D) -> void:
 	Pbr.apply_std(m, "cotton", TERRY_SCALE, 1.0)
 	if not m.has_meta("terry_color"):
@@ -390,7 +440,7 @@ func _apply_terry(m: StandardMaterial3D) -> void:
 	m.uv1_scale = Vector3.ONE / TERRY_SCALE
 	m.normal_enabled = Pbr.full()
 	m.normal_texture = _terry_normal if Pbr.full() else null
-	m.normal_scale = 0.9
+	m.normal_scale = 0.42
 	m.roughness_texture = null
 	m.roughness = 0.94
 
@@ -415,7 +465,7 @@ static func _make_terry() -> void:
 	for y in px:
 		for x in px:
 			var h := hs[y * px + x]
-			var g := lerpf(0.8, 1.0, smoothstep(0.0, 0.75, h))
+			var g := lerpf(0.9, 1.0, smoothstep(0.0, 0.75, h))
 			alb.set_pixel(x, y, Color(g, g, g))
 			var dx := hs[y * px + (x + 1) % px] - hs[y * px + (x + px - 1) % px]
 			var dy := hs[((y + 1) % px) * px + x] - hs[((y + px - 1) % px) * px + x]
@@ -607,34 +657,163 @@ func burst_sparkles(at: Vector3) -> void:
 		_bubble_auto = true
 
 
-## Anillo rápido de impacto cómico (nalgada) con chispas según humor.
-func burst_impact(at: Vector3, angry := false) -> void:
-	var ring := MeshInstance3D.new()
-	var torus := TorusMesh.new()
-	torus.inner_radius = 0.04
-	torus.outer_radius = 0.065
-	torus.rings = 16
-	torus.ring_segments = 8
-	ring.mesh = torus
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.albedo_color = Color("ff4d4d") if angry else Color("ff94c2")
-	mat.albedo_color.a = 0.9
-	ring.material_override = mat
-	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(ring)
-	ring.global_position = at
-	ring.scale = Vector3.ONE * 0.4
+## Golpe cómico y sus partículas: nodos únicos creados al arrancar (sin tirones por compilar
+## el shader en pleno juego) que se reinician en cada impacto.
+func _build_pop() -> void:
+	var shader := Shader.new()
+	shader.code = POP_SHADER
+	_pop_mat = ShaderMaterial.new()
+	_pop_mat.shader = shader
+	_pop_mat.render_priority = 2
+	_pop = MeshInstance3D.new()
+	var q := QuadMesh.new()
+	q.size = Vector2(0.62, 0.62)
+	_pop.mesh = q
+	_pop.material_override = _pop_mat
+	_pop.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_pop.visible = false
+	add_child(_pop)
+	var p := CPUParticles3D.new()
+	var bit := QuadMesh.new()
+	bit.size = Vector2(0.05, 0.05)
+	_pop_bits_mat = StandardMaterial3D.new()
+	_pop_bits_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_pop_bits_mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	_pop_bits_mat.billboard_keep_scale = true
+	_pop_bits_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_pop_bits_mat.vertex_color_use_as_albedo = true
+	_pop_bits_mat.albedo_texture = pop_texture(5, 0.5)
+	_pop_bits_mat.render_priority = 3
+	bit.material = _pop_bits_mat
+	p.mesh = bit
+	p.one_shot = true
+	p.explosiveness = 0.95
+	p.emitting = false
+	p.lifetime_randomness = 0.3
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	p.emission_sphere_radius = 0.06
+	p.direction = Vector3.UP
+	p.spread = 95.0
+	p.angle_min = -40.0
+	p.angle_max = 40.0
+	# Aparecen de golpe y se encogen hasta desaparecer.
+	var shrink := Curve.new()
+	shrink.max_value = 1.2
+	shrink.add_point(Vector2(0.0, 0.5))
+	shrink.add_point(Vector2(0.12, 1.15))
+	shrink.add_point(Vector2(0.55, 0.9))
+	shrink.add_point(Vector2(1.0, 0.0))
+	p.scale_amount_curve = shrink
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(p)
+	_pop_bits = p
+
+
+## Impacto cómico (nalgada): onda, rayos de «pop» y partículas según el humor. Sin `mood`
+## explícito usa `impact_mood` (o "angry" si se pide).
+func burst_impact(at: Vector3, angry := false, mood := "") -> void:
+	var kind := mood if mood != "" else ("angry" if angry else impact_mood)
+	var tint := Color("ff7f96")
+	var puff := Color("fff1ea")
+	var power := 1.0
+	var bits: Array[Color] = [Color("fff0b0"), Color("ff9fae")]
+	var tex := pop_texture(5, 0.5)
+	var amount := 12
+	var life := 0.6
+	var speed := Vector2(0.55, 1.15)
+	var fall := -1.6
+	var spin := 160.0
+	match kind:
+		"angry":
+			# Chispas de cuatro puntas, rápidas y muy cortas.
+			tint = Color("ff4a32")
+			puff = Color("ffd9b8")
+			bits = [Color("ffd05a"), Color("ff3a1e")]
+			tex = pop_texture(4, 0.26)
+			amount = 16
+			life = 0.42
+			speed = Vector2(0.9, 1.9)
+			fall = -2.6
+			spin = 320.0
+		"tired":
+			# Pocas estrellas apagadas que se dejan caer.
+			tint = Color("9aa6c4")
+			puff = Color("e6e9f2")
+			power = 0.7
+			bits = [Color("c9cfe2"), Color("8a93b4")]
+			amount = 7
+			life = 0.8
+			speed = Vector2(0.2, 0.5)
+			fall = -0.9
+			spin = 50.0
+		"happy", "playful":
+			tint = Color("ffb02e")
+			puff = Color("fff6d8")
+			bits = [Color("fff3a0"), Color("ffa24a")]
+			amount = 14
+	_pop_mat.set_shader_parameter("tint", tint)
+	_pop_mat.set_shader_parameter("puff", puff)
+	_pop_mat.set_shader_parameter("power", power)
+	_pop_mat.set_shader_parameter("turn", randf() * TAU)
+	_pop_mat.set_shader_parameter("k", 0.0)
+	_pop.visible = true
+	_pop.global_position = at
 	var cam := get_viewport().get_camera_3d()
 	if cam:
-		ring.look_at(cam.global_position, Vector3.UP)
-		ring.rotate_object_local(Vector3.RIGHT, PI * 0.5)
-	var tw := create_tween()
-	tw.tween_property(ring, "scale", Vector3.ONE * 2.6, 0.36).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	tw.parallel().tween_property(mat, "albedo_color:a", 0.0, 0.42)
-	tw.tween_callback(ring.queue_free)
-	burst_sparkles(at)
+		# De cara a la cámara y unos centímetros por delante: el cuerpo no corta el dibujo.
+		var to_cam := (cam.global_position - at).normalized()
+		_pop.global_position = at + to_cam * 0.16
+		_pop.global_basis = cam.global_basis.orthonormalized()
+	if _pop_tw:
+		_pop_tw.kill()
+	_pop_tw = create_tween()
+	_pop_tw.tween_method(func(v: float) -> void: _pop_mat.set_shader_parameter("k", v), 0.0, 1.0, POP_TIME)
+	_pop_tw.tween_callback(_pop.hide)
+	_pop_bits_mat.albedo_texture = tex
+	_pop_bits.amount = maxi(4, int(amount * float(Graphics.q()["particles"])))
+	_pop_bits.lifetime = life
+	_pop_bits.initial_velocity_min = speed.x
+	_pop_bits.initial_velocity_max = speed.y
+	_pop_bits.gravity = Vector3(0, fall, 0)
+	_pop_bits.angular_velocity_min = -spin
+	_pop_bits.angular_velocity_max = spin
+	var last := bits[1]
+	_pop_bits.color_ramp = _ramp([0.0, 0.5, 1.0], [bits[0], last, Color(last.r, last.g, last.b, 0.0)])
+	_pop_bits.global_position = _pop.global_position
+	_pop_bits.restart()
+	_pop_bits.emitting = true
+
+
+static var _pop_tex := {}
+
+
+## Estrella blanca de `points` puntas (32 px) con contorno algo más oscuro; `inner` es el
+## radio de los valles (0,5 = estrella rolliza; 0,25 = chispa afilada). Se cachea.
+static func pop_texture(points: int, inner: float) -> ImageTexture:
+	if _pop_tex.has(points):
+		return _pop_tex[points]
+	var px := 32
+	var img := Image.create_empty(px, px, false, Image.FORMAT_RGBA8)
+	for y in px:
+		for x in px:
+			var p := Vector2((float(x) + 0.5) / px * 2.0 - 1.0, (float(y) + 0.5) / px * 2.0 - 1.0)
+			# Distancia con signo aproximada al borde recto entre una punta y un valle.
+			var sector := PI / float(points)
+			var a := absf(fposmod(p.angle() + PI * 0.5 + sector, sector * 2.0) - sector)
+			var q := Vector2(cos(a), sin(a)) * p.length()
+			var tip := Vector2(0.94, 0.0)
+			var valley := Vector2(cos(sector), sin(sector)) * 0.94 * inner
+			var n := (valley - tip).orthogonal().normalized()
+			var d := (q - tip).dot(n)
+			if (Vector2.ZERO - tip).dot(n) > 0.0:
+				d = -d
+			var cover := clampf(-d * px * 0.5 + 0.5, 0.0, 1.0)
+			var g := lerpf(0.72, 1.0, smoothstep(0.03, 0.14, -d))
+			img.set_pixel(x, y, Color(g, g, g, cover))
+	img.generate_mipmaps()
+	var t := ImageTexture.create_from_image(img)
+	_pop_tex[points] = t
+	return t
 
 
 ## Vapor en dos alturas: bocanadas altas junto a la cabeza y una bruma baja, más ancha y lenta.

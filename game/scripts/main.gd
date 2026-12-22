@@ -19,7 +19,7 @@ const TOUCH_SAY := {
 const ACTIVITY_ROOM := {"eat": "kitchen", "play": "patio", "bath": "bath", "sleep": "bedroom"}
 ## Encuadre del armario por pestaña (cada zona se encuadra en la mitad superior).
 const WR_SHOT := {"hair": "wr_face", "underwear": "wr_torso", "top": "wr_torso",
-	"accessories": "wr_torso", "colors": "wr_torso", "bottom": "wr_legs", "full_body": "wr_body",
+	"accessories": "wr_torso", "colors": "wr_body", "bottom": "wr_legs", "full_body": "wr_body",
 	"socks": "wr_feet", "footwear": "wr_feet"}
 const HOSPITAL_X := 40.0
 ## Tiempo mínimo fuera (s) para el bono de bienvenida.
@@ -98,6 +98,9 @@ var _scrub_snd := 0.0
 var _water_line := 9.0
 var _wet_goal := 0.0
 var _wr_yaw := 0.0
+## De dónde salió para probarse ropa: {"room", "pos"} (vacío fuera del armario).
+var _wr_home := {}
+var _wr_veil: ColorRect
 var _food_id := ""
 var _food_bites := 3
 var _path: Array[Vector3] = []
@@ -310,14 +313,28 @@ func _spawn_human(id: String) -> void:
 func _define_shots() -> void:
 	var h := human.height()
 	var eye := _stand_head_y
-	# El armario ocupa la zona inferior compacta (340 px): los pies y rodillas quedan libres.
-	cam.define_shot("wr_face", Vector3(0.0, eye + 0.04, 1.5), Vector3(0.0, eye - 0.10, 0.0), 38.0)
-	cam.define_shot("wr_torso", Vector3(0.0, h * 0.72, 2.35), Vector3(0.0, h * 0.56, 0.0), 40.0)
-	cam.define_shot("wr_legs", Vector3(0.0, h * 0.36, 2.45), Vector3(0.0, h * 0.25, 0.0), 40.0)
-	cam.define_shot("wr_feet", Vector3(0.0, 0.28, 1.55), Vector3(0.0, 0.05, 0.0), 38.0)
-	cam.define_shot("wr_body", Vector3(0.0, h * 0.56, 4.6), Vector3(0.0, h * 0.34, 0.0), 40.0)
 	cam.define_shot("living_wide", Vector3(0.0, 1.15, 4.9), Vector3(0.15, 0.88, -0.25), 48.0)
 	cam.define_shot("face", Vector3(0.28, eye + 0.12, 1.25), Vector3(0.0, eye + 0.02, 0.0), 38.0)
+
+
+## Planos del armario: cada zona entra entera entre la fila superior y el panel, sea cual
+## sea la proporción de la pantalla.
+func _define_wardrobe_shots() -> void:
+	var h := human.height()
+	var eye := _stand_head_y
+	var vh := get_viewport().get_visible_rect().size.y
+	var top := hud.top_ui_bottom() / vh + 0.015
+	# Recién abierto, el panel aún no tiene sitio (y = 0): se usa su alto nominal.
+	var panel_y := vh - WardrobePanel.HEIGHT - 24.0
+	var laid := hud.wardrobe_panel.get_global_rect().position.y
+	if hud.wardrobe_panel.visible and laid > vh * 0.5:
+		panel_y = minf(panel_y, laid)
+	var bottom := panel_y / vh - 0.015
+	cam.frame_zone("wr_face", eye - 0.24, h + 0.1, 0.4, top, bottom, 0.05, 38.0)
+	cam.frame_zone("wr_torso", h * 0.43, h + 0.08, 0.84, top, bottom)
+	cam.frame_zone("wr_legs", -0.04, h * 0.66, 0.8, top, bottom, 0.2)
+	cam.frame_zone("wr_feet", -0.08, 0.5, 0.62, top, bottom, 0.45, 38.0)
+	cam.frame_zone("wr_body", -0.06, h + 0.1, 0.9, top, bottom)
 
 
 func _place_in(id: String) -> void:
@@ -1147,10 +1164,12 @@ func open_pc() -> void:
 	# Sienta al personaje en la silla frente al escritorio (se ve en la mitad inferior bajo XP).
 	if room == "living":
 		var dx := House.room_x("living") + 1.48
-		human.position = Vector3(dx, 0.0, House.BACK_Z + 0.86)
 		# Vista 3/4: el monitor XP ocupa la mitad superior y la chica sentada la inferior.
-		human.set_yaw(PI * 0.78)
-		human.sit_seat = 0.46
+		# La silla está en (dx, BACK_Z + 0.86); los pies van ~0.37 m por delante de la pelvis.
+		var pc_yaw := PI * 0.78
+		human.position = Vector3(dx, 0.0, House.BACK_Z + 0.86) + Vector3(sin(pc_yaw), 0.0, cos(pc_yaw)) * 0.37
+		human.set_yaw(pc_yaw)
+		human.sit_seat = 0.58
 		human.sit = 1.0
 		# Cámara centrada en la X del escritorio: el monitor XP arriba y la chica sentada
 		# justo debajo, tecleando.
@@ -1167,11 +1186,12 @@ func open_tv() -> void:
 	_set_mode("tv")
 	# Sentada relajada en el sofá de la sala mirando la Smart TV (mitad superior).
 	if room == "living":
-		# Pelvis adelantada al borde del cojín (asiento z ∈ [BACK_Z+0.17, BACK_Z+0.93]): los
-		# muslos descansan sobre el cojín y las rodillas caen por el borde, sin hundirse.
-		human.position = Vector3(House.room_x("living") + 0.15, 0.0, House.BACK_Z + 0.72)
-		human.set_yaw(-0.55)
-		human.sit_seat = 0.43
+		# `position` son los pies (la pelvis queda ~0.4 m por detrás): van delante del canto
+		# del cojín (BACK_Z + 0.93, tapa a 0.46 m), así las rodillas doblan fuera y los muslos
+		# descansan encima sin atravesarlo.
+		human.position = Vector3(House.room_x("living") + 0.05, 0.0, House.BACK_Z + 1.1)
+		human.set_yaw(-0.35)
+		human.sit_seat = 0.57
 		human.sit = 1.0
 		cam.follow_x = House.room_x("living")
 		cam.define_shot("tv_sit", Vector3(0.15, 1.48, 1.95), Vector3(0.15, 1.44, -0.85), 48.0)
@@ -1727,24 +1747,74 @@ func _wake(msg: String) -> void:
 
 # --- Armario -------------------------------------------------------------------------------
 
+## Se prueba la ropa siempre en la Sala: delante del personaje no hay nada (ni mampara, ni
+## encimera, ni lluvia) y el cuarto queda libre alrededor. Al cerrar vuelve a donde estaba.
 func open_wardrobe() -> void:
-	if busy:
+	if busy or mode == "wardrobe":
 		return
+	_wr_home = {"room": room, "pos": human.position}
+	house.open_closet(room == "bedroom")
 	_set_mode("wardrobe")
 	human.set_pose(Human.Pose.IDLE)
 	wr_set = human.current_set
 	_wr_yaw = 0.0
-	house.open_closet(room == "bedroom")
+	cam.set_zoom(1.0)
+	_define_wardrobe_shots()
+	_wr_move("living", House.spot("living"))
 	hud.select_wardrobe_tab(hud.wardrobe_tab())
+	if str(_wr_home["room"]) != "living":
+		cam.set_shot(cam.shot, true)
 	_refresh_wardrobe()
+	_fit_wardrobe()
+
+
+## Con el HUD ya colocado, ajusta los planos a la franja libre real.
+func _fit_wardrobe() -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if mode == "wardrobe":
+		_define_wardrobe_shots()
+
+
+## Cambia de cuarto sin recorrer la casa: corte de cámara bajo un velo oscuro que se disipa.
+func _wr_move(id: String, pos: Vector3) -> void:
+	var cut := room != id
+	room = id
+	human.position = pos
+	human.set_yaw(0.0)
+	_update_room_bar()
+	if not cut:
+		return
+	cam.follow_x = House.room_x(id)
+	if _wr_veil == null:
+		var layer := CanvasLayer.new()
+		layer.layer = 9  # entre la escena y el HUD
+		add_child(layer)
+		_wr_veil = ColorRect.new()
+		_wr_veil.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_wr_veil.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		layer.add_child(_wr_veil)
+	_wr_veil.color = Color(0.03, 0.04, 0.06, 1.0)
+	_wr_veil.visible = true
+	var tw := create_tween()
+	tw.tween_property(_wr_veil, "color:a", 0.0, 0.45).set_trans(Tween.TRANS_SINE)
+	tw.tween_callback(_wr_veil.hide)
 
 
 func close_wardrobe() -> void:
 	human.set_yaw(0.0)
 	house.open_closet(false)
+	cam.set_zoom(1.0)
 	# Se queda con el conjunto elegido (calle, bañador, pijama o ropa interior).
 	styles[character_id] = human.style.duplicate(true)
+	var home := str(_wr_home.get("room", room))
+	var cut := home != room
+	if not _wr_home.is_empty():
+		_wr_move(home, _wr_home["pos"])
+		_wr_home = {}
 	_set_mode("main")
+	if cut:
+		cam.set_shot(cam.shot, true)
 	save()
 
 
@@ -1760,7 +1830,7 @@ func _wr_state() -> Dictionary:
 		else:
 			worn_slot[slot] = []
 	return {"gender": human.gender, "name": _name(), "character": character_id, "set": wr_set,
-		"style": human.style, "worn": Wardrobe.resolve(st), "worn_slot": worn_slot, "colors": st.get("colors", {})}
+		"style": human.style, "worn": Wardrobe.resolve(st), "worn_slot": worn_slot, "colors": st.get("colors", {}), "zoom": cam.zoom}
 
 
 func _refresh_wardrobe() -> void:
@@ -1785,19 +1855,28 @@ func _on_wardrobe(kind: String, value: Variant) -> void:
 			close_wardrobe()
 			return
 		"tab":
+			cam.set_zoom(1.0)
 			cam.set_shot(WR_SHOT.get(str(value), "wr_body"))
+			_refresh_wardrobe()
+			return
+		"zoom":
+			cam.set_zoom(cam.zoom + float(value))
+			_refresh_wardrobe()
 			return
 		"set":
 			wr_set = str(value)
 			human.wear_set(wr_set)
+			cam.set_shot("wr_body")  # cambia todo el conjunto: cuerpo entero
 		"equip":
 			var id := str(value)
 			_edit_set(func(st: Dictionary) -> Dictionary: return Wardrobe.equip(st, id))
+			cam.set_shot(WR_SHOT.get(str(Wardrobe.item(id).get("slot", "")), "wr_body"))
 		"clear_slot":
 			var slot := str(value)
 			_edit_set(func(st: Dictionary) -> Dictionary:
 				st[slot] = [] if slot == "accessories" else ""
 				return st)
+			cam.set_shot(WR_SHOT.get(slot, "wr_body"))
 		"random":
 			_surprise_outfit()
 		"hair", "hair_color":
@@ -2050,6 +2129,9 @@ func _fit_camera() -> void:
 	await get_tree().process_frame
 	if mode == "intro":
 		return  # sin barras visibles; se encuadra al terminar la bienvenida
+	if mode == "wardrobe":
+		_define_wardrobe_shots()
+		return
 	var h := get_viewport().get_visible_rect().size.y
 	var bottom := hud.action_bar.get_global_rect().position.y if hud.action_bar.visible else h * 0.72
 	for extra: Control in [hud.room_bar, hud.living_bar, hud.plant_bar]:
