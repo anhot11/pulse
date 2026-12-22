@@ -12,24 +12,35 @@ uniform float flash = 0.0;
 uniform float sky_bottom = 0.0;
 uniform float sky_top = 4.6;
 
+// Hash sin sin(): fract(sin(x) * 43758) pierde precisión en Mali con argumentos grandes
+// (bloques y bandas en las nubes). Mismo hash12 que la tela.
 float sky_hash(vec2 p) {
-	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
 }
 
+// Ruido de valor con red periódica de 256 celdas: el desplazamiento del viento se puede
+// envolver sin saltos y los argumentos nunca crecen hasta perder precisión.
 float sky_noise(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	float a = sky_hash(i);
-	float b = sky_hash(i + vec2(1.0, 0.0));
-	float c = sky_hash(i + vec2(0.0, 1.0));
-	float d = sky_hash(i + vec2(1.0, 1.0));
-	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+	vec2 i0 = mod(i, 256.0);
+	vec2 i1 = mod(i + 1.0, 256.0);
+	float a = sky_hash(i0);
+	float b = sky_hash(vec2(i1.x, i0.y));
+	float c = sky_hash(vec2(i0.x, i1.y));
+	float d = sky_hash(i1);
+	return clamp(mix(mix(a, b, f.x), mix(c, d, f.x), f.y), 0.0, 1.0);
 }
 
 float clouds(vec2 p, float t, float freq, out float raw_n) {
-	vec2 q = vec2(p.x * freq + t * 0.055, p.y * (freq * 1.15));
-	float n = sky_noise(q) * 0.58 + sky_noise(q * 2.2 + vec2(4.2, 1.7)) * 0.28 + sky_noise(q * 4.5) * 0.14;
+	float tx = t * 0.055;
+	vec2 q = vec2(p.x * freq, p.y * (freq * 1.15));
+	float n = sky_noise(q + vec2(mod(tx, 256.0), 0.0)) * 0.58
+			+ sky_noise(q * 2.2 + vec2(4.2 + mod(tx * 2.2, 256.0), 1.7)) * 0.28
+			+ sky_noise(q * 4.5 + vec2(mod(tx * 4.5, 256.0), 0.0)) * 0.14;
 	raw_n = n;
 	return smoothstep(0.36, 0.63, n);
 }
@@ -60,9 +71,16 @@ void fragment() {
 	float span = max(sky_top - sky_bottom, 0.01);
 	bool is_win = span < 4.0;
 	float k = clamp((wp.y - sky_bottom) / span, 0.0, 1.0);
-	vec3 c = mix(bottom_color, top_color, pow(k, 0.85));
+	vec3 c = mix(bottom_color, top_color, pow(max(k, 0.0), 0.85));
 	float luma = dot(top_color, vec3(0.299, 0.587, 0.114));
 	float night_amt = clamp(1.0 - luma * 3.0, 0.0, 1.0);
+	// Atardecer: el horizonte cálido (rojo > azul) tiñe el halo del sol y la bruma.
+	float warm = clamp((bottom_color.r - bottom_color.b) * 2.5, 0.0, 1.0) * (1.0 - night_amt);
+	// Bruma luminosa pegada al horizonte: transición suave cielo-tierra (de día y al
+	// atardecer; de noche casi nada).
+	float haze = (1.0 - smoothstep(0.0, is_win ? 0.42 : 0.3, k)) * (1.0 - night_amt * 0.85);
+	vec3 haze_col = mix(bottom_color * 1.05 + vec3(0.03), vec3(1.0, 0.78, 0.55), warm * 0.6);
+	c = mix(c, min(haze_col, vec3(1.0)), haze * 0.28);
 	vec2 p = vec2(wp.x + wp.z * 0.25, wp.y);
 
 	// Nubes bien definidas (mayor frecuencia en ventanas interiores de ~1 m).
@@ -81,9 +99,14 @@ void fragment() {
 		float d_orb = length(vec2(ox, k - (is_win ? 0.68 : 0.52)));
 		if (night_amt < 0.3) {
 			float sun_disc = smoothstep(0.16, 0.05, d_orb);
-			float sun_halo = smoothstep(0.5, 0.0, d_orb);
-			c = mix(c, vec3(1.0, 0.95, 0.74), sun_halo * 0.32 * (1.0 - rain * 2.0));
-			c = mix(c, vec3(1.0, 0.98, 0.88), sun_disc * 0.92 * (1.0 - rain * 2.0));
+			// Halo en dos capas (núcleo y corona amplia) que se apaga antes del salto de
+			// fract() en el borde de cada repetición: sin cortes.
+			float fade = 1.0 - smoothstep(0.26, 0.4, d_orb);
+			float sun_halo = (exp(-d_orb * d_orb * 14.0) * 0.75 + exp(-d_orb * 4.5) * 0.25) * fade;
+			vec3 halo_col = mix(vec3(1.0, 0.95, 0.76), vec3(1.0, 0.66, 0.38), warm);
+			float sun_k = clamp(1.0 - rain * 2.0, 0.0, 1.0);
+			c = mix(c, halo_col, clamp(sun_halo * (0.34 + 0.16 * warm), 0.0, 1.0) * sun_k);
+			c = mix(c, mix(vec3(1.0, 0.98, 0.88), vec3(1.0, 0.86, 0.62), warm), sun_disc * 0.92 * sun_k);
 		} else {
 			float moon = smoothstep(0.12, 0.06, d_orb);
 			c = mix(c, vec3(0.95, 0.96, 0.88), moon * night_amt * (1.0 - rain * 2.0));

@@ -25,12 +25,22 @@ void fragment() {
 	vec3 c = t.rgb;
 	if (!natural) {
 		vec3 s = pow(max(t.rgb, vec3(0.0)), vec3(1.0 / 2.2));
-		float ratio = clamp(dot(s, vec3(0.299, 0.587, 0.114)) / lum_ref, 0.0, 2.2);
-		c = hair_color.rgb * pow(ratio, 2.2);
+		float ratio = clamp(dot(s, vec3(0.299, 0.587, 0.114)) / max(lum_ref, 1e-3), 0.0, 2.2);
+		float lr = pow(ratio, 2.2);
+		// Hombro suave en las luces: antes llegaba a ×5,7 el color elegido y los mechones
+		// claros (rubio, dorado) se quemaban a amarillo/blanco con luz directa.
+		lr = lr <= 1.0 ? lr : 1.0 + 0.6 * (lr - 1.0) / (lr + 0.5);
+		c = hair_color.rgb * lr;
 	}
+	// Albedo acotado conservando el tono: el pelo más claro nunca pasa de ~0,86.
+	float mx = max(max(c.r, c.g), c.b);
+	c *= min(1.0, 0.86 / max(mx, 1e-4));
 	ALBEDO = c;
-	ROUGHNESS = rough;
-	SPECULAR = spec;
+	// Brillo sedoso contenido: las puntas finas (alfa bajo) reflejan menos y el brillo
+	// nunca llega a espejo aunque se configure una rugosidad baja.
+	float tip = smoothstep(0.15, 0.85, t.a);
+	ROUGHNESS = clamp(max(rough, 0.42) + 0.12 * (1.0 - tip), 0.0, 1.0);
+	SPECULAR = clamp(spec, 0.0, 0.5) * mix(0.55, 1.0, tip);
 	ALPHA = t.a;
 #ifndef BLEND
 	ALPHA_SCISSOR_THRESHOLD = scissor;

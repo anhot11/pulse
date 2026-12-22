@@ -66,6 +66,11 @@ var _reflex_best := 0
 var _reflex_lbl: Label
 ## Pista de Media Player sonando (bucle dance_beat).
 var _track_on := false
+## Minijuego «Pulse Brick» de la app Juegos (se recrea al abrir la app).
+var _brick: BrickGame
+var _brick_btn: Button
+var _brick_lbl: Label
+var _brick_best := 0
 
 
 func _ready() -> void:
@@ -201,6 +206,7 @@ func _ready() -> void:
 	xbtn.add_theme_color_override("font_color", Color.WHITE)
 	xbtn.add_theme_font_size_override("font_size", 18)
 	xbtn.pressed.connect(func() -> void:
+		_stop_brick()
 		_app = ""
 		_window.visible = false
 		_desktop.visible = true)
@@ -248,6 +254,7 @@ func _ready() -> void:
 	start_b.add_theme_color_override("font_color", Color.WHITE)
 	start_b.add_theme_font_size_override("font_size", 21)
 	start_b.pressed.connect(func() -> void:
+		_stop_brick()
 		_app = ""
 		_window.visible = false
 		_desktop.visible = true)
@@ -293,6 +300,7 @@ func _ready() -> void:
 	off.add_theme_font_size_override("font_size", 18)
 	off.pressed.connect(func() -> void:
 		stop_track()
+		_stop_brick()
 		closed.emit())
 	brow.add_child(off)
 	bar.add_child(brow)
@@ -306,12 +314,18 @@ func open(coins: int, owned: Array) -> void:
 	_owned.clear()
 	for x in owned:
 		_owned.append(str(x))
+	_stop_brick()
 	_app = ""
 	_window.visible = false
 	_desktop.visible = true
 	_refresh_tray()
 	visible = true
 	Sfx.play("xp_startup", -3.0)
+
+
+## Detiene el minijuego Pulse Brick (al cerrar la PC desde fuera, p. ej. close_immersive).
+func stop_games() -> void:
+	_stop_brick()
 
 
 ## Detiene la pista del Media Player (al salir de la PC o lanzar otro juego).
@@ -344,6 +358,7 @@ func _refresh_tray() -> void:
 
 
 func _open_app(aid: String) -> void:
+	_stop_brick()
 	if aid == "slots":
 		stop_track()
 		launch_game.emit("slots")
@@ -428,6 +443,30 @@ func _fill_shop() -> void:
 
 
 func _fill_games() -> void:
+	# «Pulse Brick»: arcade jugable de verdad dentro de la ventana XP.
+	_add_card("Pulse Brick", "Rompe-ladrillos: arrastra la paleta. +$1 cada 4 ladrillos, +$6 al despejar.")
+	_brick = BrickGame.new()
+	_brick.custom_minimum_size = Vector2(0, 290)
+	_brick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_brick.best = _brick_best
+	_brick.reward.connect(func(amount: int, msg: String) -> void: earned_coins.emit(amount, msg))
+	_brick.state_changed.connect(func(_st: String) -> void: _update_brick_ui())
+	_win_body.add_child(_brick)
+	var brow := HBoxContainer.new()
+	brow.add_theme_constant_override("separation", 8)
+	_brick_btn = UiKit.chip("Jugar", true, func() -> void:
+		if _brick and is_instance_valid(_brick):
+			_brick.start_game(), XP_GREEN)
+	_brick_btn.add_theme_font_size_override("font_size", 18)
+	brow.add_child(_brick_btn)
+	_brick_lbl = UiKit.small("")
+	_brick_lbl.add_theme_font_size_override("font_size", 18)
+	_brick_lbl.add_theme_color_override("font_color", Color("333333"))
+	_brick_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_brick_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	brow.add_child(_brick_lbl)
+	_win_body.add_child(brow)
+	_update_brick_ui()
 	_add_card("Tragaperras JACKPOT", "Máquina arcade real con palanca y packs Día/Noche.")
 	_win_body.add_child(UiKit.chip("Abrir Tragaperras", true, func() -> void:
 		stop_track()
@@ -476,3 +515,407 @@ func _add_card(title: String, desc: String) -> void:
 	vb.add_child(d)
 	card.add_child(vb)
 	_win_body.add_child(card)
+
+
+func _stop_brick() -> void:
+	if _brick and is_instance_valid(_brick):
+		_brick.stop_game()
+
+
+func _update_brick_ui() -> void:
+	if _brick == null or not is_instance_valid(_brick):
+		return
+	_brick_best = maxi(_brick_best, _brick.best)
+	if _brick_btn and is_instance_valid(_brick_btn):
+		_brick_btn.text = "Jugar" if _brick.state == "idle" else "Reiniciar"
+	if _brick_lbl and is_instance_valid(_brick_lbl):
+		_brick_lbl.text = "Récord Pulse Brick: %d" % _brick_best
+
+
+## «Pulse Brick»: rompe-ladrillos 2D compacto que cabe dentro de la ventana XP.
+## Paleta por toque/arrastre horizontal (o ratón / flechas en escritorio), colisión exacta
+## círculo-vs-AABB con normal de mínima penetración (o radial en las esquinas) y ángulo
+## de salida según el punto de impacto en la paleta. 3 filas x 6 columnas, 3 vidas.
+class BrickGame extends Control:
+	signal reward(amount: int, msg: String)
+	signal state_changed(state: String)
+
+	const COLS := 6
+	const ROWS := 3
+	const HUD_H := 30.0
+	const MARGIN := 10.0
+	const GAP := 5.0
+	const BALL_R := 7.0
+	const PADDLE_H := 12.0
+	const PADDLE_BOTTOM := 22.0
+	## Ángulo máximo de salida respecto a la vertical al golpear el borde de la paleta (~62°).
+	const MAX_BOUNCE := 1.08
+	const LIVES := 3
+	const SERVE_AUTO := 1.3
+	const ROW_COLORS := [Color("ff5f6d"), Color("ffb347"), Color("4fd18b")]
+	const BG := Color("0b1530")
+
+	var best := 0
+	## idle (sin partida), serve (pelota en la paleta), play, clear (nivel despejado), over.
+	var state := "idle"
+	var score := 0
+	var lives := LIVES
+	var level := 1
+	var broken_total := 0
+	var _alive: Array[bool] = []
+	var _flash: Array[float] = []
+	var _ball := Vector2.ZERO
+	var _vel := Vector2.ZERO
+	var _speed := 300.0
+	var _paddle_x := -1.0
+	var _target_x := -1.0
+	var _state_t := 0.0
+	var _parts: Array[Dictionary] = []
+	var _trail: Array[Vector2] = []
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		focus_mode = Control.FOCUS_NONE
+		clip_contents = true
+		_reset_bricks()
+
+	func start_game() -> void:
+		score = 0
+		lives = LIVES
+		level = 1
+		broken_total = 0
+		_parts.clear()
+		_reset_bricks()
+		_serve()
+		Sfx.play("click_soft")
+		state_changed.emit(state)
+
+	## Detiene la partida (ventana o PC cerrada): queda en reposo sin procesar física.
+	func stop_game() -> void:
+		if state != "idle":
+			state = "idle"
+			_vel = Vector2.ZERO
+			_state_t = 0.0
+			state_changed.emit(state)
+		queue_redraw()
+
+	func _reset_bricks() -> void:
+		_alive.clear()
+		_flash.clear()
+		for i in COLS * ROWS:
+			_alive.append(true)
+			_flash.append(0.0)
+
+	func _paddle_w() -> float:
+		return clampf(size.x * 0.2, 70.0, 140.0)
+
+	func _paddle_y() -> float:
+		return size.y - PADDLE_BOTTOM
+
+	func _brick_h() -> float:
+		return clampf(size.y * 0.065, 14.0, 24.0)
+
+	func _brick_rect(idx: int) -> Rect2:
+		var col := idx % COLS
+		var row := floori(float(idx) / COLS)
+		var bw := (size.x - MARGIN * 2.0 - GAP * (COLS - 1)) / COLS
+		var bh := _brick_h()
+		return Rect2(MARGIN + col * (bw + GAP), HUD_H + 10.0 + row * (bh + GAP), bw, bh)
+
+	func _base_speed() -> float:
+		return clampf(size.y * 1.05, 240.0, 480.0) * (1.0 + 0.1 * (level - 1))
+
+	func _serve() -> void:
+		state = "serve"
+		_state_t = 0.0
+		_vel = Vector2.ZERO
+		_trail.clear()
+		if _paddle_x < 0.0:
+			_paddle_x = size.x * 0.5
+			_target_x = _paddle_x
+		_ball = Vector2(_paddle_x, _paddle_y() - BALL_R - 1.0)
+
+	func _launch() -> void:
+		_speed = _base_speed()
+		var a := randf_range(-0.35, 0.35)
+		_vel = Vector2(sin(a), -cos(a)) * _speed
+		state = "play"
+		_state_t = 0.0
+		Sfx.play("ball", -4.0, 1.25)
+		state_changed.emit(state)
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+				_pointer(mb.position.x, true)
+			accept_event()
+		elif event is InputEventMouseMotion:
+			_pointer((event as InputEventMouseMotion).position.x, false)
+			accept_event()
+		elif event is InputEventScreenTouch:
+			var st := event as InputEventScreenTouch
+			if st.pressed:
+				_pointer(st.position.x, true)
+			accept_event()
+		elif event is InputEventScreenDrag:
+			_pointer((event as InputEventScreenDrag).position.x, false)
+			accept_event()
+
+	func _pointer(x: float, pressed: bool) -> void:
+		_target_x = x
+		if not pressed:
+			return
+		if state == "serve":
+			_launch()
+		elif (state == "idle" or state == "over") and _state_t > 0.8:
+			start_game()
+
+	func _process(delta: float) -> void:
+		if not is_visible_in_tree() or size.x < 40.0 or size.y < 80.0:
+			return
+		var dt := minf(delta, 0.05)
+		_state_t += dt
+		# Teclado en escritorio (flechas / A-D).
+		var kdir := 0.0
+		if Input.is_key_pressed(KEY_LEFT) or Input.is_key_pressed(KEY_A):
+			kdir -= 1.0
+		if Input.is_key_pressed(KEY_RIGHT) or Input.is_key_pressed(KEY_D):
+			kdir += 1.0
+		if _paddle_x < 0.0:
+			_paddle_x = size.x * 0.5
+			_target_x = _paddle_x
+		if kdir != 0.0:
+			_target_x = _paddle_x + kdir * 40.0
+		var half := _paddle_w() * 0.5
+		_target_x = clampf(_target_x, half, size.x - half)
+		# Seguimiento suave pero muy rápido (crítico ≈ 40 ms): responde al dedo sin tirones.
+		_paddle_x = lerpf(_paddle_x, _target_x, 1.0 - exp(-28.0 * dt))
+		_paddle_x = clampf(_paddle_x, half, size.x - half)
+		for i in _flash.size():
+			_flash[i] = maxf(0.0, _flash[i] - dt * 4.0)
+		_update_parts(dt)
+		match state:
+			"serve":
+				_ball = Vector2(_paddle_x, _paddle_y() - BALL_R - 1.0)
+				if _state_t > SERVE_AUTO:
+					_launch()
+			"play":
+				# Subpasos: la pelota nunca avanza más de medio radio por paso (sin túneles).
+				var steps := clampi(ceili(_speed * dt / (BALL_R * 0.5)), 1, 24)
+				var h := dt / float(steps)
+				for _i in steps:
+					if state != "play":
+						break
+					_step(h)
+				_trail.push_front(_ball)
+				if _trail.size() > 5:
+					_trail.pop_back()
+			"clear":
+				if _state_t > 1.4:
+					level += 1
+					_reset_bricks()
+					_serve()
+					state_changed.emit(state)
+		queue_redraw()
+
+	func _step(h: float) -> void:
+		_ball += _vel * h
+		# Paredes y techo (la franja del marcador hace de techo).
+		if _ball.x < BALL_R:
+			_ball.x = BALL_R
+			_vel.x = absf(_vel.x)
+		elif _ball.x > size.x - BALL_R:
+			_ball.x = size.x - BALL_R
+			_vel.x = -absf(_vel.x)
+		if _ball.y < HUD_H + BALL_R:
+			_ball.y = HUD_H + BALL_R
+			_vel.y = absf(_vel.y)
+		# Fondo: se pierde una vida.
+		if _ball.y > size.y + BALL_R:
+			lives -= 1
+			Sfx.play("ball", -2.0, 0.7)
+			if lives <= 0:
+				state = "over"
+				_state_t = 0.0
+				best = maxi(best, score)
+				state_changed.emit(state)
+			else:
+				_serve()
+			return
+		# Paleta: el ángulo de salida depende del punto de impacto (centro = vertical).
+		var pw := _paddle_w()
+		var prect := Rect2(_paddle_x - pw * 0.5, _paddle_y(), pw, PADDLE_H)
+		var pc := _circle_vs_rect(_ball, BALL_R, prect)
+		if not pc.is_empty() and _vel.y > 0.0:
+			var n: Vector2 = pc["n"]
+			if n.y < -0.3:
+				var u := clampf((_ball.x - _paddle_x) / (pw * 0.5), -1.0, 1.0)
+				var ang := u * MAX_BOUNCE
+				_vel = Vector2(sin(ang), -cos(ang)) * _speed
+				_ball.y = prect.position.y - BALL_R - 0.5
+				Sfx.play("ball", -5.0, 1.15 + absf(u) * 0.15)
+			else:
+				_resolve(pc)
+		# Ladrillos: como mucho uno por subpaso (evita doble reflexión en las juntas).
+		for i in _alive.size():
+			if not _alive[i]:
+				continue
+			var bc := _circle_vs_rect(_ball, BALL_R, _brick_rect(i))
+			if bc.is_empty():
+				continue
+			_resolve(bc)
+			_break_brick(i)
+			break
+		_keep_vertical()
+
+	## Evita trayectorias casi horizontales eternas tras rebotes de esquina: al menos un
+	## 30 % de la rapidez es vertical (conservando el módulo).
+	func _keep_vertical() -> void:
+		if _vel == Vector2.ZERO:
+			return
+		var min_vy := _speed * 0.3
+		if absf(_vel.y) < min_vy:
+			_vel.y = min_vy if _vel.y >= 0.0 else -min_vy
+			_vel = _vel.normalized() * _speed
+
+	## Saca la pelota a lo largo de la normal y refleja la velocidad (v' = v - 2(v·n)n)
+	## solo si se acercaba a la superficie.
+	func _resolve(col: Dictionary) -> void:
+		var n: Vector2 = col["n"]
+		var pen: float = col["pen"]
+		_ball += n * (pen + 0.01)
+		var vn := _vel.dot(n)
+		if vn < 0.0:
+			_vel -= n * (2.0 * vn)
+
+	## Colisión círculo-vs-AABB exacta. Devuelve {} si no hay contacto, o {"n", "pen"}:
+	## en las esquinas la normal es radial (punto más cercano); en las caras, el eje de
+	## mínima penetración.
+	func _circle_vs_rect(c: Vector2, r: float, rect: Rect2) -> Dictionary:
+		var q := Vector2(clampf(c.x, rect.position.x, rect.end.x), clampf(c.y, rect.position.y, rect.end.y))
+		var d := c - q
+		var dist2 := d.length_squared()
+		if dist2 > r * r:
+			return {}
+		var center := rect.get_center()
+		var half := rect.size * 0.5
+		var off := c - center
+		var in_x := absf(off.x) <= half.x
+		var in_y := absf(off.y) <= half.y
+		if not in_x and not in_y and dist2 > 0.000001:
+			var dist := sqrt(dist2)
+			return {"n": d / dist, "pen": r - dist}
+		var ox := half.x + r - absf(off.x)
+		var oy := half.y + r - absf(off.y)
+		if ox < oy:
+			return {"n": Vector2(1.0 if off.x >= 0.0 else -1.0, 0.0), "pen": ox}
+		return {"n": Vector2(0.0, 1.0 if off.y >= 0.0 else -1.0), "pen": oy}
+
+	func _break_brick(i: int) -> void:
+		_alive[i] = false
+		_flash[i] = 1.0
+		var row := floori(float(i) / COLS)
+		score += 10 + 5 * (ROWS - 1 - row)
+		best = maxi(best, score)
+		broken_total += 1
+		var rect := _brick_rect(i)
+		var col: Color = ROW_COLORS[row % ROW_COLORS.size()]
+		for _k in 9:
+			_parts.append({"p": rect.get_center() + Vector2(randf_range(-rect.size.x, rect.size.x) * 0.4, randf_range(-4.0, 4.0)),
+				"v": Vector2(randf_range(-110.0, 110.0), randf_range(-150.0, 30.0)), "life": randf_range(0.35, 0.6), "c": col})
+		# Cada ladrillo acelera un poco la pelota (tope +45%).
+		_speed = minf(_speed * 1.015, _base_speed() * 1.45)
+		if _vel.length_squared() > 0.0:
+			_vel = _vel.normalized() * _speed
+		Sfx.play("ball", -6.0, 1.0 + 0.12 * (ROWS - 1 - row))
+		if not _alive.has(true):
+			state = "clear"
+			_state_t = 0.0
+			Sfx.play("slot_win", -1.0)
+			reward.emit(6, "¡Pulse Brick despejado! +$6")
+			state_changed.emit(state)
+		elif broken_total % 4 == 0:
+			Sfx.play("coin", -3.0)
+			reward.emit(1, "¡%d ladrillos! +$1" % broken_total)
+
+	func _update_parts(dt: float) -> void:
+		if _parts.is_empty():
+			return
+		var keep: Array[Dictionary] = []
+		for pt: Dictionary in _parts:
+			var life: float = float(pt["life"]) - dt
+			if life <= 0.0:
+				continue
+			var v: Vector2 = pt["v"]
+			v.y += 420.0 * dt
+			var p: Vector2 = pt["p"]
+			pt["p"] = p + v * dt
+			pt["v"] = v
+			pt["life"] = life
+			keep.append(pt)
+		_parts = keep
+
+	func _draw() -> void:
+		var w := size.x
+		var hgt := size.y
+		draw_rect(Rect2(Vector2.ZERO, size), BG)
+		# Degradado vertical suave y rejilla tenue tipo arcade.
+		for k in 6:
+			draw_rect(Rect2(0.0, hgt * k / 6.0, w, hgt / 6.0), Color(0.15, 0.3, 0.75, 0.025 * k))
+		for gx in range(1, 8):
+			draw_line(Vector2(w * gx / 8.0, HUD_H), Vector2(w * gx / 8.0, hgt), Color(1, 1, 1, 0.03), 1.0)
+		var font := get_theme_default_font()
+		# Marcador.
+		draw_rect(Rect2(0.0, 0.0, w, HUD_H), Color(0.0, 0.0, 0.0, 0.4))
+		draw_string(font, Vector2(8.0, 21.0), "Puntos %d" % score, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color("ffe66d"))
+		draw_string(font, Vector2(0.0, 21.0), "Nivel %d · Récord %d" % [level, best], HORIZONTAL_ALIGNMENT_CENTER, w, 15, Color("dce9ff"))
+		for l in LIVES:
+			var on := l < lives
+			draw_circle(Vector2(w - 16.0 - l * 18.0, HUD_H * 0.5), 6.0, Color("ff5f6d") if on else Color(1, 1, 1, 0.15))
+		# Ladrillos con brillo superior y destello al romperse.
+		for i in _alive.size():
+			var rect := _brick_rect(i)
+			var row := floori(float(i) / COLS)
+			var col: Color = ROW_COLORS[row % ROW_COLORS.size()]
+			if _alive[i]:
+				draw_rect(rect, col)
+				draw_rect(Rect2(rect.position, Vector2(rect.size.x, rect.size.y * 0.32)), col.lightened(0.35))
+				draw_rect(Rect2(rect.position + Vector2(0.0, rect.size.y - 2.0), Vector2(rect.size.x, 2.0)), col.darkened(0.35))
+			elif _flash[i] > 0.0:
+				var f: float = _flash[i]
+				draw_rect(rect.grow(4.0 * (1.0 - f)), Color(1.0, 1.0, 1.0, 0.5 * f), false, 2.0)
+		for pt: Dictionary in _parts:
+			var c: Color = pt["c"]
+			c.a = clampf(float(pt["life"]) * 2.0, 0.0, 1.0)
+			var pp: Vector2 = pt["p"]
+			draw_rect(Rect2(pp - Vector2(2.5, 2.5), Vector2(5.0, 5.0)), c)
+		# Paleta biselada estilo XP.
+		var pw := _paddle_w()
+		var px := _paddle_x if _paddle_x >= 0.0 else w * 0.5
+		var prect := Rect2(px - pw * 0.5, _paddle_y(), pw, PADDLE_H)
+		draw_rect(Rect2(prect.position + Vector2(PADDLE_H * 0.5, 0.0), Vector2(pw - PADDLE_H, PADDLE_H)), Color("3b84f0"))
+		draw_circle(prect.position + Vector2(PADDLE_H * 0.5, PADDLE_H * 0.5), PADDLE_H * 0.5, Color("3b84f0"))
+		draw_circle(prect.position + Vector2(pw - PADDLE_H * 0.5, PADDLE_H * 0.5), PADDLE_H * 0.5, Color("3b84f0"))
+		draw_rect(Rect2(prect.position + Vector2(PADDLE_H * 0.5, 2.0), Vector2(pw - PADDLE_H, 3.0)), Color(1, 1, 1, 0.55))
+		# Pelota con estela.
+		if state == "serve" or state == "play":
+			for k in _trail.size():
+				draw_circle(_trail[k], BALL_R * (1.0 - 0.15 * k), Color(1.0, 0.95, 0.7, 0.18 - 0.03 * k))
+			draw_circle(_ball, BALL_R, Color.WHITE)
+			draw_circle(_ball + Vector2(-2.0, -2.0), BALL_R * 0.35, Color(1, 1, 1, 0.9))
+		# Mensajes de estado.
+		var msg := ""
+		match state:
+			"idle":
+				msg = "Pulse Brick · Toca JUGAR"
+			"serve":
+				msg = "Arrastra la paleta · toca para sacar" if score == 0 and level == 1 else ""
+			"clear":
+				msg = "¡Nivel despejado! +$6"
+			"over":
+				msg = "¡Fin! %d puntos · Reiniciar" % score
+		if msg != "":
+			var my := hgt * 0.62
+			draw_rect(Rect2(0.0, my - 24.0, w, 34.0), Color(0.0, 0.0, 0.0, 0.45))
+			draw_string(font, Vector2(0.0, my), msg, HORIZONTAL_ALIGNMENT_CENTER, w, 18, Color.WHITE)

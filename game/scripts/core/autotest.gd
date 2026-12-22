@@ -187,6 +187,9 @@ func _run() -> void:
 	var b_screen: Vector2 = main.cam.unproject_position(ball.global_position + ball.pos)
 	if not ball.try_tap(b_screen, main.cam):
 		_fail("try_tap no acierta al tocar la pelota en el patio")
+	elif ball.combo < 1:
+		_fail("un toque centrado en la pelota no suma combo (%d)" % ball.combo)
+	_metrics["ball_best"] = ball.best_score
 	await _wait(0.2)
 	await _shot("03_pelota")
 	main.do_action("done")
@@ -264,7 +267,15 @@ func _run() -> void:
 	# Camisón (pijama en masculino): la falda satinada debe caer suelta, no como tubo.
 	var gown := "f_nightgown" if g == "f" else "m_pajama"
 	if gown in fulls:
-		main._on_wardrobe("equip", gown)
+		# El bucle anterior puede dejar ya puesto el camisón (último de la lista): equipar
+		# otra vez lo QUITARÍA (toggle de Wardrobe.equip). Solo se equipa si no lo lleva.
+		var cur_full := str(main.human.current_set_state().get("full_body", ""))
+		if cur_full != gown:
+			main._on_wardrobe("equip", gown)
+		var now_full := str(main.human.current_set_state().get("full_body", ""))
+		_metrics["camison_full_body"] = now_full
+		if now_full != gown:
+			_fail("el camisón no queda puesto para 10c (full_body=%s, esperado %s)" % [now_full, gown])
 		_check_outfit("camison:" + gown)
 	await _wait(1.0)
 	await _shot("10c_armario_camison")
@@ -484,6 +495,18 @@ func _check_patio_and_living() -> void:
 	main.on_plant_action(0, "water")
 	if int(main.plants[0]["stage"]) < 1:
 		_fail("la maceta del patio no cambia al plantar/regar")
+	# Cosecha: una planta madura (etapa 3) da +$12..$18 y la maceta queda vacía.
+	main.plants[1]["stage"] = 3
+	main.plants[1]["growth"] = 2.2
+	main.plants[1]["water"] = 0.5
+	var coins_h0: int = main.sim.coins
+	main.on_plant_action(1, "harvest")
+	var gained: int = main.sim.coins - coins_h0
+	_metrics["harvest_coins"] = gained
+	if int(main.plants[1]["stage"]) != 0 or float(main.plants[1]["growth"]) != 0.0:
+		_fail("la maceta no se vacía al cosechar (stage %d)" % int(main.plants[1]["stage"]))
+	if gained < 12 or gained > 18:
+		_fail("la cosecha no da entre $12 y $18 (%d)" % gained)
 	main.set_weather_state("rain")
 	await _wait(1.2)
 	var wet_out: float = main.human.wetness
@@ -537,7 +560,24 @@ func _check_patio_and_living() -> void:
 	main.buy_shop_item("deco_cuadro", 18)
 	if not ("deco_cuadro" in main.owned_items):
 		_fail("la tienda de la PC no guarda la compra")
+	# Juegos XP: el arcade Pulse Brick arranca, saca con un toque y se detiene al cerrar.
+	main.hud.pc_overlay.select_tab("games")
+	await _wait(0.2)
+	var brick: PcOverlay.BrickGame = main.hud.pc_overlay._brick
+	if brick == null or not is_instance_valid(brick):
+		_fail("la app Juegos de la PC no muestra Pulse Brick")
+	else:
+		brick.start_game()
+		if str(brick.state) != "serve":
+			_fail("Pulse Brick no prepara el saque (%s)" % str(brick.state))
+		brick._pointer(brick.size.x * 0.5, true)
+		await _wait(0.2)
+		_metrics["brick_state"] = str(brick.state)
+		if str(brick.state) not in ["play", "serve", "clear"]:
+			_fail("Pulse Brick no se juega tras sacar (%s)" % str(brick.state))
 	main.close_immersive()
+	if brick != null and is_instance_valid(brick) and str(brick.state) != "idle":
+		_fail("Pulse Brick sigue en marcha al cerrar la PC (%s)" % str(brick.state))
 	if not main.hud.top_row.visible or not main.hud.action_bar.visible:
 		_fail("al salir de la PC no vuelve el HUD")
 	if main.human.action != "" or main.human.sit > 0.0:
@@ -551,6 +591,11 @@ func _check_patio_and_living() -> void:
 	main.hud.tv_overlay.set_channel(2)
 	if main.hud.tv_overlay.current_channel() != "weather":
 		_fail("la TV no cambia al canal del clima")
+	await get_tree().process_frame
+	var tv_aspect: Variant = main.hud.tv_overlay._mat.get_shader_parameter("aspect")
+	_metrics["tv_aspect"] = tv_aspect
+	if tv_aspect == null or float(tv_aspect) < 0.3 or float(tv_aspect) > 5.0:
+		_fail("la TV no actualiza la proporción del radar (aspect=%s)" % str(tv_aspect))
 	# Asentamiento del encuadre sentado y fin de la estática del zap.
 	await _wait(0.9)
 	await _shot("03d_tv")

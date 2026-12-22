@@ -1534,6 +1534,13 @@ func planter_hit(origin: Vector3, dir: Vector3) -> int:
 	return -1
 
 
+## Punto global sobre la planta de la maceta `slot` (destellos de la cosecha).
+func planter_top(slot: int) -> Vector3:
+	if slot < 0 or slot >= _planters.size():
+		return Vector3(room_x("patio"), 0.6, -1.05)
+	return _planters[slot].global_position + Vector3(0.0, 0.3, 0.0)
+
+
 ## Actualiza visualmente las 3 macetas del patio según el estado de cada planta.
 func set_plants(plants: Array) -> void:
 	for i in mini(plants.size(), _planters.size()):
@@ -1563,6 +1570,17 @@ func set_plants(plants: Array) -> void:
 				var a := TAU * k / 3.0
 				_sphere(0.065, stem_mat, Vector3(cos(a) * 0.06, 0.16, sin(a) * 0.06), Vector3(1.3, 0.6, 0.9), plant_node)
 			_sphere(0.075, _mat(flower_col, 0.55), Vector3(0, 0.3, 0), Vector3(1.1, 0.85, 1.1), plant_node)
+			# Madura: halo emisivo suave sobre la flor que indica "lista para cosechar".
+			var glow := StandardMaterial3D.new()
+			glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			glow.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			glow.albedo_color = Color(1.0, 0.93, 0.55, 0.22)
+			var halo := _sphere(0.13, glow, Vector3(0, 0.3, 0), Vector3.ONE, plant_node)
+			halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			# El tween va ligado al halo: muere con él al cosechar o redibujar la maceta.
+			var tw := halo.create_tween().set_loops()
+			tw.tween_property(halo, "scale", Vector3.ONE * 1.18, 0.9).set_trans(Tween.TRANS_SINE)
+			tw.tween_property(halo, "scale", Vector3.ONE, 0.9).set_trans(Tween.TRANS_SINE)
 
 
 ## Deja una pequeña marca/charco de agua suave en el suelo interior al entrar mojado.

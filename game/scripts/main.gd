@@ -37,6 +37,8 @@ var sfx: Sfx
 var mode := "main"
 var busy := false
 var _ball_round := 0
+## Récord de toques de la pelota (se guarda en la partida).
+var _ball_best := 0
 var _plant_cam_seq := 0
 var _gym_reps := 0
 var _gym_combo := 0
@@ -138,6 +140,7 @@ func _boot() -> void:
 		for i in mini(saved_p.size(), plants.size()):
 			if saved_p[i] is Dictionary:
 				plants[i].merge(saved_p[i], true)
+	_ball_best = int(data.get("ball_best", 0))
 	settings.merge(data.get("settings", {}), true)
 	sim.from_dict(data.get("sim", {}))
 	if data.has("saved_at"):
@@ -167,6 +170,7 @@ func _boot() -> void:
 	ball = BallGame.new()
 	add_child(ball)
 	ball.position = House.spot("patio")
+	ball.best_score = _ball_best
 	cam = CameraRig.new()
 	add_child(cam)
 	cam.make_current()
@@ -198,11 +202,13 @@ func _boot() -> void:
 	hud.pc_coins.connect(_on_pc_coins)
 	hud.pc_game.connect(_on_pc_game)
 	hud.plant_action.connect(on_plant_action)
+	hud.set_plant_states(plants)
 	hud.immersive_closed.connect(close_immersive)
 	hud.set_settings(settings)
 	hud.set_weather(weather_kind())
 	ball.hit.connect(_on_ball_hit)
 	ball.ended.connect(_on_ball_ended)
+	ball.coin_bonus.connect(_on_ball_bonus)
 	gfx.changed.connect(_on_graphics_changed)
 	loading.set_progress(0.78, "Preparando personaje…")
 	await get_tree().process_frame
@@ -559,6 +565,7 @@ func save() -> void:
 	SaveStore.save_data({"sim": sim.to_dict(), "saved_at": SaveStore.now_utc(), "character": character_id,
 		"styles": styles, "names": names, "identity": identity, "identity_locked": identity_locked,
 		"onboarding_done": onboarding_done, "owned_items": owned_items, "plants": plants,
+		"ball_best": ball.best_score if ball else _ball_best,
 		"settings": settings, "graphics": gfx.to_dict()})
 
 
@@ -941,15 +948,23 @@ func _update_outdoors_and_plants(delta: float) -> void:
 			if next_stage != stage:
 				p["stage"] = next_stage
 				changed = true
+				if next_stage >= Catalog.PLANT_RIPE_STAGE and room == "patio" and mode == "main":
+					hud.say("¡%s lista para cosechar!" % Catalog.PLANT_NAMES.get(str(p.get("type", "daisy")), "Planta"), 1.4)
 	if changed:
 		house.set_plants(plants)
+		hud.set_plant_states(plants)
 
 
 func on_plant_action(slot: int, op: String) -> void:
 	if slot < 0 or slot >= plants.size():
 		return
 	var p: Dictionary = plants[slot]
-	if op == "plant":
+	# Planta madura: cualquier acción sobre ella (tocar, semilla, regar) la cosecha.
+	if op == "harvest" or int(p.get("stage", 0)) >= Catalog.PLANT_RIPE_STAGE:
+		if not _harvest_plant(slot):
+			hud.say("Aún no está madura · ¡riégala!", 1.2)
+			return
+	elif op == "plant":
 		var next_type := str(Catalog.PLANT_TYPES[(Catalog.PLANT_TYPES.find(str(p.get("type", "daisy"))) + 1) % Catalog.PLANT_TYPES.size()])
 		p["type"] = next_type
 		p["stage"] = 1
@@ -967,8 +982,12 @@ func on_plant_action(slot: int, op: String) -> void:
 		p["stage"] = clampi(1 + int(float(p["growth"])), 1, 3)
 		sim.add("fun", 0.025)
 		Sfx.play("plant_water")
-		hud.say("¡Regada! Crece rápido", 1.2)
+		if int(p["stage"]) >= Catalog.PLANT_RIPE_STAGE:
+			hud.say("¡Regada y madura! Tócala para cosechar", 1.4)
+		else:
+			hud.say("¡Regada! Crece rápido", 1.2)
 	house.set_plants(plants)
+	hud.set_plant_states(plants)
 	save()
 	# Aparta al personaje a un lado y acerca la cámara a la maceta para ver bien la semilla/planta.
 	if room == "patio" and mode == "main":
@@ -986,6 +1005,26 @@ func on_plant_action(slot: int, op: String) -> void:
 				human.position = House.spot("patio")
 				human.set_yaw(0.0)
 				cam.set_shot("full"))
+
+
+## Cosecha la planta madura de la maceta `slot`: monedas según el tipo, destellos y la
+## maceta queda vacía (stage 0) lista para volver a plantar. false si aún no está madura.
+func _harvest_plant(slot: int) -> bool:
+	var p: Dictionary = plants[slot]
+	if int(p.get("stage", 0)) < Catalog.PLANT_RIPE_STAGE:
+		return false
+	var ptype := str(p.get("type", "daisy"))
+	var reward := Catalog.harvest_value(ptype)
+	sim.coins += reward
+	sim.add("fun", 0.04)
+	p["stage"] = 0
+	p["growth"] = 0.0
+	p["water"] = 0.0
+	fx.burst_sparkles(house.planter_top(slot))
+	Sfx.play("coin")
+	hud.say("¡Cosechada! +$%d" % reward, 1.6)
+	hud.update_state(sim)
+	return true
 
 
 # --- Sala de Computadora / TV (modo inmersivo) -------------------------------------
@@ -1017,12 +1056,14 @@ func open_tv() -> void:
 	_set_mode("tv")
 	# Sentada relajada en el sofá de la sala mirando la Smart TV (mitad superior).
 	if room == "living":
-		human.position = Vector3(House.room_x("living") + 0.15, 0.0, House.BACK_Z + 0.56)
+		# Pelvis adelantada al borde del cojín (asiento z ∈ [BACK_Z+0.17, BACK_Z+0.93]): los
+		# muslos descansan sobre el cojín y las rodillas caen por el borde, sin hundirse.
+		human.position = Vector3(House.room_x("living") + 0.15, 0.0, House.BACK_Z + 0.72)
 		human.set_yaw(-0.55)
-		human.sit_seat = 0.42
+		human.sit_seat = 0.43
 		human.sit = 1.0
 		cam.follow_x = House.room_x("living")
-		cam.define_shot("tv_sit", Vector3(0.15, 1.48, 1.85), Vector3(0.15, 1.46, -0.95), 48.0)
+		cam.define_shot("tv_sit", Vector3(0.15, 1.48, 1.95), Vector3(0.15, 1.44, -0.85), 48.0)
 		cam.set_shot("tv_sit")
 	hud.tv_overlay.open()
 
@@ -1061,6 +1102,7 @@ func close_immersive() -> void:
 	if mode in ["pc", "tv"]:
 		if mode == "pc":
 			hud.pc_overlay.stop_track()
+			hud.pc_overlay.stop_games()
 		human.set_action("")
 		human.sit = 0.0
 		human.position = House.spot("living")
@@ -1303,6 +1345,19 @@ func _on_ball_hit(count: int) -> void:
 		hud.say("¡%d toques!" % count, 1.2)
 
 
+## Bonus de monedas durante la ronda (cada 3 toques x combo, hitos de 10).
+func _on_ball_bonus(amount: int, msg: String) -> void:
+	if amount <= 0:
+		return
+	sim.coins += amount
+	Sfx.play("coin", -4.0, 1.0 + minf(0.04 * ball.combo, 0.3))
+	if amount >= 3:
+		fx.burst_sparkles(ball.global_position + ball.pos)
+	if msg != "":
+		hud.say(msg, 0.9)
+	hud.update_state(sim)
+
+
 func _on_ball_ended(score: int) -> void:
 	var round_id := _ball_round
 	busy = true
@@ -1323,7 +1378,11 @@ func _end_play(score: int) -> void:
 	if score > 0:
 		human.set_pose(Human.Pose.HAPPY)
 		human.cheer()
-		hud.say("¡%d toques! +%d monedas" % [score, score])
+		if ball.last_was_record and score >= 3:
+			fx.burst_sparkles(human.chest_global_position())
+			hud.say("¡Récord: %d toques! +%d monedas" % [score, score])
+		else:
+			hud.say("¡%d toques! +%d monedas (récord %d)" % [score, score, ball.best_score])
 		get_tree().create_timer(1.6).timeout.connect(_calm_down)
 	else:
 		hud.say("¡Otra vez será!")
@@ -1738,7 +1797,9 @@ func tap(pos: Vector2) -> void:
 			if room == "patio" and is_idle():
 				var pslot := house.planter_hit(cam.project_ray_origin(pos), cam.project_ray_normal(pos))
 				if pslot >= 0:
-					on_plant_action(pslot, "water" if int(plants[pslot].get("stage", 0)) > 0 else "plant")
+					var pstage := int(plants[pslot].get("stage", 0))
+					var pop := "harvest" if pstage >= Catalog.PLANT_RIPE_STAGE else ("water" if pstage > 0 else "plant")
+					on_plant_action(pslot, pop)
 					return
 			if _tickle_cd <= 0.0 and is_idle() and not body_hit(pos).is_empty():
 				tickle(pos)

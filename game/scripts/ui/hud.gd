@@ -76,6 +76,8 @@ var living_bar: PanelContainer
 var plant_bar: PanelContainer
 var _plants_drawer: HBoxContainer
 var _plants_open := false
+## Botón "Regar N" de cada maceta: pasa a "Cosechar N" cuando la planta está madura.
+var _plant_water_btns: Array[Button] = []
 var dance_bar: PanelContainer
 var patio_exit_bar: PanelContainer
 var _patio_exit_lbl: Label
@@ -757,6 +759,23 @@ func set_room(room_name: String, can_left: bool, can_right: bool, room_id := "")
 	(room_bar.get_meta("right") as Button).modulate.a = 1.0 if can_right else 0.35
 
 
+## Refleja el estado de las macetas en el cajón: las maduras muestran "Cosechar N".
+func set_plant_states(plants: Array) -> void:
+	for i in mini(plants.size(), _plant_water_btns.size()):
+		var b := _plant_water_btns[i]
+		if not is_instance_valid(b):
+			continue
+		var d: Dictionary = plants[i]
+		var ripe := int(d.get("stage", 0)) >= Catalog.PLANT_RIPE_STAGE
+		b.text = ("Cosechar %d" if ripe else "Regar %d") % (i + 1)
+		var col := Color("e0a92e") if ripe else Color("4fa3e0")
+		for st: String in ["normal", "hover", "focus", "pressed"]:
+			var sb := b.get_theme_stylebox(st) as StyleBoxFlat
+			if sb:
+				sb.bg_color = col.darkened(0.1) if st == "pressed" else col
+				sb.border_color = col.darkened(0.25)
+
+
 func set_score(n: int) -> void:
 	score_label.text = str(n)
 	score_label.pivot_offset = score_label.size * 0.5
@@ -903,6 +922,7 @@ func _build_plant_bar() -> PanelContainer:
 		b_p.add_theme_font_size_override("font_size", 19)
 		var b_w := UiKit.chip("Regar %d" % (i + 1), true, func() -> void: plant_action.emit(slot, "water"), Color("4fa3e0"))
 		b_w.add_theme_font_size_override("font_size", 19)
+		_plant_water_btns.append(b_w)
 		vb.add_child(b_p)
 		vb.add_child(b_w)
 		_plants_drawer.add_child(vb)

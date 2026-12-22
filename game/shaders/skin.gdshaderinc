@@ -80,8 +80,10 @@ void fragment() {
 	}
 
 	// Mojado: oscurece ~24% y baja rugosidad a 0.15 (brillo húmedo natural).
-	c *= mix(1.0, 0.76, wetness);
-	rough = mix(rough, mix(0.24, 0.13, clamp(wet_spec, 0.0, 1.0)), wetness);
+	// Curva suave (sin escalón al empezar a mojarse ni al secarse).
+	float wet_k = smoothstep(0.0, 1.0, clamp(wetness, 0.0, 1.0));
+	c *= mix(1.0, 0.76, wet_k);
+	rough = mix(rough, mix(0.24, 0.13, clamp(wet_spec, 0.0, 1.0)), wet_k);
 
 	// Espuma.
 	vec2 fuv = vec2((v_p.x + 1.25) / 2.5, 1.0 - (v_p.y + 1.7) / 3.4);
@@ -117,7 +119,9 @@ void fragment() {
 		vec2 a2 = nm.xy * 2.0 - 1.0;
 		vec2 b2 = (wn.xy * 2.0 - 1.0) * wetness * stream_mask * 0.62;
 		vec3 na = vec3(a2, sqrt(max(1.0 - dot(a2, a2), 0.0)));
-		nm = normalize(na + vec3(b2, 0.0)) * 0.5 + 0.5;
+		vec3 nw = na + vec3(b2, 0.0);
+		nw.z = max(nw.z, 0.05);
+		nm = nw * inversesqrt(max(dot(nw, nw), 1e-8)) * 0.5 + 0.5;
 		nd = max(nd, 0.48 * wetness * stream_mask);
 	}
 	if (nd > 0.0) {
@@ -140,11 +144,13 @@ void light() {
 	float terminator = clamp(1.0 - abs(ndl) * 2.2, 0.0, 1.0);
 	diffuse *= mix(vec3(1.0), scatter_tint * 1.35, terminator * 0.35);
 	DIFFUSE_LIGHT += diffuse * ATTENUATION * LIGHT_COLOR / PI;
-	vec3 h = normalize(VIEW + LIGHT);
+	// Semivector blindado: VIEW = -LIGHT (contraluz exacto) daba normalize(0) = NaN.
+	vec3 h = VIEW + LIGHT;
+	h *= inversesqrt(max(dot(h, h), 1e-8));
 	float shininess = exp2(10.0 * (1.0 - ROUGHNESS) + 1.0);
 	float spec = pow(clamp(dot(NORMAL, h), 0.0, 1.0), shininess) * (shininess + 8.0) / (8.0 * PI);
 	float fresnel = 0.04 + 0.96 * pow(1.0 - clamp(dot(VIEW, h), 0.0, 1.0), 5.0);
-	float amount = specular_amount + wetness * wet_spec;
+	float amount = specular_amount + clamp(wetness, 0.0, 1.0) * wet_spec;
 	SPECULAR_LIGHT += spec * fresnel * amount * clamp(ndl, 0.0, 1.0) * ATTENUATION * LIGHT_COLOR / PI;
 }
 #endif

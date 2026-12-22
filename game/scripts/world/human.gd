@@ -73,7 +73,9 @@ var _eye_mat: ShaderMaterial
 var _lite := false
 var _t := 0.0
 var _blink_timer := 2.0
-var _blink := 0.0
+var _blink := 9.0  # segundos desde que empezó el último parpadeo
+var _blink_double := false
+var _breath_ph := 0.0  # fase [0, 1) del ciclo respiratorio (periodo variable)
 var _chew := 0.0
 var _happy := 0.0
 var _expr := {}
@@ -1198,13 +1200,54 @@ func set_yaw(y: float) -> void:
 	rotation = Vector3(0, y, 0)
 
 
-func _update_face(delta: float) -> void:
+## Parpadeo orgánico: cierre rápido (0,06 s, acelerando), breve contacto y apertura suave
+## (0,11 s, frenando). Intervalos aleatorios y, a veces, un doble parpadeo.
+const BLINK_CLOSE := 0.06
+const BLINK_HOLD := 0.025
+const BLINK_OPEN := 0.11
+
+
+func _blink_amount(delta: float) -> float:
 	_blink_timer -= delta
+	_blink += delta
 	if _blink_timer <= 0.0:
-		_blink = 1.0
-		_blink_timer = randf_range(2.2, 5.5)
-	_blink = maxf(0.0, _blink - delta * 7.0)
-	var blink_w := sin(_blink * PI)
+		_blink = 0.0
+		if not _blink_double and randf() < 0.16:
+			_blink_double = true
+			_blink_timer = randf_range(0.24, 0.34)
+		else:
+			_blink_double = false
+			_blink_timer = randf_range(2.0, 6.0)
+	return _blink_curve(_blink)
+
+
+static func _blink_curve(a: float) -> float:
+	if a < 0.0:
+		return 0.0
+	if a < BLINK_CLOSE:
+		var x := a / BLINK_CLOSE
+		return x * x
+	var b := a - BLINK_CLOSE
+	if b < BLINK_HOLD:
+		return 1.0
+	var c := b - BLINK_HOLD
+	if c < BLINK_OPEN:
+		var y := 1.0 - c / BLINK_OPEN
+		return y * y
+	return 0.0
+
+
+## Onda respiratoria asimétrica en [-1, 1] (inspiración 40 %, espiración 60 %), con
+## derivada continua en los cambios de fase: no es un seno de péndulo.
+static func _breath_wave(ph: float) -> float:
+	var f := ph - floorf(ph)
+	if f < 0.4:
+		return -cos(PI * f / 0.4)
+	return cos(PI * (f - 0.4) / 0.6)
+
+
+func _update_face(delta: float) -> void:
+	var blink_w := _blink_amount(delta)
 	_chew = maxf(0.0, _chew - delta)
 	_happy = maxf(0.0, _happy - delta * 0.6)
 
@@ -1343,8 +1386,12 @@ func _write_pose(pelvis_off: Vector3) -> void:
 ## Con bend_rest (dirección de flexión en reposo, p. ej. _fwd para el codo) el hueso raíz
 ## gira también sobre su eje para que la articulación doble como una bisagra anatómica,
 ## y min_inner_deg limita el plegado (ángulo interior mínimo de la articulación).
+## La distancia raíz-objetivo se acota a [|L1-L2| + 0,02, (L1+L2)·max_reach] con una rodilla
+## suave (C¹) cerca del máximo: el acos de la ley de cosenos nunca llega a ±1 y el codo no
+## "salta" al estirarse. El polo se proyecta sobre el plano perpendicular a raíz->objetivo y
+## mantiene continuidad con el del fotograma anterior cerca de la colinealidad.
 func _two_bone(own: Dictionary, root_n: String, mid_n: String, end_n: String, target: Vector3, pole_dir: Vector3,
-		bend_rest := Vector3.ZERO, min_inner_deg := 0.0) -> void:
+		bend_rest := Vector3.ZERO, min_inner_deg := 0.0, max_reach := 0.985) -> void:
 	if not (_has(root_n) and _has(mid_n) and _has(end_n)):
 		return
 	var r: int = _bones[root_n]
@@ -1357,12 +1404,19 @@ func _two_bone(own: Dictionary, root_n: String, mid_n: String, end_n: String, ta
 	var la := _rest_o[r].distance_to(_rest_o[m])
 	var lb := _rest_o[m].distance_to(_rest_o[e])
 	var to_t := target - a_pos
-	var d_min := absf(la - lb) + 0.01
+	var reach := la + lb
+	var d_min := absf(la - lb) + 0.02
 	if min_inner_deg > 0.0:
 		d_min = maxf(d_min, sqrt(la * la + lb * lb - 2.0 * la * lb * cos(deg_to_rad(min_inner_deg))))
-	var d := clampf(to_t.length(), d_min, la + lb - 0.003)
-	var dir := to_t.normalized()
-	var pole := (pole_dir - dir * pole_dir.dot(dir)).normalized()
+	var d_max := maxf(d_min + 0.002, reach * max_reach)
+	var knee := minf(reach * (0.012 if max_reach > 0.99 else 0.04), (d_max - d_min) * 0.5)
+	var d := _soft_reach(to_t.length(), d_min, d_max, knee)
+	var dir := Vector3.ZERO
+	if to_t.length_squared() > 1e-10:
+		dir = to_t.normalized()
+	else:
+		dir = (_P[e] - a_pos).normalized() if _P[e].distance_squared_to(a_pos) > 1e-10 else -_up
+	var pole := _stable_pole(root_n, dir, pole_dir)
 	var cos_a := clampf((la * la + d * d - lb * lb) / (2.0 * la * d), -1.0, 1.0)
 	var mid := a_pos + dir * la * cos_a + pole * la * sqrt(1.0 - cos_a * cos_a)
 	var end := a_pos + dir * d
@@ -1385,7 +1439,60 @@ func _two_bone(own: Dictionary, root_n: String, mid_n: String, end_n: String, ta
 	own[m] = Quaternion(lo_now, (end - mid).normalized())
 
 
+## Límite suave de alcance: identidad hasta hi - knee y luego tiende exponencialmente a hi
+## (valor y pendiente continuos); por debajo, el plegado mínimo lo, duro.
+static func _soft_reach(x: float, lo: float, hi: float, knee: float) -> float:
+	var v := maxf(x, lo)
+	if knee <= 1e-5:
+		return minf(v, hi)
+	var k0 := hi - knee
+	if v <= k0:
+		return v
+	return hi - knee * exp(-(v - k0) / knee)
+
+
+## Polo de la IK perpendicular a dir y continuo: si pole_dir se vuelve casi colineal con dir,
+## se funde con el polo del fotograma anterior (o un eje del cuerpo) en lugar de girar de golpe.
+func _stable_pole(key: String, dir: Vector3, pole_dir: Vector3) -> Vector3:
+	var pd := pole_dir.normalized() if pole_dir.length_squared() > 1e-10 else _fwd
+	var pole := pd - dir * pd.dot(dir)
+	var mem: Vector3 = _pole_mem.get(key, Vector3.ZERO)
+	var mem_p := mem - dir * mem.dot(dir)
+	var fb := mem_p
+	if fb.length_squared() < 1e-4:
+		for ax: Vector3 in [_fwd, -_up, _left]:
+			fb = ax - dir * ax.dot(dir)
+			if fb.length_squared() > 1e-2:
+				break
+	var l2 := pole.length_squared()
+	var out := pole
+	if l2 < 1e-4:
+		out = fb
+	elif l2 < 0.04 and fb.length_squared() > 1e-6:
+		var wgt := smoothstep(1e-4, 0.04, l2)
+		out = pole.normalized() * wgt + fb.normalized() * (1.0 - wgt)
+		if out.length_squared() < 1e-6:
+			out = pole
+	out = out.normalized()
+	_pole_mem[key] = out
+	return out
+
+
 var _pelvis_off := Vector3.ZERO
+## Fundido entre poses (inicio/cambio/fin de clips Mixamo y vuelta a la procedural): se
+## congela la última pose escrita y se funde con SLERP (continuidad de hemisferio).
+const CLIP_FADE := 0.18
+## Separación máxima del brazo de un clip para no atravesar el tronco (28°).
+const CLIP_SEP_MAX := 0.4886922
+var _xf_mode := ""
+var _xf_snap: Array[Quaternion] = []
+var _xf_snap_off := Vector3.ZERO
+var _xf_w := 1.0
+var _last_off := Vector3.ZERO
+var _clip_sep := {"l": 0.0, "r": 0.0}
+var _clip_sep_axis := {"l": Vector3.ZERO, "r": Vector3.ZERO}
+var _subtrees := {}
+var _pole_mem := {}
 
 
 func _update_skeleton(delta: float) -> void:
@@ -1401,25 +1508,46 @@ func _update_skeleton(delta: float) -> void:
 				set_action("")
 		var clip_res := ClipPlayer.sample(_active_clip_path, dance_t)
 		if not clip_res.is_empty() and not (clip_res["bones"] as Dictionary).is_empty():
+			_begin_pose_mode(_active_clip_path)
 			_physics(delta)
 			_update_secondary(delta)
-			_apply_clip_pose(clip_res)
+			_apply_clip_pose(clip_res, delta)
 			return
-	var breath := sin(_t * TAU / (5.5 if sleeping else 3.8))
+	_begin_pose_mode("proc")
+	# Respiración: onda asimétrica con periodo que deriva lentamente (no metronómica).
+	var period := (5.5 if sleeping else 3.8) * (1.0 + 0.07 * sin(_t * 0.21))
+	_breath_ph = fmod(_breath_ph + delta / period, 1.0)
+	var breath := _breath_wave(_breath_ph)
 	var w := _walk_amount
 	var ph := _walk_phase
 	_pelvis_off = Vector3.ZERO
 	if sit > 0.0:
 		_pelvis_off = _skel_xf().basis.inverse() * _sit_off_node(sit)
 	if not sleeping:
-		# Cambio de peso lento de una pierna a otra (periodo ~9 s) y rodillas sueltas.
-		var shift := sin(_t * TAU / 9.0) * (1.0 - w) * (0.0 if lying else 1.0 - sit)
+		# Cambio de peso de una pierna a otra: dos armónicos no múltiplos (9 s y 4,1 s) para
+		# que no parezca un péndulo, y rodillas sueltas.
+		var shift_raw := 0.72 * sin(_t * TAU / 9.0) + 0.28 * sin(_t * TAU / 4.1 + 1.3)
+		var shift := shift_raw * (1.0 - w) * (0.0 if lying else 1.0 - sit)
+		var sw := sin(ph) * w  # > 0: apoyo en la pierna izquierda al andar
 		_pelvis_off = _left * shift * 0.022 - _up * (0.012 + absf(shift) * 0.006)
 		_pelvis_off += _up * (absf(sin(ph)) * 0.022 - 0.012) * w
-		_add(own, "pelvis", Quaternion(_fwd, -shift * 0.045) * Quaternion(_up, sin(ph) * 0.08 * w))
+		# Al andar, la pelvis se desplaza sobre la pierna de apoyo.
+		_pelvis_off += _left * sw * 0.016
+		# Contrapposto: la cadera de la pierna que carga sube y la libre cae (al andar, cae
+		# unos grados la del lado en vuelo).
+		var p_roll := shift * 0.045 + sw * 0.045
+		_add(own, "pelvis", Quaternion(_fwd, p_roll) * Quaternion(_up, sin(ph) * 0.08 * w))
 		# La columna compensa para que el torso quede vertical.
-		_add(own, "spine_01", Quaternion(_fwd, shift * 0.03) * Quaternion(_up, -sin(ph) * 0.06 * w))
-		_add(own, "spine_02", Quaternion(_left, -breath * 0.012) * Quaternion(_fwd, shift * 0.012))
+		var s1_roll := -(shift * 0.03 + sw * 0.03)
+		_add(own, "spine_01", Quaternion(_fwd, s1_roll) * Quaternion(_up, -sin(ph) * 0.06 * w))
+		_add(own, "spine_02", Quaternion(_left, -breath * 0.012 - 0.015 * w) * Quaternion(_fwd, -shift * 0.012))
+		# Cuello: anula la inclinación y el giro residuales del tronco (mirada estable).
+		var rest_roll := p_roll + s1_roll - shift * 0.012
+		_add(own, "neck_01", Quaternion(_fwd, -rest_roll * 0.8) * Quaternion(_up, -sin(ph) * 0.02 * w))
+		# Respiración torácica: al inspirar, los hombros suben y se abren un poco.
+		for cs: String in ["l", "r"]:
+			var cs_s := 1.0 if cs == "l" else -1.0
+			_add(own, "clavicle_" + cs, Quaternion(_fwd, cs_s * breath * 0.011) * Quaternion(_up, cs_s * breath * 0.006))
 		var lean := 0.0
 		if _eat_t >= 0.0 and _eat_stage() == "reach":
 			lean = 0.26
@@ -1560,43 +1688,136 @@ func _update_skeleton(delta: float) -> void:
 	if not sleeping or sit > 0.001:
 		_update_legs(own)
 	_fk(own, _pelvis_off)
-	_write_pose(_pelvis_off)
+	_write_pose(_blend_transition(delta, _pelvis_off))
 	_measure_a_pose()
 
 
-## Aplica un fotograma retargeteado de ClipPlayer (marco anatómico -> MakeHuman A-pose)
-## y fija el pie más bajo al suelo para que nunca flote.
-func _apply_clip_pose(clip_res: Dictionary) -> void:
+## Cambio de modo de pose ("proc" o la ruta del clip): congela la pose actual para fundirla.
+func _begin_pose_mode(key: String) -> void:
+	if key == _xf_mode:
+		return
+	var prev := _xf_mode
+	_xf_mode = key
+	if prev == "" or _T.is_empty():
+		return
+	_xf_snap.assign(_T)
+	_xf_snap_off = _last_off
+	_xf_w = 0.0
+	if key == "proc":
+		# Vuelta a la IK procedural: los muelles de muñeca arrancan donde dejó la mano el clip
+		# (sin latigazo desde la posición de antes del clip).
+		for side: String in ["l", "r"]:
+			if _has("hand_" + side):
+				_wrist[side] = _P[_bones["hand_" + side]]
+				_wrist_vel[side] = Vector3.ZERO
+		_clip_sep["l"] = 0.0
+		_clip_sep["r"] = 0.0
+
+
+## Fundido SLERP (smoothstep en CLIP_FADE s) desde la pose congelada hacia la actual, con
+## continuidad de hemisferio (q y -q son el mismo giro: se toma el más cercano a la referencia).
+## Devuelve el desplazamiento de pelvis fundido y deja _T/_P coherentes.
+func _blend_transition(delta: float, off: Vector3) -> Vector3:
+	if _xf_w >= 1.0 or _xf_snap.size() != _T.size():
+		_xf_w = 1.0
+		_last_off = off
+		return off
+	_xf_w = minf(1.0, _xf_w + maxf(delta, 0.0) / CLIP_FADE)
+	var k := _xf_w * _xf_w * (3.0 - 2.0 * _xf_w)
+	for idx in _order:
+		var q := _T[idx]
+		var ref := _xf_snap[idx]
+		if q.dot(ref) < 0.0:
+			q = -q
+		_T[idx] = ref.slerp(q, k).normalized()
+	var out := _xf_snap_off.lerp(off, k)
+	_positions_from_T(out)
+	_last_off = out
+	return out
+
+
+## Posiciones de los huesos a partir de _T (giros globales respecto al reposo).
+func _positions_from_T(pelvis_off: Vector3) -> void:
+	var pel: int = _bones.get("pelvis", -1)
+	for idx in _order:
+		var p := _parent[idx]
+		if p < 0:
+			_P[idx] = _rest_o[idx]
+		else:
+			_P[idx] = _P[p] + _T[p] * (_rest_o[idx] - _rest_o[p])
+		if idx == pel:
+			_P[idx] += pelvis_off
+
+
+## Índices del subárbol de un hueso (incluido), en orden de jerarquía. Se cachea.
+func _subtree(root: int) -> PackedInt32Array:
+	if _subtrees.has(root):
+		return _subtrees[root]
+	var out := PackedInt32Array()
+	var inside := {root: true}
+	for idx in _order:
+		var p := _parent[idx]
+		if idx == root or (p >= 0 and inside.has(p)):
+			inside[idx] = true
+			out.append(idx)
+	_subtrees[root] = out
+	return out
+
+
+static func _soft_limit(x: float, lim: float) -> float:
+	return lim * tanh(x / lim)
+
+
+## Aplica un fotograma retargeteado de ClipPlayer (marco anatómico -> MakeHuman A-pose).
+##  - Alineación T-pose -> A-pose encadenada por segmento: para cada hueso del brazo,
+##    T = t_anat · A, con A_brazo = arco(d_brazo_A, d_brazo_T) y, para el antebrazo y la
+##    mano, A_hijo = arco(A_padre · d_hijo_A, d_hijo_T) · A_padre (el arco residual mínimo
+##    no añade torsión axial). En reposo MakeHuman tiene el codo doblado ~39° y Mixamo
+##    recto: con un único A el antebrazo quedaba siempre 39° fuera; la torsión residual de
+##    la palma con la cadena es < 0,5°.
+##  - Continuidad de hemisferio de cada cuaternión respecto al fotograma anterior.
+##  - Separación del brazo del tronco suavizada en el tiempo (≤ 28°, brazo 75 % + antebrazo).
+##  - Cadera: peso lateral/frontal del clip (límite suave) y apoyo más bajo (tobillo o punta)
+##    fijado al suelo, más el vuelo real del clip en los saltos (acotado).
+func _apply_clip_pose(clip_res: Dictionary, delta := 0.0) -> void:
 	var bones: Dictionary = clip_res["bones"]
 	var tgt_q := Basis(_left, _up, _fwd).get_rotation_quaternion().normalized()
 	var tgt_inv := tgt_q.inverse()
-	var align_l := Quaternion.IDENTITY
-	var align_r := Quaternion.IDENTITY
-	var l_src: Vector3 = clip_res.get("l_arm_dir", Vector3.ZERO)
-	var r_src: Vector3 = clip_res.get("r_arm_dir", Vector3.ZERO)
-	if l_src.length_squared() > 0.5 and _has("upperarm_l") and _has("lowerarm_l"):
-		var tgt_l := (tgt_inv * (_ro("lowerarm_l") - _ro("upperarm_l")).normalized()).normalized()
-		align_l = Quaternion(tgt_l, l_src).normalized()
-	if r_src.length_squared() > 0.5 and _has("upperarm_r") and _has("lowerarm_r"):
-		var tgt_r := (tgt_inv * (_ro("lowerarm_r") - _ro("upperarm_r")).normalized()).normalized()
-		align_r = Quaternion(tgt_r, r_src).normalized()
+	var align := {}  # índice de hueso -> pre-rotación A-pose -> T-pose (marco anatómico)
+	for side: String in ["l", "r"]:
+		var chain: Array[String] = ["upperarm_" + side, "lowerarm_" + side, "hand_" + side, "middle_01_" + side]
+		var src_keys: Array[String] = [side + "_arm_dir", side + "_forearm_dir", side + "_hand_dir"]
+		var acc := Quaternion.IDENTITY
+		for k in 3:
+			if not (_has(chain[k]) and _has(chain[k + 1])):
+				break
+			var src: Vector3 = clip_res.get(src_keys[k], Vector3.ZERO)
+			if src.length_squared() > 0.5:
+				var tgt_dir := (tgt_inv * (_ro(chain[k + 1]) - _ro(chain[k])).normalized()).normalized()
+				var from := (acc * tgt_dir).normalized()
+				if from.dot(src) > -0.999:
+					acc = (Quaternion(from, src.normalized()) * acc).normalized()
+			align[_bones[chain[k]]] = acc
 	for idx in _order:
 		var p := _parent[idx]
 		var bn := skeleton.get_bone_name(idx)
 		if bones.has(bn):
 			var t_anat: Quaternion = bones[bn]
-			if bn == "upperarm_l" or bn == "lowerarm_l" or bn == "hand_l":
-				t_anat = (t_anat * align_l).normalized()
-			elif bn == "upperarm_r" or bn == "lowerarm_r" or bn == "hand_r":
-				t_anat = (t_anat * align_r).normalized()
-			_T[idx] = (tgt_q * t_anat * tgt_inv).normalized()
+			if align.has(idx):
+				t_anat = (t_anat * (align[idx] as Quaternion)).normalized()
+			var q := (tgt_q * t_anat * tgt_inv).normalized()
+			if q.dot(_T[idx]) < 0.0:
+				q = -q
+			_T[idx] = q
 		else:
 			_T[idx] = _T[p] if p >= 0 else Quaternion.IDENTITY
-		if p < 0:
-			_P[idx] = _rest_o[idx]
-		else:
-			_P[idx] = _P[p] + _T[p] * (_rest_o[idx] - _rest_o[p])
-	var arm_fix := false
+	_positions_from_T(Vector3.ZERO)
+
+	# Separación anatómica continua: el empuje máximo del codo/antebrazo/mano fuera del tronco
+	# fija un ángulo objetivo alrededor del hombro; el ángulo aplicado lo sigue con un filtro
+	# exponencial (rápido al entrar, lento al salir), sin saltos de un fotograma a otro.
+	var moved := false
+	var dt := clampf(delta, 0.0, 0.1)
 	for side: String in ["l", "r"]:
 		if not (_has("upperarm_" + side) and _has("lowerarm_" + side) and _has("hand_" + side)):
 			continue
@@ -1611,35 +1832,70 @@ func _apply_clip_pose(clip_res: Dictionary) -> void:
 			var pp := _torso_push(el.lerp(hd, k), 0.045)
 			if pp.length_squared() > worst.length_squared():
 				worst = pp
+		var goal_ang := 0.0
+		var axis: Vector3 = _clip_sep_axis[side]
 		if worst.length_squared() > 1e-6:
 			var v0 := hd - sh
 			var v1 := (hd + worst * 1.25) - sh
-			if v0.length_squared() > 1e-5 and v1.length_squared() > 1e-5:
-				var dq := Quaternion(v0.normalized(), v1.normalized()).normalized()
-				# Propaga el giro mínimo a todo el subárbol del brazo (codo, mano y dedos).
-				var in_arm := {ub: true}
-				for idx in _order:
-					var p := _parent[idx]
-					if idx == ub or (p >= 0 and in_arm.has(p)):
-						in_arm[idx] = true
-						_T[idx] = (dq * _T[idx]).normalized()
-				arm_fix = true
-	if arm_fix:
-		for idx in _order:
-			var p := _parent[idx]
-			if p < 0:
-				_P[idx] = _rest_o[idx]
-			else:
-				_P[idx] = _P[p] + _T[p] * (_rest_o[idx] - _rest_o[p])
+			var ax := v0.cross(v1)
+			if v0.length_squared() > 1e-5 and ax.length_squared() > 1e-12:
+				goal_ang = minf(v0.angle_to(v1), CLIP_SEP_MAX)
+				ax = ax.normalized()
+				if axis == Vector3.ZERO or axis.dot(ax) < 0.0:
+					axis = ax
+				else:
+					axis = axis.lerp(ax, 1.0 - exp(-dt * 18.0)).normalized()
+		var cur: float = _clip_sep[side]
+		var rate := 20.0 if goal_ang > cur else 6.0
+		cur = minf(lerpf(cur, goal_ang, 1.0 - exp(-dt * rate)) if dt > 0.0 else goal_ang, CLIP_SEP_MAX)
+		_clip_sep[side] = cur
+		_clip_sep_axis[side] = axis
+		if cur < 1e-4 or axis == Vector3.ZERO:
+			continue
+		# El brazo superior absorbe el 75 % del giro alrededor del hombro.
+		var dq_u := Quaternion(axis, cur * 0.75)
+		for idx in _subtree(ub):
+			_T[idx] = (dq_u * _T[idx]).normalized()
+		# El antebrazo se abre lo que falte para que la mano llegue a la separación completa
+		# (limitado a 0,6·ángulo), girando sobre el codo.
+		var el2 := sh + dq_u * (el - sh)
+		var hd2 := sh + dq_u * (hd - sh)
+		var hd_goal := sh + Quaternion(axis, cur) * (hd - sh)
+		var f0 := hd2 - el2
+		var f1 := hd_goal - el2
+		if f0.length_squared() > 1e-8 and f1.length_squared() > 1e-8:
+			var dq_f := Quaternion(f0.normalized(), f1.normalized())
+			var fa := dq_f.get_angle()
+			if fa > cur * 0.6 and fa > 1e-5:
+				dq_f = Quaternion.IDENTITY.slerp(dq_f, cur * 0.6 / fa)
+			for idx in _subtree(lb):
+				_T[idx] = (dq_f * _T[idx]).normalized()
+		moved = true
+	if moved:
+		_positions_from_T(Vector3.ZERO)
+
 	var poff := Vector3.ZERO
-	if _has("foot_l") and _has("foot_r"):
-		var min_fy := minf(_P[_bones["foot_l"]].y, _P[_bones["foot_r"]].y)
-		var rest_fy := minf(_rest_o[_bones["foot_l"]].y, _rest_o[_bones["foot_r"]].y)
-		var dy := min_fy - rest_fy
-		poff = Vector3(0.0, -dy, 0.0)
-		for idx in _order:
-			_P[idx].y -= dy
-	_write_pose(poff)
+	var pel: int = _bones.get("pelvis", -1)
+	var dy := INF
+	var rest_low := INF
+	for cb: String in ["foot_l", "foot_r", "ball_l", "ball_r"]:
+		if _has(cb):
+			var ci: int = _bones[cb]
+			dy = minf(dy, _P[ci].y - _rest_o[ci].y)
+			rest_low = minf(rest_low, _rest_o[ci].y)
+	if dy < INF and pel >= 0:
+		var hips_h := maxf(0.1, _rest_o[pel].y - rest_low)
+		var hips_delta: Vector3 = clip_res.get("hips_delta", Vector3.ZERO)
+		# Peso de la cadera sobre los pies (lateral y frontal), con límite suave de 10 cm: los
+		# pies del clip quedan plantados en lugar de patinar bajo una pelvis fija.
+		poff = _left * _soft_limit(hips_delta.x * hips_h, 0.1) + _fwd * _soft_limit(hips_delta.z * hips_h, 0.1)
+		poff.y = 0.0
+		# Rebote vertical: el apoyo más bajo vuelve a su altura de reposo (nunca se hunde) y,
+		# si el clip despega del suelo, se suma su vuelo escalado (zona muerta 1,2 cm, ≤ 20 cm).
+		var fl := clampf(float(clip_res.get("flight", 0.0)) * hips_h - 0.012, 0.0, 0.2)
+		poff.y = -dy + fl
+	_positions_from_T(poff)
+	_write_pose(_blend_transition(delta, poff))
 	_measure_a_pose()
 
 
@@ -2075,13 +2331,31 @@ func _update_legs(own: Dictionary) -> void:
 			# Le tocan la pierna: levanta un poco la rodilla.
 			var re := _react_env()
 			target += (_up * 0.08 + _fwd * 0.05) * re
+		# Rodamiento talón -> planta -> punta (giro del pie sobre _left; > 0 baja la punta):
+		# contacto de talón con la punta arriba al apoyar (ph ≈ 0), pie plano en el apoyo medio
+		# e impulso con el talón levantado al despegar (ph ≈ π). Campanas periódicas (von Mises)
+		# de derivada continua; el tobillo pivota sobre el talón o sobre la bola del pie, así la
+		# punta no se clava en el suelo ni el talón lo atraviesa.
+		var roll := w * (0.34 * _vm_bump(ph, PI * 0.95, 6.0) - 0.22 * _vm_bump(ph, PI * 1.97, 5.0))
+		if absf(roll) > 1e-4:
+			var pivot := foot_rest - _fwd * 0.045
+			if _has("ball_" + side):
+				var ball := _ro("ball_" + side)
+				pivot = Vector3(foot_rest.x, ball.y, foot_rest.z) - _fwd * 0.045
+				if roll > 0.0:
+					pivot = ball
+			var r := foot_rest - pivot
+			target += Quaternion(_left, roll) * r - r
 		var pole := _fwd + _left * (0.12 if side == "l" else -0.12)
-		_two_bone(own, "thigh_" + side, "calf_" + side, "foot_" + side, target, pole)
+		_two_bone(own, "thigh_" + side, "calf_" + side, "foot_" + side, target, pole, Vector3.ZERO, 0.0, 0.998)
 		_fk(own, _pelvis_off)
 		var calf: int = _bones["calf_" + side]
-		# Pie plano en el suelo; al levantarlo, la punta cae un poco.
-		var foot_goal := Quaternion(_left, -maxf(0.0, -sin(ph)) * 0.35 * w + maxf(0.0, sin(ph)) * 0.1 * w)
-		own[_bones["foot_" + side]] = foot_goal * _T[calf].inverse()
+		own[_bones["foot_" + side]] = Quaternion(_left, roll) * _T[calf].inverse()
+
+
+## Campana periódica suave (von Mises) centrada en c: 1 en c, ~0 lejos; k = estrechez.
+static func _vm_bump(x: float, c: float, k: float) -> float:
+	return exp(k * (cos(x - c) - 1.0))
 
 
 # --- Comer ---------------------------------------------------------------------------------

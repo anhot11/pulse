@@ -21,6 +21,10 @@ extends RefCounted
 ## Las distancias van en unidades normalizadas (≈ 0.5 m por unidad).
 
 const FAR := 9.0
+## Radio de redondeo de las esquinas de las copas (unidades normalizadas, ≈ 1 cm).
+const CUP_ROUND := 0.022
+## Suavizado del vértice del escote en pico (fracción del semiancho).
+const VEE_SOFT := 0.22
 
 
 static func _mod(p: Variant, nx: float, nz: float) -> float:
@@ -82,7 +86,7 @@ static func vertex_sdf(shape: Dictionary, m: BodyMap, i: int) -> float:
 		var neck := _mod(shape["neck"], nx, nz)
 		if shape.has("vee") and z > 0.0:
 			var v: Array = shape["vee"]
-			neck -= float(v[0]) * maxf(0.0, 1.0 - absf(x) / float(v[1]))
+			neck -= float(v[0]) * _vee_profile(x, float(v[1]))
 		d = minf(d, neck - u)
 	if shape.has("armhole") and part == 0:
 		var s := Vector3(absf(x), u, z)
@@ -127,8 +131,24 @@ static func prims(shape: Dictionary, m: BodyMap) -> Dictionary:
 			var apex := Vector2(s * (bx - 0.015), bu + float(c[0]))
 			var b1 := Vector2(s * maxf(bx - float(c[2]), 0.02), bu - float(c[1]))
 			var b2 := Vector2(s * (bx + float(c[2])), bu - float(c[1]) + 0.02)
+			# Esquinas redondeadas sin cambiar el tamaño: el triángulo se encoge hacia su
+			# incentro (homotecia = desplazamiento interior exacto de r) y el shader le suma r.
+			var la := b1.distance_to(b2)
+			var lb := b2.distance_to(apex)
+			var lc := apex.distance_to(b1)
+			var per := la + lb + lc
+			var area2 := absf((b1 - apex).cross(b2 - apex))
+			var rr := 0.0
+			if per > 1e-6 and area2 > 1e-8:
+				var inr := area2 / per
+				var inc := (apex * la + b1 * lb + b2 * lc) / per
+				rr = minf(CUP_ROUND, inr * 0.45)
+				var k := (inr - rr) / inr
+				apex = inc + (apex - inc) * k
+				b1 = inc + (b1 - inc) * k
+				b2 = inc + (b2 - inc) * k
 			tris.append(Vector4(apex.x, apex.y, b1.x, b1.y))
-			tris.append(Vector4(b2.x, b2.y, 0.02, 0.0))
+			tris.append(Vector4(b2.x, b2.y, 0.02, rr))
 	if shape.has("straps"):
 		var r: float = shape.get("strap_r", 0.022)
 		for path: Array in shape["straps"]:
@@ -186,8 +206,9 @@ static func prim_sdf(pr: Dictionary, p: Vector3) -> float:
 	for k in tris.size() / 2:
 		var a: Vector4 = tris[k * 2]
 		var b: Vector4 = tris[k * 2 + 1]
-		if p.z > b.z:
-			d = maxf(d, -_tri2d(Vector2(p.x, p.y), Vector2(a.x, a.y), Vector2(a.z, a.w), Vector2(b.x, b.y)))
+		# Copa redondeada (b.w = radio) cortada por delante con una intersección continua.
+		var cup := maxf(b.w, 0.0) - _tri2d(Vector2(p.x, p.y), Vector2(a.x, a.y), Vector2(a.z, a.w), Vector2(b.x, b.y))
+		d = maxf(d, minf(cup, p.z - b.z))
 	var caps: Array = pr["caps"]
 	for k in caps.size() / 2:
 		var a: Vector4 = caps[k * 2]
@@ -207,12 +228,23 @@ static func _tri2d(p: Vector2, p0: Vector2, p1: Vector2, p2: Vector2) -> float:
 	var v0 := p - p0
 	var v1 := p - p1
 	var v2 := p - p2
-	var pq0 := v0 - e0 * clampf(v0.dot(e0) / e0.dot(e0), 0.0, 1.0)
-	var pq1 := v1 - e1 * clampf(v1.dot(e1) / e1.dot(e1), 0.0, 1.0)
-	var pq2 := v2 - e2 * clampf(v2.dot(e2) / e2.dot(e2), 0.0, 1.0)
-	var s := signf(e0.x * e2.y - e0.y * e2.x)
+	# Aristas degeneradas: sin división por cero; signo ±1 (signf(0) anulaba la forma).
+	var pq0 := v0 - e0 * clampf(v0.dot(e0) / maxf(e0.dot(e0), 1e-8), 0.0, 1.0)
+	var pq1 := v1 - e1 * clampf(v1.dot(e1) / maxf(e1.dot(e1), 1e-8), 0.0, 1.0)
+	var pq2 := v2 - e2 * clampf(v2.dot(e2) / maxf(e2.dot(e2), 1e-8), 0.0, 1.0)
+	var s := -1.0 if (e0.x * e2.y - e0.y * e2.x) < 0.0 else 1.0
 	var d0 := Vector2(pq0.dot(pq0), s * (v0.x * e0.y - v0.y * e0.x))
 	var d1 := Vector2(pq1.dot(pq1), s * (v1.x * e1.y - v1.y * e1.x))
 	var d2 := Vector2(pq2.dot(pq2), s * (v2.x * e2.y - v2.y * e2.x))
 	var dmin := Vector2(minf(minf(d0.x, d1.x), d2.x), minf(minf(d0.y, d1.y), d2.y))
-	return -sqrt(dmin.x) * signf(dmin.y)
+	return -sqrt(maxf(dmin.x, 0.0)) * (-1.0 if dmin.y < 0.0 else 1.0)
+
+
+## Perfil del escote en pico (1 en el centro, 0 a partir del semiancho w): el vértice se
+## redondea con un valor absoluto suave y los hombros del pico se funden con el cuello.
+static func _vee_profile(x: float, w: float) -> float:
+	var hw := maxf(w, 1e-4)
+	var r := hw * VEE_SOFT
+	var sabs := sqrt(x * x + r * r) - r
+	var k := clampf(1.0 - sabs / hw, 0.0, 1.0)
+	return lerpf(k, k * k * (3.0 - 2.0 * k), 0.5)

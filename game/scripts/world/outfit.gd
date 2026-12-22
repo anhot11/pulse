@@ -473,7 +473,7 @@ func _build_tube(pc: Dictionary) -> void:
 		var u := map.pu[i]
 		if u > top_u + 0.03 or u < hem_u - 0.03:
 			continue
-		var r := clampi(int(round((top_u - u) / (top_u - hem_u) * RINGS)), 0, RINGS)
+		var r := clampi(int(round((top_u - u) / maxf(top_u - hem_u, 0.01) * RINGS)), 0, RINGS)
 		var row: PackedFloat32Array = support[r]
 		for s in SECTORS:
 			var ang := TAU * s / SECTORS
@@ -487,9 +487,26 @@ func _build_tube(pc: Dictionary) -> void:
 		var row: PackedFloat32Array = support[r]
 		for s in SECTORS:
 			row[s] = maxf(row[s], prev[s])
+	# Envolvente convexa suavizada alrededor (filtro circular 1-2-1 sobre el máximo con los
+	# vecinos) sin quedar nunca por dentro del cuerpo: caída redonda sin facetas ni bultos.
+	var radius := []
+	for r in RINGS + 1:
+		var row: PackedFloat32Array = support[r]
+		var base := PackedFloat32Array()
+		base.resize(SECTORS)
+		for s in SECTORS:
+			base[s] = maxf(row[s], maxf(row[(s + 1) % SECTORS], row[(s + SECTORS - 1) % SECTORS]) * 0.97)
+		var sm := PackedFloat32Array()
+		sm.resize(SECTORS)
+		for s in SECTORS:
+			var avg: float = (base[(s + SECTORS - 1) % SECTORS] + 2.0 * base[s] + base[(s + 1) % SECTORS]) * 0.25
+			sm[s] = maxf(avg, row[s])
+		radius.append(sm)
 	var b_pelvis := BodyMap.bind_index(body, skeleton, "pelvis")
 	var b_tl := BodyMap.bind_index(body, skeleton, "thigh_l")
 	var b_tr := BodyMap.bind_index(body, skeleton, "thigh_r")
+	# Sin huesos de muslo válidos el tubo va entero a la pelvis (nunca al hueso 0).
+	var thigh_k := 0.55 if b_tl >= 0 and b_tr >= 0 else 0.0
 	var pos := PackedVector3Array()
 	var nor := PackedVector3Array()
 	var bones := PackedInt32Array()
@@ -499,19 +516,21 @@ func _build_tube(pc: Dictionary) -> void:
 	for r in RINGS + 1:
 		var t := float(r) / RINGS
 		var u := lerpf(top_u, hem_u, t)
-		var row: PackedFloat32Array = support[r]
+		var row: PackedFloat32Array = radius[r]
+		# Campana suave: nace sin pendiente en la cadera, gana volumen a media altura y
+		# abre menos de golpe en el bajo (antes t², casi un cono rígido).
+		var bell := t * t * (1.6 - 0.6 * t)
 		for s in SECTORS + 1:
 			var ang := TAU * (s % SECTORS) / SECTORS
 			var dir := Vector2(sin(ang), cos(ang))
-			# Radio: envolvente convexa suavizada con los sectores vecinos.
-			var rr := maxf(row[s % SECTORS], maxf(row[(s + 1) % SECTORS], row[(s + SECTORS - 1) % SECTORS]) * 0.97)
-			rr += off_n + flare * t * t * (0.7 + 0.3 * absf(dir.y))
+			var rr: float = row[s % SECTORS]
+			rr += off_n + flare * bell * (0.7 + 0.3 * absf(dir.y))
 			var nx := dir.x * rr
 			var nz := dir.y * rr
 			pos.append(Vector3(nx * map.scale, map.hip_y + u * map.scale, map.zc + nz * map.scale))
-			nor.append(Vector3(dir.x, flare * 0.4, dir.y).normalized())
+			nor.append(Vector3(dir.x, 0.0, dir.y))
 			var side := clampf(dir.x * 1.6, -1.0, 1.0)
-			var wt := t * 0.55
+			var wt := t * thigh_k
 			var wl := wt * clampf(0.5 + side * 0.5, 0.0, 1.0)
 			var wr := wt - wl
 			bones.append_array(PackedInt32Array([maxi(b_pelvis, 0), maxi(b_tl, 0), maxi(b_tr, 0), 0]))
@@ -519,8 +538,23 @@ func _build_tube(pc: Dictionary) -> void:
 			var edge := minf((top_u - u) + 0.05, (u - hem_u) + 0.06)
 			c0.append_array(PackedFloat32Array([edge, 0.0, 0.0, 0.0]))
 			c1.append_array(PackedFloat32Array([nx, u, nz, 0.0]))
-	var idx := PackedInt32Array()
 	var w := SECTORS + 1
+	# Normales reales de la superficie (diferencias centrales en la rejilla, cerrando el
+	# anillo): el sombreado sigue la campana y la costura de cierre no se nota.
+	for r in RINGS + 1:
+		for s in SECTORS + 1:
+			var sc := s % SECTORS
+			var tan_s := pos[r * w + (sc + 1) % SECTORS] - pos[r * w + (sc + SECTORS - 1) % SECTORS]
+			var tan_r := pos[mini(r + 1, RINGS) * w + sc] - pos[maxi(r - 1, 0) * w + sc]
+			var radial := nor[r * w + s]
+			var n := tan_r.cross(tan_s)
+			if n.length_squared() < 1e-12:
+				continue
+			n = n.normalized()
+			if n.dot(radial) < 0.0:
+				n = -n
+			nor[r * w + s] = n
+	var idx := PackedInt32Array()
 	for r in RINGS:
 		for s in SECTORS:
 			var a := r * w + s

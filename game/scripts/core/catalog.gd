@@ -67,6 +67,14 @@ const SHOP_ITEMS := [
 ## Tipos de plantas para las macetas del patio.
 const PLANT_TYPES := ["daisy", "tulip", "herb"]
 const PLANT_NAMES := {"daisy": "Margarita", "tulip": "Tulipán", "herb": "Aromática"}
+## Monedas al cosechar una planta madura (etapa 3) de cada tipo.
+const PLANT_HARVEST := {"daisy": 12, "herb": 15, "tulip": 18}
+## Etapa a partir de la cual la planta está madura y se puede cosechar.
+const PLANT_RIPE_STAGE := 3
+
+
+static func harvest_value(plant_type: String) -> int:
+	return clampi(int(PLANT_HARVEST.get(plant_type, 12)), 12, 18)
 
 
 static func icon(id: String) -> Texture2D:

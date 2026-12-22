@@ -25,6 +25,17 @@ const REEL_H_FRAC := 0.287
 
 const BETS := [5, 10, 25]
 
+## Juice físico de los rodillos (px sobre el gabinete de 680x520):
+##  - Al girar, cada símbolo nuevo entra deslizando desde arriba en SPIN_TICK s.
+##  - Al frenar, el rodillo se pasa de largo y vuelve con un muelle amortiguado:
+##    y(t) = A·e^(-d·t)·sin(ω·t)  (overshoot hacia abajo, rebote arriba y reposo).
+const SPIN_TICK := 0.06
+const SCROLL_PX := 34.0
+const BOUNCE_PX := 22.0
+const BOUNCE_DAMP := 7.5
+const BOUNCE_W := 26.0
+const BOUNCE_TIME := 0.75
+
 var _packs := {}
 var _pack := "day"
 var _bet := 5
@@ -35,6 +46,12 @@ var _rng := RandomNumberGenerator.new()
 var _machine_wrap: Control
 var _lever_tex: TextureRect
 var _reel_nodes: Array[TextureRect] = []
+## Y de reposo de cada símbolo dentro de su cristal, y estado del juice por rodillo.
+var _reel_base_y: Array[float] = []
+var _reel_spinning: Array[bool] = [false, false, false]
+var _reel_scroll_t: Array[float] = [0.0, 0.0, 0.0]
+## Tiempo desde que frenó (-1 = sin rebote activo).
+var _reel_bounce_t: Array[float] = [-1.0, -1.0, -1.0]
 var _coins_lbl: Label
 var _status_lbl: Label
 var _pack_row: HBoxContainer
@@ -143,10 +160,19 @@ func _ready() -> void:
 		var cx: float = 680.0 * float(REEL_X_CENTERS[i])
 		var cy: float = 520.0 * REEL_Y_CENTER
 		var pad := 10.0
-		sym.position = Vector2(cx - rw * 0.5 + pad, cy - rh * 0.5 + pad)
+		# Ventana recortada EXACTAMENTE al cristal: el símbolo puede deslizar/rebotar
+		# dentro sin invadir el marco metálico del gabinete.
+		var glass := Control.new()
+		glass.clip_contents = true
+		glass.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		glass.position = Vector2(cx - rw * 0.5, cy - rh * 0.5)
+		glass.size = Vector2(rw, rh)
+		_machine_wrap.add_child(glass)
+		sym.position = Vector2(pad, pad)
 		sym.size = Vector2(rw - pad * 2.0, rh - pad * 2.0)
-		_machine_wrap.add_child(sym)
+		glass.add_child(sym)
 		_reel_nodes.append(sym)
+		_reel_base_y.append(pad)
 
 	# Palanca física roja (superpuesta en la misma resolución 816x624).
 	_lever_tex = TextureRect.new()
@@ -206,6 +232,34 @@ func _ready() -> void:
 	_show_initial()
 
 
+func _process(delta: float) -> void:
+	if not visible or _reel_nodes.size() < 3:
+		return
+	for i in 3:
+		var off := 0.0
+		if _reel_spinning[i]:
+			# Símbolo nuevo deslizando desde arriba (ease-out) hasta su sitio.
+			_reel_scroll_t[i] += delta
+			var k := clampf(_reel_scroll_t[i] / SPIN_TICK, 0.0, 1.0)
+			off = -SCROLL_PX * (1.0 - k) * (1.0 - k)
+		elif _reel_bounce_t[i] >= 0.0:
+			_reel_bounce_t[i] += delta
+			var t: float = _reel_bounce_t[i]
+			if t >= BOUNCE_TIME:
+				_reel_bounce_t[i] = -1.0
+			else:
+				off = BOUNCE_PX * exp(-BOUNCE_DAMP * t) * sin(BOUNCE_W * t)
+		_reel_nodes[i].position.y = _reel_base_y[i] + off
+
+
+func _reset_reel_motion() -> void:
+	for i in mini(3, _reel_nodes.size()):
+		_reel_spinning[i] = false
+		_reel_scroll_t[i] = 0.0
+		_reel_bounce_t[i] = -1.0
+		_reel_nodes[i].position.y = _reel_base_y[i]
+
+
 func open(coins: int, pack := "") -> void:
 	_coins = coins
 	if pack in _packs:
@@ -253,6 +307,7 @@ func _refresh_ui() -> void:
 
 
 func _show_initial() -> void:
+	_reset_reel_motion()
 	var syms: Array = _packs[_pack]["syms"]
 	for i in 3:
 		_reel_nodes[i].texture = syms[i % syms.size()]["tex"]
@@ -279,17 +334,24 @@ func pull_lever() -> void:
 	for i in 3:
 		finals.append(syms[_rng.randi_range(0, syms.size() - 1)])
 
-	var stops := [8, 13, 18]
+	var stops: Array[int] = [8, 13, 18]
+	for i in 3:
+		_reel_spinning[i] = true
+		_reel_bounce_t[i] = -1.0
 	for step in 19:
 		if step == 4:
 			_lever_tex.texture = TEX_LEVER_UP
 		for i in 3:
 			if step < stops[i]:
 				_reel_nodes[i].texture = syms[_rng.randi_range(0, syms.size() - 1)]["tex"]
+				_reel_scroll_t[i] = 0.0
 			elif step == stops[i]:
 				_reel_nodes[i].texture = finals[i]["tex"]
+				# Freno físico: se pasa de largo y rebota amortiguado hasta el reposo.
+				_reel_spinning[i] = false
+				_reel_bounce_t[i] = 0.0
 				Sfx.play("slot_tick", -2.0, 0.94 + i * 0.08)
-		await get_tree().create_timer(0.06).timeout
+		await get_tree().create_timer(SPIN_TICK).timeout
 
 	var a := str(finals[0]["id"])
 	var b := str(finals[1]["id"])

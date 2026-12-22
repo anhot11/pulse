@@ -26,7 +26,8 @@ var offered := {}
 
 
 func _ready() -> void:
-	add_theme_stylebox_override("panel", UiKit.glass(0.78, 32, 12))
+	# Algo más opaco: el texto se lee bien también sobre el baño o el dormitorio oscuro.
+	add_theme_stylebox_override("panel", UiKit.glass(0.84, 32, 12))
 	custom_minimum_size.y = HEIGHT
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 8)
@@ -58,6 +59,7 @@ func _ready() -> void:
 	var hint := UiKit.small("Desliza sobre el personaje para girarlo")
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_font_size_override("font_size", 20)
+	hint.add_theme_color_override("font_color", Color(UiKit.INK, 0.72))
 	col.add_child(hint)
 	visible = false
 
@@ -100,6 +102,7 @@ func _fill() -> void:
 		if t[0] == _tab:
 			name_l.text = t[2]
 	name_l.add_theme_font_size_override("font_size", 28)
+	name_l.add_theme_color_override("font_color", UiKit.INK)
 	name_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_head.add_child(name_l)
 	for sn: String in Wardrobe.SETS:
@@ -131,7 +134,9 @@ func _fill() -> void:
 					continue
 				any = true
 				var cols: Array = _st.get("colors", {}).get(id, it["colors"])
-				_body.add_child(UiKit.small(str(it["name"])))
+				var nl := UiKit.small(str(it["name"]))
+				nl.add_theme_color_override("font_color", UiKit.INK)
+				_body.add_child(nl)
 				_body.add_child(_swatches(Wardrobe.PALETTE, str(cols[0]), "color_a:" + id))
 				_body.add_child(_swatches(Wardrobe.PALETTE, str(cols[1] if cols.size() > 1 else cols[0]), "color_b:" + id))
 			if not any:

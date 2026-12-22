@@ -8,6 +8,12 @@ shader_type canvas_item;
 
 uniform int channel = 0;
 uniform float zap = 0.0;
+// Relación ancho/alto real de la pantalla (mitad superior de la Smart TV): corrige el
+// radar, el globo y la luna para que sean círculos y no óvalos estirados.
+uniform float aspect = 1.65;
+// tv_overlay.gd fija `aspect` con el tamaño real del rectángulo. Con auto_aspect = true
+// el shader la mide él mismo con las derivadas de UV (y `aspect` queda de respaldo).
+uniform bool auto_aspect = false;
 
 float hash21(vec2 p) {
 	vec2 q = fract(p * vec2(123.34, 456.21));
@@ -26,7 +32,7 @@ float vnoise(vec2 p) {
 	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-vec3 news(vec2 uv, float t) {
+vec3 news(vec2 uv, float t, float ar) {
 	// Fondo de estudio azul profundo con degradado y ondas luminosas sobre el horizonte.
 	vec3 col = mix(vec3(0.05, 0.12, 0.28), vec3(0.12, 0.3, 0.55), uv.y);
 	for (int k = 0; k < 3; k++) {
@@ -37,7 +43,7 @@ vec3 news(vec2 uv, float t) {
 	}
 	// Globo terráqueo esquemático a la derecha.
 	vec2 g = uv - vec2(0.76, 0.46);
-	g.x *= 1.7;
+	g.x *= ar;
 	float r = length(g);
 	float globe = smoothstep(0.2, 0.19, r);
 	float grid = smoothstep(0.02, 0.0, abs(fract((g.x / max(0.2 - r * 0.5, 0.05)) * 2.0 + t * 0.15) - 0.5) - 0.46);
@@ -72,16 +78,16 @@ vec3 music(vec2 uv, float t) {
 	return col;
 }
 
-vec3 weather(vec2 uv, float t) {
+vec3 weather(vec2 uv, float t, float ar) {
 	vec3 col = mix(vec3(0.02, 0.12, 0.1), vec3(0.04, 0.2, 0.18), uv.y);
 	vec2 c = uv - vec2(0.5, 0.5);
-	c.x *= 1.75;
+	c.x *= ar;
 	float r = length(c);
 	// Anillos del radar.
 	float rings = smoothstep(0.01, 0.0, abs(fract(r * 6.0) - 0.5) - 0.47) * step(r, 0.5);
 	col += vec3(0.1, 0.55, 0.35) * rings * 0.6;
 	// Barrido circular con estela.
-	float ang = atan(c.y, c.x);
+	float ang = atan(c.y, c.x + (abs(c.x) + abs(c.y) < 1e-6 ? 1e-6 : 0.0));
 	float sweep = fract((ang / 6.2831853) + t * 0.18);
 	float trail = pow(1.0 - sweep, 8.0) * step(r, 0.5);
 	col += vec3(0.2, 1.0, 0.55) * trail * 0.65;
@@ -95,7 +101,7 @@ vec3 weather(vec2 uv, float t) {
 	return col;
 }
 
-vec3 cinema(vec2 uv, float t) {
+vec3 cinema(vec2 uv, float t, float ar) {
 	vec3 col = mix(vec3(0.03, 0.02, 0.08), vec3(0.12, 0.06, 0.18), uv.y);
 	// Estrellas que derivan lentamente y titilan.
 	vec2 sp = uv * vec2(42.0, 24.0) + vec2(t * 0.6, 0.0);
@@ -106,7 +112,7 @@ vec3 cinema(vec2 uv, float t) {
 	star *= step(0.82, h) * (0.6 + 0.4 * sin(t * 3.0 + h * 40.0));
 	col += vec3(1.0, 0.95, 0.85) * star;
 	// Luna cálida y horizonte de colinas.
-	float moon = smoothstep(0.075, 0.07, length((uv - vec2(0.72, 0.66)) * vec2(1.75, 1.0)));
+	float moon = smoothstep(0.075, 0.07, length((uv - vec2(0.72, 0.66)) * vec2(ar, 1.0)));
 	col = mix(col, vec3(1.0, 0.88, 0.62), moon);
 	float hill = 0.25 + 0.05 * sin(uv.x * 7.0 + 1.3) + 0.03 * sin(uv.x * 17.0);
 	col = mix(col, vec3(0.04, 0.03, 0.06), step(uv.y, hill));
@@ -121,15 +127,22 @@ vec3 cinema(vec2 uv, float t) {
 void fragment() {
 	vec2 uv = vec2(UV.x, 1.0 - UV.y);
 	float t = TIME;
+	float ar = clamp(aspect, 0.25, 4.0);
+	if (auto_aspect) {
+		float du = abs(dFdx(UV.x)) + abs(dFdy(UV.x));
+		float dv = abs(dFdx(UV.y)) + abs(dFdy(UV.y));
+		float m = dv / max(du, 1e-7);
+		ar = (du > 1e-7 && m > 0.25 && m < 4.0) ? m : ar;
+	}
 	vec3 col;
 	if (channel == 1) {
 		col = music(uv, t);
 	} else if (channel == 2) {
-		col = weather(uv, t);
+		col = weather(uv, t, ar);
 	} else if (channel == 3) {
-		col = cinema(uv, t);
+		col = cinema(uv, t, ar);
 	} else {
-		col = news(uv, t);
+		col = news(uv, t, ar);
 	}
 	// Scanlines sutiles y viñeta suave de panel.
 	float scan = 0.94 + 0.06 * sin(UV.y * 820.0 + t * 4.0);

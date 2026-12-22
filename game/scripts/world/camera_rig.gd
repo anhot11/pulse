@@ -29,6 +29,12 @@ var _fov := 40.0
 var _vel_pos := Vector3.ZERO
 var _vel_look := Vector3.ZERO
 var _sway_t := 0.0
+## Amplitud actual del balanceo de "cámara en mano" (se funde al cambiar de plano).
+var _sway_k := 1.0
+## Planos fijos (sentada, dormida, hospital): la cámara queda casi quieta.
+const STILL_SHOTS := {"pc_sit": 0.06, "tv_sit": 0.06, "sleep": 0.05, "hospital": 0.08, "bed": 0.12, "stargaze": 0.15}
+## Paso máximo del muelle: un pico de fotograma en Android no dispara ni pasa de largo.
+const MAX_DT := 0.05
 ## Los planos se definen relativos al cuarto; la cámara sigue este X (suavizado).
 var follow_x := 0.0
 
@@ -63,6 +69,7 @@ func define_shot(shot_name: String, pos: Vector3, look: Vector3, fov_deg := 40.0
 func set_shot(shot_name: String, instant := false) -> void:
 	shot = shot_name
 	if instant:
+		_sway_k = float(STILL_SHOTS.get(shot, 1.0))
 		var s: Dictionary = shots[shot]
 		_pos = s["pos"] + Vector3(follow_x, 0, 0)
 		_look = s["look"] + Vector3(follow_x, 0, 0)
@@ -73,24 +80,36 @@ func set_shot(shot_name: String, instant := false) -> void:
 
 
 func _process(delta: float) -> void:
+	# Subpasos de MAX_DT como mucho (y un pico de más de 4 pasos se descarta): el muelle
+	# es estable en cualquier fotograma y conserva su velocidad aunque el móvil vaya lento.
+	var dt := clampf(delta, 0.0, MAX_DT * 4.0)
 	var s: Dictionary = shots[shot]
 	var goal_pos: Vector3 = s["pos"] + Vector3(follow_x, 0, 0)
 	var goal_look: Vector3 = s["look"] + Vector3(follow_x, 0, 0)
-	_pos = _smooth(_pos, goal_pos, delta, true)
-	_look = _smooth(_look, goal_look, delta, false)
-	_fov = lerpf(_fov, s["fov"], clampf(delta * 3.0, 0.0, 1.0))
-	_sway_t += delta
+	var left := dt
+	while left > 1e-6:
+		var h := minf(left, MAX_DT)
+		_pos = _smooth(_pos, goal_pos, h, true)
+		_look = _smooth(_look, goal_look, h, false)
+		left -= h
+	var goal_fov: float = s["fov"]
+	_fov = lerpf(_fov, goal_fov, 1.0 - exp(-dt * 3.0))
+	var sway_goal: float = float(STILL_SHOTS.get(shot, 1.0))
+	_sway_k = lerpf(_sway_k, sway_goal, 1.0 - exp(-dt * 2.5))
+	_sway_t += dt
 	_apply()
 
 
-## Muelle críticamente amortiguado: llega sin rebotar.
+## Muelle críticamente amortiguado (aproximación polinómica de exp(-ωt)): llega sin rebotar.
+## El paso se acota a MAX_DT para que un fotograma largo no lo vuelva inestable.
 func _smooth(cur: Vector3, goal: Vector3, delta: float, is_pos: bool) -> Vector3:
 	var omega := 4.0
 	var vel := _vel_pos if is_pos else _vel_look
-	var x := omega * delta
+	var dt := clampf(delta, 0.0, MAX_DT)
+	var x := omega * dt
 	var e := 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x)
 	var change := cur - goal
-	var temp := (vel + change * omega) * delta
+	var temp := (vel + change * omega) * dt
 	vel = (vel - temp * omega) * e
 	var out := goal + (change + temp) * e
 	if is_pos:
@@ -101,8 +120,16 @@ func _smooth(cur: Vector3, goal: Vector3, delta: float, is_pos: bool) -> Vector3
 
 
 func _apply() -> void:
-	# Leve respiración de cámara en mano para dar vida al plano.
-	var handheld := Vector3(sin(_sway_t * 0.7) * 0.006, sin(_sway_t * 0.9) * 0.005, 0.0)
+	# Leve respiración de cámara en mano: dos armónicos no múltiplos por eje (sin bucle
+	# visible), sutil en planos normales y casi nula en los planos fijos.
+	var t := _sway_t
+	var handheld := Vector3(
+		sin(t * 0.7) * 0.0035 + sin(t * 1.73 + 0.6) * 0.0012,
+		sin(t * 0.9 + 1.1) * 0.003 + sin(t * 2.11) * 0.001,
+		0.0) * _sway_k
 	global_position = _pos + handheld
-	look_at(_look, Vector3.UP)
+	var to_look := _look - global_position
+	# look_at falla si el objetivo coincide con la cámara o el eje es paralelo a UP.
+	if to_look.length_squared() > 1e-8 and absf(to_look.normalized().dot(Vector3.UP)) < 0.999:
+		look_at(_look, Vector3.UP)
 	fov = _fov

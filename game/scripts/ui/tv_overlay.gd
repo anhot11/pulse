@@ -23,6 +23,9 @@ const TICKER_SPEED := 90.0
 
 var _idx := 0
 var _mat: ShaderMaterial
+## Rectángulo de la pantalla: su proporción alimenta el uniform `aspect` del shader
+## (el radar del canal Clima es un círculo perfecto en cualquier resolución).
+var _screen_rect: ColorRect
 var _badge: PanelContainer
 var _badge_sb: StyleBoxFlat
 var _ch_lbl: Label
@@ -80,6 +83,8 @@ func _ready() -> void:
 	_mat.shader = TV_SHADER
 	emit_rect.material = _mat
 	screen.add_child(emit_rect)
+	_screen_rect = emit_rect
+	emit_rect.resized.connect(_update_aspect)
 
 	# Insignia del canal (arriba a la izquierda).
 	_badge = PanelContainer.new()
@@ -164,6 +169,7 @@ func _ready() -> void:
 
 	visible = false
 	_apply()
+	_update_aspect.call_deferred()
 
 
 func _process(delta: float) -> void:
@@ -179,6 +185,17 @@ func open() -> void:
 	visible = true
 	_apply()
 	_zap()
+	# Al hacerse visible el layout se recalcula: se fija ya y otra vez tras el layout.
+	_update_aspect()
+	_update_aspect.call_deferred()
+
+
+## Ancho/alto real de la pantalla para el shader (uniform float aspect).
+func _update_aspect() -> void:
+	if _mat == null or _screen_rect == null or not is_instance_valid(_screen_rect):
+		return
+	var sz := _screen_rect.size
+	_mat.set_shader_parameter("aspect", maxf(sz.x, 1.0) / maxf(sz.y, 1.0))
 
 
 func set_channel(idx: int) -> void:
