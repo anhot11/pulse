@@ -145,14 +145,29 @@ var _room_lights_on: Dictionary = {
 	"patio": true,
 }
 var _room_lights: Dictionary = {}
+## Culling espacial: cada luz de interior se multiplica por la cercanía de la cámara a su
+## cuarto. En el centro de un cuarto solo cuenta la suya; al caminar se funden dos.
+const LIGHT_FULL_DIST := 1.5
+const LIGHT_ZERO_DIST := 4.0
+## Capa de render (bit) del primer cuarto: filtra qué objetos proyectan sombra.
+const ROOM_LAYER0 := 10
+## Por debajo de esta energía (noche, dormir) la luz principal no merece mapa de sombras.
+const KEY_SHADOW_MIN := 0.12
+var _view_x := 0.0
+var _view_w: PackedFloat32Array = [0.0, 0.0, 1.0, 0.0, 0.0]  # peso por cuarto (orden ROOMS)
+var _room_e: PackedFloat32Array = [0.0, 0.0, 0.0, 0.0, 0.0]  # energía antes del culling
+var _lamp_e := 0.0
+var _window_e: PackedFloat32Array = []
+var _window_room: PackedInt32Array = []
+var _shadow_ok := true  # el perfil gráfico admite sombras dinámicas
+var _sky_midnight := -1.0  # último valor aplicado al cielo del entorno
 var _switch_dots: Dictionary = {}
 var _switch_rockers: Dictionary = {}
 var _switch_hit_pos: Dictionary = {}
 var _decor_nodes: Dictionary = {}
 var _placed_decor: Array[String] = []
 var _firepit_placed := false
-var _ao_floor_mat: StandardMaterial3D
-var _ao_wall_mat: StandardMaterial3D
+var _ao_mat: StandardMaterial3D
 
 
 func _ready() -> void:
@@ -178,6 +193,7 @@ func _ready() -> void:
 	contact_shadow.position = Vector3(0, 0.016, 0.02)
 	add_child(contact_shadow)
 	_build_window_lights()
+	_tag_shadow_casters()
 	set_night(0.0)
 	refresh_quality()
 
@@ -237,7 +253,7 @@ func shower_global() -> Vector3:
 
 ## Aplica el perfil gráfico: Ultra Bajo sin sombras dinámicas ni reflejos (solo la
 ## sombra de contacto), Bajo/Medio intermedios y Alto con sombras suaves, luz cálida de
-## las ventanas, brillos especulares y tonemapping ACES.
+## las ventanas y brillos especulares; tonemapping ACES en Medio y Alto.
 func refresh_quality() -> void:
 	Pbr.refresh(pbr_materials)
 	# Pbr.refresh() repone la proyección en el mundo: la madera anclada a su pieza y los
@@ -247,7 +263,7 @@ func refresh_quality() -> void:
 			_tune_wood(m as StandardMaterial3D)
 	var q := Graphics.q()
 	var sh := int(q["shadow"])
-	key_light.shadow_enabled = sh > 0
+	_shadow_ok = sh > 0
 	key_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 	key_light.directional_shadow_blend_splits = false
 	# En Alto (atlas 2048) el texel es la mitad de grande que en 1024: compensar
@@ -256,21 +272,24 @@ func refresh_quality() -> void:
 	key_light.shadow_bias = 0.15 if sh >= 2048 else 0.12
 	key_light.shadow_normal_bias = 3.8 if sh >= 2048 else 2.6
 	key_light.shadow_blur = 2.0 if sh >= 2048 else [1.0, 1.6, 2.6][clampi(int(q["soft_shadow"]), 0, 2)]
-	# Sin sombras dinámicas ("blob"), la sombra de contacto hace todo el trabajo.
-	(contact_shadow.material_override as ShaderMaterial).set_shader_parameter("strength", 0.55 if sh > 0 else 0.8)
-	contact_shadow.scale = Vector3.ONE if sh > 0 else Vector3(1.15, 1.0, 1.15)
+	# gl_compatibility aplica los ajustes (brillo, contraste, saturación) en la pasada final, que
+	# ya existía en todos los perfiles: ACES en Medio y Alto solo añade cuentas ahí, no otra
+	# pasada. Bajo sigue en filmic. Ultra Bajo va en lineal y sin ajustes: se ahorra esas
+	# cuentas por píxel para compensar la oclusión de contacto.
+	env.adjustment_enabled = Graphics.preset != Graphics.ULTRA_LOW
 	env.tonemap_mode = [Environment.TONE_MAPPER_LINEAR, Environment.TONE_MAPPER_FILMIC,
 		Environment.TONE_MAPPER_ACES][clampi(int(q["tonemap"]), 0, 2)]
 	env.tonemap_exposure = float(q["exposure"])
+	env.tonemap_white = float(q["white"])
 	env.adjustment_contrast = float(q["contrast"])
+	env.adjustment_saturation = float(q["saturation"])
 	env.glow_enabled = bool(q["glow"])
 	var refl := bool(q["reflections"])
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY if refl \
 			else Environment.REFLECTION_SOURCE_DISABLED
 	# En Ultra Bajo y Bajo se desactiva la ReflectionProbe del baño para evitar
 	# artefactos verdes/corruptos en gl_compatibility (Mali/GLES3).
-	_update_bath_probe_visibility()
-	_apply_fire_light_visibility()
+	# (la visibilidad de sonda, hoguera y sombras la fija _apply_light(), al final).
 	if _mirror_mat:
 		_mirror_mat.albedo_color = Color("dfe9ef") if refl else Color("c9d9e3")
 		_mirror_mat.metallic = 1.0 if refl else 0.25
@@ -291,10 +310,10 @@ func refresh_quality() -> void:
 
 # --- Entorno y luces ---------------------------------------------------------------
 
-const SKY_ENV_TOP := Color("9cc8ff")
-const SKY_ENV_HORIZON := Color("ffe2c6")
-const SKY_ENV_GROUND_BOTTOM := Color("6b4a3a")
-const SKY_ENV_GROUND_HORIZON := Color("e8c2a4")
+const SKY_ENV_TOP := Color("a9c4e2")
+const SKY_ENV_HORIZON := Color("f0e5d8")
+const SKY_ENV_GROUND_BOTTOM := Color("5f5249")
+const SKY_ENV_GROUND_HORIZON := Color("cfbba8")
 const MIDNIGHT_DEEP := Color("060918")
 const MIDNIGHT_HORIZON := Color("0a0f24")
 const SLEEP_INDIGO := Color("2a3a6e")
@@ -316,16 +335,11 @@ func _build_environment() -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 0.2
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.tonemap_exposure = 1.05
-	env.tonemap_white = 6.0
 	env.glow_enabled = true
 	env.glow_intensity = 0.3
 	env.glow_bloom = 0.03
-	env.glow_hdr_threshold = 1.1
-	env.adjustment_enabled = true
-	env.adjustment_saturation = 1.04
-	env.adjustment_contrast = 1.04
+	env.glow_hdr_threshold = 1.2  # solo lámparas y destellos: encimera y lavabo llegan a 1,16
+	# Tonemapping, exposición, contraste y saturación los fija refresh_quality() por perfil.
 	var world_env := WorldEnvironment.new()
 	world_env.environment = env
 	add_child(world_env)
@@ -363,9 +377,14 @@ func _build_lights() -> void:
 	add_child(lamp_light)
 
 
-## La luz de relleno acompaña a la cámara de cuarto en cuarto.
+## La luz de relleno acompaña a la cámara de cuarto en cuarto y las de cada cuarto se
+## funden según la cercanía. Se llama en cada fotograma: con la cámara quieta no hace nada.
 func follow(x: float) -> void:
+	if absf(x - _view_x) < 0.002:
+		return
+	_view_x = x
 	fill_light.position.x = x - 2.0
+	_update_light_culling()
 
 
 func _process(delta: float) -> void:
@@ -380,7 +399,13 @@ func _process(delta: float) -> void:
 		for d in _doors:
 			var near := absf(hx - float(d["x"])) < 1.35 and absf(watch.global_position.z) < 1.0
 			var goal := 1.0 if near else 0.0
-			d["open"] = move_toward(float(d["open"]), goal, delta * 2.2)
+			var was := float(d["open"])
+			var now_open := move_toward(was, goal, delta * 2.2)
+			d["open"] = now_open
+			if was == 0.0 and now_open > 0.0:
+				Sfx.play("door_open", -8.0)
+			elif was > 0.0 and now_open == 0.0:
+				Sfx.play("door_close", -8.0)
 			var k := smoothstep(0.0, 1.0, float(d["open"]))
 			(d["node"] as Node3D).rotation.y = k * deg_to_rad(100.0) * float(d["dir"])
 	if absf(_closet_open - _closet_goal) > 0.001:
@@ -420,7 +445,8 @@ func _shader_mat(shader: Shader, params := {}) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
 	m.shader = shader
 	for k: String in params:
-		m.set_shader_parameter(k, params[k])
+		var v: Variant = params[k]
+		m.set_shader_parameter(k, Pbr.natural(v as Color) if v is Color else v)
 	# Texturas PBR: tarima (4 tablas por repetición), yeso y azulejos (2×2 por repetición).
 	match shader:
 		FLOOR_SHADER:
@@ -852,27 +878,29 @@ func _build_room_shell(id: String) -> void:
 	floor_mesh.size = Vector2(HALF * 2.0, 7.0)
 	var floor_mat: Material
 	var wall_mat: Material
+	# Roble natural, en parámetros explícitos (sRGB) en vez de los valores por defecto.
+	var oak := {"wood_a": Color("a4835f"), "wood_b": Color("826449")}
 	match id:
 		"bath":
-			floor_mat = _shader_mat(TILE_SHADER, {"tile_a": Color("e0e6e7"), "tile_b": Color("d1d9dc"), "tile_size": 0.3})
-			wall_mat = _shader_mat(TILE_SHADER, {"tile_a": Color("86aab7"), "tile_b": Color("7397a5"),
-				"grout": Color("dce2e4"), "tile_size": 0.18})
+			floor_mat = _shader_mat(TILE_SHADER, {"tile_a": Color("cdd2d1"), "tile_b": Color("c0c7c7"), "tile_size": 0.3})
+			wall_mat = _shader_mat(TILE_SHADER, {"tile_a": Color("91a9ae"), "tile_b": Color("7f989e"),
+				"grout": Color("ccd1d0"), "tile_size": 0.18})
 		"bedroom":
-			floor_mat = _shader_mat(FLOOR_SHADER)
-			wall_mat = _shader_mat(WALL_SHADER, {"top_color": Color("b2acc4"), "bottom_color": Color("817a96"),
-				"trim_color": Color("504760"), "corner_shade": 0.26})
+			floor_mat = _shader_mat(FLOOR_SHADER, oak)
+			wall_mat = _shader_mat(WALL_SHADER, {"top_color": Color("b1abb8"), "bottom_color": Color("837d8c"),
+				"trim_color": Color("4e4856"), "corner_shade": 0.26})
 		"living":
-			floor_mat = _shader_mat(FLOOR_SHADER)
+			floor_mat = _shader_mat(FLOOR_SHADER, oak)
 			# Crema-avena arriba, arrimadero arena-terracota con moldura y zócalo de nogal.
-			wall_mat = _shader_mat(WALL_SHADER, {"top_color": Color("dcd3c6"), "bottom_color": Color("b59d8d"),
+			wall_mat = _shader_mat(WALL_SHADER, {"top_color": Color("cfc6b8"), "bottom_color": Color("ab998b"),
 				"trim_color": Color("5d4030"), "trim_height": 0.14, "wainscot_height": 0.95,
-				"wainscot_color": Color("ab9384"), "rail_color": Color("5d4030"), "corner_shade": 0.24})
+				"wainscot_color": Color("a39083"), "rail_color": Color("5d4030"), "corner_shade": 0.24})
 		"patio":
 			# El patio se construye aparte con césped, baldosas y cielo abierto.
 			return
 		_:
-			floor_mat = _shader_mat(TILE_SHADER, {"tile_a": Color("efe7d8"), "tile_b": Color("e3d8c4"), "tile_size": 0.35, "rough": 0.5})
-			wall_mat = _shader_mat(WALL_SHADER, {"top_color": Color("becab9"), "bottom_color": Color("869c8b"),
+			floor_mat = _shader_mat(TILE_SHADER, {"tile_a": Color("d5cab7"), "tile_b": Color("c9bda8"), "tile_size": 0.35, "rough": 0.5})
+			wall_mat = _shader_mat(WALL_SHADER, {"top_color": Color("bbc3b5"), "bottom_color": Color("869788"),
 				"trim_color": Color("5d4030"), "corner_shade": 0.2})
 	_add(floor_mesh, floor_mat, Vector3(cx, 0, BACK_Z + 3.5))
 	var back := PlaneMesh.new()
@@ -1219,11 +1247,12 @@ func set_mailbox(k: float) -> void:
 # --- Baño ------------------------------------------------------------------------------
 
 func _build_bath(cx: float) -> void:
-	var white := _mat(Color("f7f9fa"), 0.25)
+	var white := _mat(Color("e4e7e7"), 0.25)
 	var chrome := _mat(Color("d5dde2"), 0.18, 0.9)
 	var tiles := _shader_mat(TILE_SHADER, {"tile_a": Color("8eb2bf"), "tile_b": Color("7ba0ae"), "tile_size": 0.15})
 	# Hornacina de la ducha: pared alicatada detrás del personaje y plato de ducha.
-	_box(Vector3(1.6, 2.3, 0.1), tiles, Vector3(cx, 1.15, -0.62))
+	# Termina en cx + 0.62: más ancha tapaba la mitad izquierda del espejo desde la cámara.
+	_box(Vector3(1.42, 2.3, 0.1), tiles, Vector3(cx - 0.09, 1.15, -0.62))
 	# Plato de resina con textura de piedra y bordillo más claro.
 	var tray := _pbr_mat(Color("e3e6e4"), "stone", 0.5, 0.7, 0.9)
 	_box(Vector3(1.1, 0.012, 1.0), tray, Vector3(cx, 0.006, -0.08))
@@ -1278,9 +1307,9 @@ func _build_bath(cx: float) -> void:
 		m_box(grid, Vector3(0.026, 2.0, 0.014), Vector3(gx, 1.03, gz))
 	for gy: float in [0.53, 1.03, 1.53]:
 		m_box(grid, Vector3(0.026, 0.014, 0.93), Vector3(gx, gy, -0.095))
-	for ex: float in [-0.805, 0.805]:
+	for ex: float in [-0.805, 0.625]:
 		m_box(grid, Vector3(0.022, 2.32, 0.115), Vector3(cx + ex, 1.16, -0.62))
-	m_box(grid, Vector3(1.632, 0.022, 0.115), Vector3(cx, 2.31, -0.62))
+	m_box(grid, Vector3(1.452, 0.022, 0.115), Vector3(cx - 0.09, 2.31, -0.62))
 	# Nicho de ducha: marco negro, fondo salvia y balda de roble con dos frascos.
 	var nc := Vector3(cx - 0.36, 1.36, -0.57)
 	for s: float in [-1.0, 1.0]:
@@ -1351,7 +1380,11 @@ func _build_bath(cx: float) -> void:
 	for s: float in [-1.0, 1.0]:
 		m_handle(fittings, Vector3(sx + s * 0.036, 0.5, BACK_Z + 0.482), 0.16, true)
 	_box(Vector3(0.74, 0.05, 0.48), _pbr_mat(Color("f1eee8"), "stone", 0.3, 0.7, 0.6), Vector3(sx, 0.775, BACK_Z + 0.26))
-	_sphere(0.2, white, Vector3(sx, 0.8, BACK_Z + 0.28), Vector3(1.0, 0.35, 0.8))
+	# Lavabo de sobreponer ovalado y hueco (40 × 32 cm, borde a 0,90 m).
+	var basin := m_new()
+	_basin(basin, Vector3(sx, 0.8, BACK_Z + 0.28))
+	basin.generate_normals()
+	_merged(basin, white)
 	_cyl(0.012, 0.012, 0.16, chrome, Vector3(sx, 0.88, BACK_Z + 0.1))
 	var spout := _cyl(0.01, 0.01, 0.1, chrome, Vector3(sx, 0.95, BACK_Z + 0.15))
 	spout.rotation.x = PI * 0.5
@@ -1376,14 +1409,15 @@ func _build_bath(cx: float) -> void:
 	_merged(sconces, opal, null, false)
 	_merged(fittings, brass)
 	# Toallero con toalla.
-	_cyl(0.01, 0.01, 0.5, chrome, Vector3(cx - 1.35, 1.35, BACK_Z + 0.08)).rotation.z = PI * 0.5
-	# Toalla de rizo doblada sobre la barra, con cenefa crema.
+	_cyl(0.01, 0.01, 0.5, chrome, Vector3(cx - 1.35, 1.53, BACK_Z + 0.08)).rotation.z = PI * 0.5
+	# Toalla de rizo doblada sobre la barra, con cenefa crema (cuelga 18 cm por encima de
+	# la cisterna: no roza la tapa ni el pulsador).
 	var hang := _pbr_mat(Color("d98d7c"), "fabric", 0.95, 0.14, 1.2)
-	_box(Vector3(0.42, 0.55, 0.03), hang, Vector3(cx - 1.35, 1.1, BACK_Z + 0.1))
-	var fold := _cyl(0.024, 0.024, 0.42, hang, Vector3(cx - 1.35, 1.362, BACK_Z + 0.09), null, 14)
+	_box(Vector3(0.42, 0.55, 0.03), hang, Vector3(cx - 1.35, 1.28, BACK_Z + 0.1))
+	var fold := _cyl(0.024, 0.024, 0.42, hang, Vector3(cx - 1.35, 1.542, BACK_Z + 0.09), null, 14)
 	fold.rotation.z = PI * 0.5
 	var band := m_new()
-	for e: Vector2 in [Vector2(0.9, 0.05), Vector2(0.955, 0.012), Vector2(0.845, 0.012)]:
+	for e: Vector2 in [Vector2(1.08, 0.05), Vector2(1.135, 0.012), Vector2(1.025, 0.012)]:
 		m_box(band, Vector3(0.424, e.y, 0.034), Vector3(cx - 1.35, e.x, BACK_Z + 0.1))
 	_merged(band, _pbr_mat(Color("fbeee0"), "fabric", 0.95, 0.14, 1.0), null, false)
 	# Alfombrilla tejida (nido de abeja con cenefa) sobre una base algo mayor: canto mullido.
@@ -1398,6 +1432,23 @@ func _build_bath(cx: float) -> void:
 	# Modelo 3D optimizado de Sketchfab (pack de detergente, controlable por catálogo).
 	var det := _place_prop("res://assets/props/detergent.glb", Vector3(cx + 1.66, 0.0, BACK_Z + 0.52), 0.28, -22.0)
 	_register_decor("detergent_pack", det)
+
+
+## Cuenco ovalado hueco: pared exterior, borde redondeado e interior hasta el desagüe.
+static func _basin(st: SurfaceTool, at: Vector3) -> void:
+	var prof: Array[Vector2] = [Vector2(0.62, 0.0), Vector2(0.88, 0.045), Vector2(0.99, 0.092), Vector2(0.97, 0.1),
+		Vector2(0.92, 0.096), Vector2(0.8, 0.05), Vector2(0.5, 0.022), Vector2(0.01, 0.016)]
+	var n := 28
+	for k in range(1, prof.size()):
+		for i in n:
+			var a0 := TAU * float(i) / float(n)
+			var a1 := TAU * float((i + 1) % n) / float(n)
+			var u0 := at + Vector3(cos(a0) * prof[k].x * 0.2, prof[k].y, sin(a0) * prof[k].x * 0.16)
+			var u1 := at + Vector3(cos(a1) * prof[k].x * 0.2, prof[k].y, sin(a1) * prof[k].x * 0.16)
+			var l0 := at + Vector3(cos(a0) * prof[k - 1].x * 0.2, prof[k - 1].y, sin(a0) * prof[k - 1].x * 0.16)
+			var l1 := at + Vector3(cos(a1) * prof[k - 1].x * 0.2, prof[k - 1].y, sin(a1) * prof[k - 1].x * 0.16)
+			for v: Vector3 in [u0, l0, l1, u0, l1, u1]:
+				st.add_vertex(v)
 
 
 func _build_toilet(base_pos: Vector3, porcelain: Material, chrome: Material) -> void:
@@ -1525,7 +1576,8 @@ func _build_bedroom(cx: float) -> void:
 	# Al dormir, el halo se acerca a la almohada: roza pelo, mejilla y embozo.
 	_lamp_sleep = Vector3(nx + 0.6, 1.2, BED_Z + 0.32)
 	lamp_light.position = _lamp_home
-	# Libros apilados y taza en la mesita, y tirador de latón en el cajón.
+	# Libros apilados y taza en la mesita (por catálogo), y tirador de latón en el cajón.
+	var night_from := get_child_count()
 	var night_books: Array[Array] = [[Vector3(0.15, 0.032, 0.11), Color("4f6d8a"), 0.18],
 		[Vector3(0.135, 0.026, 0.1), Color("c8902f"), -0.12], [Vector3(0.12, 0.022, 0.09), Color("b98791"), 0.3]]
 	var by := 0.55
@@ -1539,9 +1591,10 @@ func _build_bedroom(cx: float) -> void:
 	m_ring(mug_st, 0.013, 0.022, Vector3(nx - 0.168, 0.587, BED_Z - 0.07), Vector3(PI * 0.5, 0, 0), 14)
 	_merged(mug_st, mug)
 	_cyl(0.028, 0.028, 0.003, _mat(Color("6a4028"), 0.35), Vector3(nx - 0.13, 0.6205, BED_Z - 0.07), null, 16)
+	_register_decor_since("bedroom_nightstand_set", night_from)
 	_sphere(0.014, _mat(Color("c9a64a"), 0.3, 0.85), Vector3(nx, 0.42, BED_Z + 0.012))
 	# Guirnalda cálida: dos ondas sobre el cabecero y otra en la pared. Solo emisiva: se
-	# apaga casi del todo con _sleep_dim para no deslumbrar al dormir.
+	# apaga casi del todo con _sleep_dim para no deslumbrar al dormir. Por catálogo, halo incluido.
 	var fairy := _glow_mat(Color("ffe9c4"), Color("ffbe73"), 0.9, 2.2, 0.06, "bedroom")
 	var cable := _mat(Color("6d5a4c"), 0.8)
 	var hb_cable := m_new()
@@ -1549,8 +1602,9 @@ func _build_bedroom(cx: float) -> void:
 	var hx := -BED_LEN * 0.5 + 0.034
 	for s: float in [-1.0, 1.0]:
 		m_string_lights(hb_cable, hb_bulbs, Vector3(hx, 1.19, 0.0), Vector3(hx, 1.19, s * 0.52), 0.09, 6, 0.011)
-	_merged(hb_cable, cable, bed, false)
-	_merged(hb_bulbs, fairy, bed, false)
+	_register_decor("bedroom_fairy_lights", _merged(hb_cable, cable, bed, false))
+	_register_decor("bedroom_fairy_lights", _merged(hb_bulbs, fairy, bed, false))
+	var garland_from := get_child_count()
 	var wall_cable := m_new()
 	var wall_bulbs := m_new()
 	var wz := BACK_Z + 0.03
@@ -1559,6 +1613,7 @@ func _build_bedroom(cx: float) -> void:
 	_merged(wall_cable, cable, null, false)
 	_merged(wall_bulbs, fairy, null, false)
 	_halo(Vector3(cx - 1.18, 2.36, BACK_Z + 0.003), Vector2(1.5, 0.8), Color("ffb870"), 0.05, 0.26, "bedroom")
+	_register_decor_since("bedroom_fairy_lights", garland_from)
 	# Armario de dos puertas (se abre al vestirse).
 	var ax := cx + 1.45
 	# Caja hueca (costados, trasera, suelo y techo): al abrir se ve la ropa colgada.
@@ -1837,10 +1892,12 @@ func _build_living(cx: float) -> void:
 			fold.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	# Moldura de techo oscura sobre la pared del fondo.
 	_crown(cx)
-	# Dos cuadros mid-century sobre el sofá y reloj de latón a la derecha.
+	# Dos cuadros mid-century sobre el sofá y reloj de latón a la derecha (por catálogo).
 	_wall_art(_art_tex("arcs"), Vector3(cx - 0.18, 2.48, BACK_Z), Vector2(0.28, 0.35), walnut)
 	_wall_art(_art_tex("shapes"), Vector3(cx + 0.56, 2.48, BACK_Z), Vector2(0.28, 0.35), walnut)
+	var clock_from := get_child_count()
 	_wall_clock(Vector3(cx + 1.04, 2.45, BACK_Z))
+	_register_decor_since("living_wall_clock", clock_from)
 	# Lámpara colgante cálida (solo emisiva: ninguna luz dinámica extra).
 	var lx := cx + 0.15
 	var lz := BACK_Z + 0.78
@@ -1997,9 +2054,10 @@ func _build_living(cx: float) -> void:
 	chair_back.position = Vector3(dx, 0.72, BACK_Z + 1.05)
 	add_child(chair_back)
 	_box(Vector3(0.05, 0.3, 0.02), dark, Vector3(dx, 0.58, BACK_Z + 1.09))
-	# Props 3D reales: monstera a la izquierda del sofá, planta a su derecha y corneta
+	# Props 3D reales: monstera a la izquierda del sofá (por catálogo: tapa parte de la tele
+	# y repite la planta), planta a su derecha y corneta
 	# sobre soporte bajo de nogal a la izquierda del mueble de la tele (sin tapar la pantalla).
-	_place_prop("res://assets/props/monstera.glb", Vector3(cx - 0.88, 0.0, BACK_Z + 0.62), 0.85, 0.0)
+	_register_decor("living_monstera", _place_prop("res://assets/props/monstera.glb", Vector3(cx - 0.88, 0.0, BACK_Z + 0.62), 0.85, 0.0))
 	_place_prop("res://assets/props/potted_plant.glb", Vector3(cx + 0.94, 0.0, BACK_Z + 1.16), 0.58, 0.0)
 	var spk_pos := Vector3(cx - 1.86, 0.0, BACK_Z + 0.38)
 	var spk_stand := Node3D.new()
@@ -2456,10 +2514,10 @@ func _build_kitchen(cx: float) -> void:
 	_cyl(0.14, 0.09, 0.07, _mat(Color("c97a63"), 0.6), Vector3(cx + 0.55, COUNTER_H + 0.035, COUNTER_Z + 0.05))
 	for i in 3:
 		_sphere(0.045, _mat([Color("d15a4d"), Color("d9ba57"), Color("84ad58")][i], 0.5), Vector3(cx + 0.5 + i * 0.05, COUNTER_H + 0.09, COUNTER_Z + 0.03 + (i % 2) * 0.04))
-	# Alimentos y despensa 3D optimizados (Poly Haven CC0).
-	_place_prop("res://assets/props/apple_prop.glb", Vector3(cx + 0.38, COUNTER_H, COUNTER_Z + 0.08), 0.095, 25.0)
-	_place_prop("res://assets/props/bananas_prop.glb", Vector3(cx + 0.52, COUNTER_H, COUNTER_Z - 0.1), 0.11, -35.0)
-	_place_prop("res://assets/props/pantry_box.glb", Vector3(cx - 0.85, 0.9, BACK_Z + 0.32), 0.24, 10.0)
+	# Alimentos y despensa 3D optimizados (Poly Haven CC0), por catálogo: el frutero ya basta.
+	_register_decor("kitchen_fruit_extra", _place_prop("res://assets/props/apple_prop.glb", Vector3(cx + 0.38, COUNTER_H, COUNTER_Z + 0.08), 0.095, 25.0))
+	_register_decor("kitchen_fruit_extra", _place_prop("res://assets/props/bananas_prop.glb", Vector3(cx + 0.52, COUNTER_H, COUNTER_Z - 0.1), 0.11, -35.0))
+	_register_decor("kitchen_pantry_box", _place_prop("res://assets/props/pantry_box.glb", Vector3(cx - 0.85, 0.9, BACK_Z + 0.32), 0.24, 10.0))
 	# Grifo de latón en arco sobre el fregadero.
 	var tap: Array[Vector3] = [Vector3(cx - 0.4, 0.9, BACK_Z + 0.09), Vector3(cx - 0.4, 1.13, BACK_Z + 0.09),
 		Vector3(cx - 0.4, 1.19, BACK_Z + 0.13), Vector3(cx - 0.4, 1.19, BACK_Z + 0.21), Vector3(cx - 0.4, 1.13, BACK_Z + 0.25)]
@@ -2548,14 +2606,18 @@ func _build_kitchen_appliances(cx: float, steel: Material, walnut: Material, bra
 		m_cyl(cups, 0.03, 0.022, 0.048, e + cp + Vector3(0, 0.024, 0), Vector3.ZERO, 14)
 		m_ring(cups, 0.009, 0.016, e + cp + Vector3(0.032, 0.026, 0), Vector3(PI * 0.5, 0, 0), 12)
 	_merged(cups, _mat(Color("c4673f"), 0.45))
-	# Tostadora salvia de cantos redondeados, con dos tostadas asomando.
+	# Tostadora salvia de cantos redondeados, con dos tostadas asomando. Por catálogo: base y
+	# latón van en mallas propias para poder ocultarla entera.
+	var toaster_from := get_child_count()
+	var toaster_base := m_new()
+	var toaster_brass := m_new()
 	var t := Vector3(cx + 1.14, y0, BACK_Z + 0.3)
 	var body := MeshInstance3D.new()
 	body.mesh = _rounded_box(Vector3(0.27, 0.18, 0.17), 0.05)
 	body.material_override = _mat(Color("90a596"), 0.3)
 	body.position = t + Vector3(0, 0.1, 0)
 	add_child(body)
-	m_box(wooden, Vector3(0.22, 0.014, 0.13), t + Vector3(0, 0.007, 0))
+	m_box(toaster_base, Vector3(0.22, 0.014, 0.13), t + Vector3(0, 0.007, 0))
 	var slots := m_new()
 	var toast := m_new()
 	for sz: float in [-0.032, 0.032]:
@@ -2563,9 +2625,12 @@ func _build_kitchen_appliances(cx: float, steel: Material, walnut: Material, bra
 		m_box(toast, Vector3(0.115, 0.05, 0.016), t + Vector3(0.006, 0.205, sz))
 	_merged(slots, _mat(Color("2a2624"), 0.7), null, false)
 	_merged(toast, _mat(Color("c98a45"), 0.9))
-	m_box(brass_st, Vector3(0.012, 0.016, 0.034), t + Vector3(-0.138, 0.13, 0))
-	m_cyl(brass_st, 0.015, 0.015, 0.012, t + Vector3(-0.05, 0.06, 0.086), Vector3(PI * 0.5, 0, 0), 14)
-	# Tabla de cortar apoyada en el alicatado y otra redonda más pequeña delante.
+	m_box(toaster_brass, Vector3(0.012, 0.016, 0.034), t + Vector3(-0.138, 0.13, 0))
+	m_cyl(toaster_brass, 0.015, 0.015, 0.012, t + Vector3(-0.05, 0.06, 0.086), Vector3(PI * 0.5, 0, 0), 14)
+	_merged(toaster_base, walnut)
+	_merged(toaster_brass, _mat(Color("c9a64a"), 0.3, 0.85), null, false)
+	_register_decor_since("kitchen_toaster", toaster_from)
+	# Tabla de cortar apoyada en el alicatado y otra redonda más pequeña delante (por catálogo).
 	var board := _wood_mat(Color("c9985f"), 0.65)
 	var tilt := Vector3(-0.14, 0, 0)
 	_box(Vector3(0.2, 0.3, 0.016), board, Vector3(cx - 0.02, y0 + 0.15, BACK_Z + 0.046)).rotation = tilt
@@ -2574,6 +2639,7 @@ func _build_kitchen_appliances(cx: float, steel: Material, walnut: Material, bra
 	hole.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var disc := _cyl(0.085, 0.085, 0.014, walnut, Vector3(cx + 0.06, y0 + 0.084, BACK_Z + 0.082), null, 28)
 	disc.rotation = Vector3(PI * 0.5 - 0.2, 0, 0)
+	_register_decor("kitchen_round_board", disc)
 	_merged(wooden, walnut)
 
 
@@ -2581,93 +2647,52 @@ func _build_kitchen_appliances(cx: float, steel: Material, walnut: Material, bra
 
 func _build_patio(cx: float) -> void:
 	# Suelo exterior: césped procedural en espacio del mundo (cero mosaico repetitivo).
-	# Extendido desde detrás de la pared de la casa (cx - 2.65) hasta bien a la derecha (cx + 9.35).
-	var grass := PlaneMesh.new()
-	grass.size = Vector2(12.0, 7.6)
+	# Por delante arranca en la fachada (sin pisar el suelo de la cocina, que está a la misma
+	# altura) y sigue por detrás de la valla hasta las lomas: no hay hueco entre ambas.
+	var lawn := m_new()
+	for r: Rect2 in [Rect2(-2.25, BACK_Z - 0.1, 16.25, 7.4), Rect2(-6.5, BACK_Z - 4.35, 20.5, 4.25)]:
+		var pm := PlaneMesh.new()
+		pm.size = r.size
+		lawn.append_from(pm, 0, Transform3D(Basis.IDENTITY, Vector3(cx + r.get_center().x, 0.0, r.get_center().y)))
 	_grass_mat = ShaderMaterial.new()
 	_grass_mat.shader = GRASS_SHADER
-	_add(grass, _grass_mat, Vector3(cx + 3.35, 0.0, BACK_Z + 3.7))
+	_merged(lawn, _grass_mat)
 	_build_patio_path(cx)
-	# Cielo exterior alto (cubre TODO al mirar arriba en modo estrellas y al borde derecho).
+	# Cielo exterior alto. El plano de estrellas en horizontal (20:9) abarca en este fondo
+	# de cx - 15.7 a cx + 25.5 y hasta 20.3 m de alto: se cubre con margen hasta 2,4:1.
 	var sky := PlaneMesh.new()
-	sky.size = Vector2(HALF * 2.0 + 18.0, 20.0)
+	sky.size = Vector2(46.0, 22.0)
 	sky.orientation = PlaneMesh.FACE_Z
 	var sky_mat := ShaderMaterial.new()
 	sky_mat.shader = SKY_SHADER
 	sky_mat.set_shader_parameter("sky_bottom", 0.0)
 	sky_mat.set_shader_parameter("sky_top", 12.0)
 	_skies.append(sky_mat)
-	_add(sky, sky_mat, Vector3(cx + 2.0, 9.5, BACK_Z - 4.4))
-	# Fondo escénico lejano sin repetición: colinas mate DETRÁS de la arboleda (no tapan troncos).
-	_sphere(3.0, _pbr_mat(Color("56734f"), "stone", 0.96, 1.6, 1.6), Vector3(cx - 2.2, -1.35, BACK_Z - 4.15), Vector3(1.5, 0.72, 0.22))
-	_sphere(2.7, _pbr_mat(Color("627e59"), "stone", 0.96, 1.6, 1.6), Vector3(cx + 2.3, -1.25, BACK_Z - 4.2), Vector3(1.45, 0.74, 0.22))
-	_sphere(4.0, _pbr_mat(Color("617f70"), "stone", 0.97, 1.9, 1.6), Vector3(cx + 0.15, -1.2, BACK_Z - 4.3), Vector3(1.65, 0.78, 0.2))
-	_sphere(2.9, _pbr_mat(Color("587551"), "stone", 0.96, 1.6, 1.6), Vector3(cx + 4.4, -1.3, BACK_Z - 4.18), Vector3(1.45, 0.66, 0.21))
-	_sphere(3.8, _pbr_mat(Color("617f70"), "stone", 0.97, 1.9, 1.6), Vector3(cx + 6.4, -1.22, BACK_Z - 4.32), Vector3(1.55, 0.74, 0.22))
-	# Árboles lejanos delante de las colinas (z = -2.55..-3.15): ciprés, roble y arbolito.
-	var trunk_m := _pbr_mat(Color("8a6244"), "wood", 0.94, 0.7, 1.4)
-	# Ciprés alto a la izquierda-atrás.
-	var c1 := Vector3(cx - 2.55, 0.0, BACK_Z - 2.65)
-	_cyl(0.06, 0.1, 1.2, trunk_m, c1 + Vector3(0, 0.6, 0))
-	_cyl(0.18, 0.58, 1.5, _leafy(Color("3b5b3e"), 0.95), c1 + Vector3(0, 1.85, 0), null, 10)
-	_cyl(0.04, 0.42, 1.4, _leafy(Color("476949"), 0.95), c1 + Vector3(0, 2.95, 0), null, 10)
-	# Roble irregular al centro-atrás, tronco firme en el suelo.
-	var o1 := Vector3(cx - 0.85, 0.0, BACK_Z - 3.1)
-	_cyl(0.09, 0.13, 1.9, trunk_m, o1 + Vector3(0, 0.95, 0))
-	_sphere(0.62, _leafy(Color("496a48"), 0.94), o1 + Vector3(0.0, 2.25, 0.0), Vector3(1.25, 0.85, 0.9))
-	_sphere(0.42, _leafy(Color("5a7c52"), 0.94), o1 + Vector3(0.48, 2.0, 0.18), Vector3(1.05, 0.8, 0.88))
-	_sphere(0.4, _leafy(Color("415f40"), 0.94), o1 + Vector3(-0.45, 2.08, -0.08), Vector3(1.08, 0.78, 0.85))
-	# Arbolito lejano con copa cohesiva a la derecha-atrás (sin puntos sueltos).
-	var s1 := Vector3(cx + 1.15, 0.0, BACK_Z - 2.95)
-	_cyl(0.06, 0.09, 1.45, trunk_m, s1 + Vector3(0, 0.72, 0))
-	_sphere(0.48, _leafy(Color("648458"), 0.93), s1 + Vector3(0.0, 1.72, 0.0), Vector3(1.05, 0.92, 0.92))
-	_sphere(0.32, _leafy(Color("739365"), 0.93), s1 + Vector3(0.24, 1.92, 0.08), Vector3(0.95, 0.85, 0.88))
-	# Pino / ciprés lejano extremo derecho.
-	var c2 := Vector3(cx + 2.7, 0.0, BACK_Z - 2.75)
-	_cyl(0.07, 0.11, 1.3, trunk_m, c2 + Vector3(0, 0.65, 0))
-	_cyl(0.14, 0.56, 1.65, _leafy(Color("3e5d41"), 0.95), c2 + Vector3(0, 2.0, 0), null, 10)
-	_cyl(0.04, 0.38, 1.25, _leafy(Color("4b6d4c"), 0.95), c2 + Vector3(0, 3.05, 0), null, 10)
-	# Árboles extra en la extensión derecha para continuar el paisaje sin corte.
-	var o2 := Vector3(cx + 4.35, 0.0, BACK_Z - 3.05)
-	_cyl(0.08, 0.12, 1.75, trunk_m, o2 + Vector3(0, 0.88, 0))
-	_sphere(0.56, _leafy(Color("4f704b"), 0.94), o2 + Vector3(0.0, 2.05, 0.0), Vector3(1.18, 0.84, 0.9))
-	_sphere(0.38, _leafy(Color("5e8255"), 0.94), o2 + Vector3(-0.42, 1.92, 0.14), Vector3(1.02, 0.78, 0.86))
-	var c3 := Vector3(cx + 6.05, 0.0, BACK_Z - 2.7)
-	_cyl(0.06, 0.1, 1.25, trunk_m, c3 + Vector3(0, 0.62, 0))
-	_cyl(0.15, 0.52, 1.55, _leafy(Color("3c5c3f"), 0.95), c3 + Vector3(0, 1.9, 0), null, 10)
-	_cyl(0.04, 0.36, 1.25, _leafy(Color("496b4b"), 0.95), c3 + Vector3(0, 2.95, 0), null, 10)
-	var s2 := Vector3(cx + 7.55, 0.0, BACK_Z - 2.95)
-	_cyl(0.06, 0.09, 1.4, trunk_m, s2 + Vector3(0, 0.7, 0))
-	_sphere(0.46, _leafy(Color("5f7e54"), 0.93), s2 + Vector3(0.0, 1.68, 0.0), Vector3(1.08, 0.9, 0.9))
-	# Valla de madera extendida (cx - 2.25 hasta cx + 7.25) con textura PBR real y seto continuo.
+	_add(sky, sky_mat, Vector3(cx + 6.0, 10.5, BACK_Z - 4.4))
+	_build_patio_greenery(cx)
+	# Valla de madera (cx - 2.25 hasta cx + 10.4) con textura PBR real: una sola malla.
 	var fence_x0 := cx - HALF
-	var fence_x1 := cx + 7.25
+	var fence_x1 := cx + 10.4
 	var fence_len := fence_x1 - fence_x0
 	var fence_cx := (fence_x0 + fence_x1) * 0.5
 	var fence_mat := _pbr_mat(Color("9d6f45"), "wood", 0.86, 1.6, 1.25)
-	_box(Vector3(fence_len, 0.08, 0.06), fence_mat, Vector3(fence_cx, 0.45, BACK_Z + 0.02))
-	_box(Vector3(fence_len, 0.08, 0.06), fence_mat, Vector3(fence_cx, 1.0, BACK_Z + 0.02))
-	for i in 26:
-		_box(Vector3(0.28, 1.15, 0.045), fence_mat, Vector3(cx - 1.98 + i * 0.36, 0.58, BACK_Z + 0.05))
+	var fence := m_new()
+	m_box(fence, Vector3(fence_len, 0.08, 0.06), Vector3(fence_cx, 0.45, BACK_Z + 0.02))
+	m_box(fence, Vector3(fence_len, 0.08, 0.06), Vector3(fence_cx, 1.0, BACK_Z + 0.02))
+	for i in 35:
+		m_box(fence, Vector3(0.28, 1.15, 0.045), Vector3(cx - 1.98 + float(i) * 0.36, 0.58, BACK_Z + 0.05))
 	# Postes con sombrerete piramidal oscuro y tabla de remate a lo largo de la valla.
-	var fence_posts := m_new()
 	var caps := m_new()
 	m_box(caps, Vector3(fence_len, 0.026, 0.1), Vector3(fence_cx, 1.17, BACK_Z + 0.05))
-	for i in 13:
+	for i in 17:
 		var fpx := cx - 1.44 + float(i) * 0.72
-		m_box(fence_posts, Vector3(0.1, 1.26, 0.1), Vector3(fpx, 0.63, BACK_Z + 0.055))
+		m_box(fence, Vector3(0.1, 1.26, 0.1), Vector3(fpx, 0.63, BACK_Z + 0.055))
 		m_box(caps, Vector3(0.145, 0.028, 0.145), Vector3(fpx, 1.27, BACK_Z + 0.055))
 		m_cyl(caps, 0.012, 0.088, 0.065, Vector3(fpx, 1.316, BACK_Z + 0.055), Vector3(0, PI * 0.25, 0), 4)
-	_merged(fence_posts, fence_mat)
+	_merged(fence, fence_mat)
 	_merged(caps, _mat(Color("4a3125"), 0.7))
 	_build_patio_ivy(cx)
 	_build_patio_pergola(cx)
-	var hedge_m := _leafy(Color("4a6c44"), 0.95, 0.3)
-	var hedge_hi := _leafy(Color("5e8053"), 0.93, 0.3)
-	for i in 17:
-		var hs := 0.27 + (i % 3) * 0.05
-		_sphere(hs, hedge_m if i % 2 == 0 else hedge_hi, Vector3(cx - 1.6 + i * 0.54, hs + 0.06, BACK_Z + 0.25), Vector3(1.18, 0.96, 0.78))
-		_sphere(hs * 0.58, hedge_hi, Vector3(cx - 1.48 + i * 0.54, hs * 1.65, BACK_Z + 0.3), Vector3(1.2, 0.82, 0.78))
 	# Tres macetas donde el jugador puede plantar y regar.
 	_planters.clear()
 	var pot_mat := _pbr_mat(Color("c96b45"), "wall", 0.8, 0.45, 1.3)
@@ -2734,30 +2759,196 @@ func _build_patio(cx: float) -> void:
 	var cat_st := _place_prop("res://assets/props/cat_statue.glb", Vector3(cx - 1.72, 0.0, 0.42), 0.42, 32.0)
 	_register_decor("cat_statue", cat_st)
 	patio_ball = _build_patio_ball(Vector3(cx + 0.12, 0.14, 0.42))
-	# Matas de hierba estilizadas suaves (sin el GLB negro/espinoso).
-	var tuft_m := _pbr_mat(Color("55794d"), "stone", 0.95, 1.8, 0.25)
-	for gp: Array in [
-		[Vector3(cx - 1.85, 0.04, -0.55), 0.14],
-		[Vector3(cx - 1.55, 0.04, -1.35), 0.16],
-		[Vector3(cx - 0.55, 0.04, -1.38), 0.13],
-		[Vector3(cx + 0.55, 0.04, -1.38), 0.15],
-		[Vector3(cx + 1.68, 0.04, -1.35), 0.16],
-		[Vector3(cx - 1.75, 0.04, 1.35), 0.14],
-		[Vector3(cx - 0.14, 0.04, -1.42), 0.1],
-		[Vector3(cx + 1.92, 0.04, 1.15), 0.14],
-		[Vector3(cx + 2.95, 0.04, -1.32), 0.15],
-		[Vector3(cx + 4.25, 0.04, -1.38), 0.14],
-		[Vector3(cx + 5.65, 0.04, -1.30), 0.16],
-		[Vector3(cx + 3.65, 0.04, 1.18), 0.13],
-	]:
-		_sphere(float(gp[1]), tuft_m, gp[0], Vector3(1.4, 0.55, 1.1))
 	_build_patio_fireflies(cx)
 	_build_sky_fx(cx)
 
 
-## Follaje: moteado de hojas a partir del grano de la piedra, sin geometría extra.
-func _leafy(c: Color, rough: float, tex_scale := 0.55) -> StandardMaterial3D:
-	return _pbr_mat(c, "stone", rough, tex_scale, 2.0)
+## Vegetación del patio en tres mallas (lomas, madera y follaje, este con color por vértice):
+## lomas continuas, encinas de copa baja, cipreses, seto recortado y matas de hierba. Sin
+## transparencias ni texturas; no proyecta sombra (queda detrás o pegada a la valla).
+func _build_patio_greenery(cx: float) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 77
+	# Dos lomas que cierran el horizonte por encima de la valla hasta más allá del encuadre.
+	var hills := m_new()
+	_ridge(hills, cx - 6.5, cx + 14.0, BACK_Z - 4.25, 1.98, 0.34, Color("4d6156"), Color("6d8273"), 0.4)
+	_ridge(hills, cx - 6.5, cx + 14.0, BACK_Z - 3.95, 1.5, 0.24, Color("37482f"), Color("566b47"), 2.6)
+	var hill_mat := _mat(Color.WHITE, 1.0)
+	hill_mat.vertex_color_use_as_albedo = true
+	hill_mat.vertex_color_is_srgb = true
+	hill_mat.metallic_specular = 0.05
+	_merged(hills, hill_mat, null, false)
+	# Arboleda entre la valla y las lomas (z entre -4.1 y -5.65: deja pasar a la patrulla).
+	var wood := m_new()
+	var far := m_new()
+	for t: Vector4 in [Vector4(-0.85, -3.1, 2.75, 1.0), Vector4(1.15, -2.95, 2.2, 0.72), Vector4(4.35, -3.05, 2.6, 0.95),
+			Vector4(7.55, -2.95, 2.25, 0.8), Vector4(10.6, -3.0, 2.65, 0.95)]:
+		_oak(wood, far, Vector3(cx + t.x, 0.0, BACK_Z + t.y), t.z, t.w, rng)
+	for t: Vector3 in [Vector3(-2.55, -2.65, 3.45), Vector3(2.7, -2.75, 3.3), Vector3(6.05, -2.7, 3.4)]:
+		_cypress(wood, far, Vector3(cx + t.x, 0.0, BACK_Z + t.y), t.z, rng)
+	_merged(wood, _mat(Color("5d4936"), 0.95), null, false)
+	_merged(far, _foliage_mat(), null, false)
+	# Seto recortado al pie de la valla y matas de hierba (x, z, alto).
+	var near := m_new()
+	_hedge(near, cx - 1.6, cx + 10.4, BACK_Z + 0.27, 0.15, 0.6, rng)
+	for g: Vector3 in [Vector3(-1.85, -0.55, 0.13), Vector3(-1.55, -1.24, 0.15), Vector3(-0.79, -1.24, 0.12), Vector3(0.1, -1.25, 0.14),
+			Vector3(0.86, -1.24, 0.15), Vector3(1.68, -1.25, 0.15), Vector3(-1.75, 1.35, 0.12), Vector3(1.92, 1.15, 0.11),
+			Vector3(2.95, -1.22, 0.14), Vector3(4.25, -1.25, 0.13), Vector3(5.65, -1.2, 0.15), Vector3(3.65, 1.18, 0.12)]:
+		_tuft(near, Vector3(cx + g.x, 0.0, g.y), g.z, rng)
+	_merged(near, _foliage_mat(), null, false)
+
+
+## Material de follaje: el color va en los vértices y las hojas se ven por las dos caras.
+func _foliage_mat() -> StandardMaterial3D:
+	var m := _mat(Color.WHITE, 0.9)
+	m.vertex_color_use_as_albedo = true
+	m.vertex_color_is_srgb = true
+	m.metallic_specular = 0.15
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
+
+
+## Perfil continuo de loma con borde de arboleda lejana, mirando a +Z.
+static func _ridge(st: SurfaceTool, x0: float, x1: float, z: float, base: float, amp: float, low: Color, high: Color, ph: float) -> void:
+	var n := int((x1 - x0) / 0.2)
+	var prev := Vector3.ZERO
+	for i in n + 1:
+		var x := lerpf(x0, x1, float(i) / float(n))
+		var h := base + amp * (0.55 * sin(x * 0.62 + ph) + 0.3 * sin(x * 1.37 + ph * 2.1) + 0.15 * sin(x * 3.1 + ph * 0.7))
+		h += 0.035 * absf(sin(x * 6.3 + ph)) + 0.02 * absf(sin(x * 14.7 + ph * 3.0))
+		var top := Vector3(x, h, z)
+		if i > 0:
+			var b0 := Vector3(prev.x, -0.1, z)
+			var b1 := Vector3(x, -0.1, z)
+			var tint := high.darkened(0.09 * absf(sin(float(i) * 2.7 + ph)))
+			for e: Array in [[b0, low], [top, tint], [b1, low], [b0, low], [prev, tint], [top, tint]]:
+				st.set_color(e[1] as Color)
+				st.set_normal(Vector3(0.0, 0.55, 0.835))
+				st.add_vertex(e[0] as Vector3)
+		prev = top
+
+
+## Encina: tronco corto, ramas y copa ancha y baja de masas irregulares cubiertas de hojas.
+static func _oak(wood: SurfaceTool, st: SurfaceTool, at: Vector3, h: float, spread: float, rng: RandomNumberGenerator) -> void:
+	var fork := at + Vector3(rng.randf_range(-0.1, 0.1) * spread, h * 0.42, 0.0)
+	m_rod(wood, at, fork, 0.034 * h, 7)
+	m_cyl(wood, 0.034 * h, 0.055 * h, 0.22, at + Vector3(0, 0.11, 0), Vector3.ZERO, 7)
+	var a0 := rng.randf_range(0.0, TAU)
+	for i in 7:
+		var a := a0 + TAU * float(i) / 6.0 + rng.randf_range(-0.25, 0.25)
+		var c := at + Vector3(cos(a) * spread * rng.randf_range(0.42, 0.62), h * rng.randf_range(0.62, 0.78), sin(a) * spread * 0.28)
+		var r := Vector3(spread * rng.randf_range(0.4, 0.54), h * rng.randf_range(0.1, 0.14), spread * 0.36)
+		if i == 6:
+			c = at + Vector3(rng.randf_range(-0.15, 0.15) * spread, h * 0.86, 0.0)
+		m_rod(wood, fork, c, 0.014 * h, 5)
+		_blob(st, c, r, Color("26351f"), Color("4c6239"), i + int(h * 10.0), 10, 6)
+		_blob_leaves(st, c, r, 38, 0.13, rng)
+
+
+## Ciprés: columna ahusada que nace casi del suelo, con las hojas hacia arriba.
+static func _cypress(wood: SurfaceTool, st: SurfaceTool, at: Vector3, h: float, rng: RandomNumberGenerator) -> void:
+	m_rod(wood, at, at + Vector3(0, h * 0.2, 0), 0.05, 6)
+	var c := at + Vector3(0, h * 0.53, 0)
+	var r := Vector3(0.27, h * 0.47, 0.27)
+	_blob(st, c, r, Color("22301f"), Color("41573a"), int(h * 10.0), 10, 12, 0.38, 0.05)
+	_blob_leaves(st, c, r, 150, 0.13, rng, 0.38, 1.2)
+
+
+## Masa de follaje: elipsoide deformado (`taper` lo ahúsa hacia arriba) con la base en sombra.
+static func _blob(st: SurfaceTool, at: Vector3, r: Vector3, low: Color, high: Color, seed_i: int, lon := 10, lat := 6, taper := 0.0, rough := 0.11) -> void:
+	var ph := float(seed_i) * 1.7
+	var pts := PackedVector3Array()
+	for i in lat + 1:
+		var t := PI * float(i) / float(lat)
+		for j in lon:
+			var a := TAU * float(j) / float(lon)
+			var d := Vector3(sin(t) * cos(a), cos(t), sin(t) * sin(a))
+			pts.append(d * (1.0 + rough * (sin(d.x * 3.1 + ph) + 0.7 * sin(d.y * 4.3 + ph * 1.9) + 0.6 * sin(d.z * 3.7 + ph * 2.7))))
+	for i in lat:
+		for j in lon:
+			var j2 := (j + 1) % lon
+			var a := pts[i * lon + j]
+			var b := pts[(i + 1) * lon + j]
+			var c := pts[(i + 1) * lon + j2]
+			var e := pts[i * lon + j2]
+			# En los polos cada gajo es un solo triángulo.
+			var tri: Array[Vector3] = [a, b, c, a, c, e]
+			for k in range(3 if i == lat - 1 else 0, 3 if i == 0 else 6):
+				var p := tri[k]
+				var w := 1.0 - taper * p.y
+				st.set_color(low.lerp(high, clampf(0.5 + 0.5 * p.y + 0.1 * sin(p.x * 9.0 + ph), 0.0, 1.0)))
+				st.set_normal((p / r).normalized())
+				st.add_vertex(at + Vector3(p.x * w * r.x, p.y * r.y, p.z * w * r.z))
+
+
+## Hojas sueltas sobre la cara visible (+Z) de una masa: rompen la silueta del elipsoide.
+static func _blob_leaves(st: SurfaceTool, at: Vector3, r: Vector3, count: int, size: float, rng: RandomNumberGenerator, taper := 0.0, up := 0.0) -> void:
+	for i in count:
+		var y := rng.randf_range(-0.85, 1.0)
+		var a := rng.randf_range(-0.3, PI + 0.3)
+		var s := sqrt(maxf(1.0 - y * y, 0.0))
+		var n := Vector3(s * cos(a), y, s * sin(a))
+		var w := 1.0 - taper * y
+		var p := at + Vector3(n.x * w * r.x, n.y * r.y, n.z * w * r.z) * rng.randf_range(0.96, 1.08)
+		var d := Vector3(rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 0.7) + up * 1.6, rng.randf_range(-0.2, 0.5)) + n * 0.5
+		_foliage_leaf(st, p, n + Vector3(rng.randf_range(-0.3, 0.3), 0.35, 0.3), d, size * rng.randf_range(0.7, 1.2), 0.5 + 0.5 * y, rng)
+
+
+## Hoja de rombo (2 triángulos) con la cara hacia `n`; `lit` 0..1 = de la sombra al sol.
+static func _foliage_leaf(st: SurfaceTool, at: Vector3, n: Vector3, d: Vector3, l: float, lit: float, rng: RandomNumberGenerator) -> void:
+	n = n.normalized()
+	d = (d - n * d.dot(n)).normalized()
+	var side := d.cross(n) * l * 0.27
+	var mid := at + d * l * 0.45
+	var c := Color("2b3b24").lerp(Color("62774a"), clampf(lit + rng.randf_range(-0.25, 0.2), 0.0, 1.0))
+	st.set_color(c)
+	st.set_normal(n)
+	for v: Vector3 in [at, at + d * l, mid + side, at, mid - side, at + d * l]:
+		st.add_vertex(v)
+
+
+## Seto recortado continuo de sección redondeada, con hojas en el frente y arriba.
+static func _hedge(st: SurfaceTool, x0: float, x1: float, z: float, w: float, h: float, rng: RandomNumberGenerator) -> void:
+	var prof: Array[Vector2] = [Vector2(-1.0, 0.0), Vector2(-1.0, 0.74), Vector2(-0.6, 1.0), Vector2(0.6, 1.0), Vector2(1.0, 0.74), Vector2(1.03, 0.0)]
+	var norms: Array[Vector3] = [Vector3(0, 0, -1), Vector3(0, 0.4, -0.9), Vector3(0, 0.95, -0.3), Vector3(0, 0.95, 0.3), Vector3(0, 0.4, 0.9), Vector3(0, 0.1, 1)]
+	var n := int((x1 - x0) / 0.2)
+	var m := prof.size()
+	var pts := PackedVector3Array()
+	for i in n + 1:
+		var x := lerpf(x0, x1, float(i) / float(n))
+		var k := clampf(sqrt(float(mini(i, n - i)) / 2.5), 0.05, 1.0)
+		for j in m:
+			var g := k * (1.0 + 0.06 * sin(x * 5.3 + float(j) * 1.7) + 0.04 * sin(x * 11.1 + float(j) * 2.9))
+			pts.append(Vector3(x, prof[j].y * h * g, z + prof[j].x * w * g))
+	for i in n:
+		for j in m - 1:
+			for e: Vector2i in [Vector2i(i, j), Vector2i(i + 1, j + 1), Vector2i(i, j + 1), Vector2i(i, j), Vector2i(i + 1, j), Vector2i(i + 1, j + 1)]:
+				st.set_color(Color("1f2b1a").lerp(Color("4a6037"), prof[e.y].y))
+				st.set_normal(norms[e.y].normalized())
+				st.add_vertex(pts[e.x * m + e.y])
+	for i in int((x1 - x0) * 80.0):
+		var x := rng.randf_range(x0 + 0.08, x1)
+		var d := Vector3(rng.randf_range(-1.0, 1.0), rng.randf_range(-0.6, 1.0), 0.1)
+		if i % 3 == 0:
+			_foliage_leaf(st, Vector3(x, h * rng.randf_range(0.97, 1.05), z + rng.randf_range(-0.6, 0.8) * w), Vector3(d.x * 0.3, 1.0, 0.6),
+					d, rng.randf_range(0.045, 0.075), 0.95, rng)
+		else:
+			var y := rng.randf_range(0.04, 0.95)
+			_foliage_leaf(st, Vector3(x, h * y, z + w * rng.randf_range(0.98, 1.1)), Vector3(d.x * 0.35, 0.35, 1.0),
+					d, rng.randf_range(0.045, 0.075), y * 0.85, rng)
+
+
+## Mata de hierba: briznas finas abiertas en abanico, siempre de cara a la cámara (+Z).
+static func _tuft(st: SurfaceTool, at: Vector3, h: float, rng: RandomNumberGenerator) -> void:
+	for i in 12:
+		var x := rng.randf_range(-1.0, 1.0)
+		var b := at + Vector3(x * h * 0.45, 0.0, rng.randf_range(-0.3, 0.3) * h)
+		var tip := b + Vector3((x * 0.6 + rng.randf_range(-0.2, 0.2)) * h, h * rng.randf_range(0.6, 1.1), rng.randf_range(-0.1, 0.3) * h)
+		var c := Color("5a6f3f").lerp(Color("7b8552"), rng.randf())
+		st.set_normal(Vector3(0.0, 0.8, 0.6))
+		for e: Array in [[b - Vector3(0.007, 0, 0), c.darkened(0.5)], [tip, c], [b + Vector3(0.007, 0, 0), c.darkened(0.5)]]:
+			st.set_color(e[1] as Color)
+			st.add_vertex(e[0] as Vector3)
 
 
 ## Camino curvo de losas irregulares: sale de la puerta, rodea la manta y llega a la
@@ -3013,7 +3204,7 @@ func _update_punching_bag(delta: float) -> void:
 		return
 	var omega := 4.2
 	var damping := 0.24
-	var dt := minf(delta, 0.05)
+	var dt := minf(delta, 0.033)
 	var accel := -omega * omega * _bag_angle - 2.0 * damping * omega * _bag_vel
 	_bag_vel += accel * dt
 	_bag_angle = clampf(_bag_angle + _bag_vel * dt, -0.78, 0.78)
@@ -3039,52 +3230,38 @@ func _build_patio_firepit(fx: float) -> void:
 	var fp_root := Node3D.new()
 	fp_root.name = "PatioFirepit"
 	add_child(fp_root)
-	var stone := _pbr_mat(Color("7d7873"), "stone", 0.92, 1.6, 1.2)
-	for i in 9:
-		var a := TAU * i / 9.0
-		_sphere(0.08, stone, Vector3(fx + cos(a) * 0.23, 0.055, 1.25 + sin(a) * 0.23), Vector3(1.2, 0.75, 1.0), fp_root)
-	_cyl(0.21, 0.21, 0.03, _pbr_mat(Color("3b2c26"), "stone", 0.98, 2.0), Vector3(fx, 0.015, 1.25), fp_root)
-	# Cerco de grava y segunda hilada de piedras más claras, desiguales.
-	_cyl(0.36, 0.38, 0.008, _pbr_mat(Color("a1968a"), "stone", 1.0, 0.45, 1.4), Vector3(fx, 0.004, 1.25), fp_root, 28)
+	# Dos hiladas de piedras irregulares (una sola malla).
 	var ring_st := m_new()
-	for i in 9:
-		var a := TAU * (float(i) + 0.5) / 9.0
-		m_sphere(ring_st, 0.055 + 0.008 * float(i % 3), Vector3(fx + cos(a) * 0.232, 0.125, 1.25 + sin(a) * 0.232), 0.7, 9)
-	_merged(ring_st, _pbr_mat(Color("948d85"), "stone", 0.92, 1.2, 1.2), fp_root, false)
+	for i in 18:
+		var a := TAU * (float(i) * 0.5 + (0.0 if i % 2 == 0 else 0.03)) / 9.0
+		var up := i % 2 == 1
+		var br := Vector3(0.088, 0.058, 0.078) if not up else Vector3(0.068, 0.04, 0.062)
+		br *= 0.9 + 0.08 * float((i * 5) % 4)
+		_blob(ring_st, Vector3(fx + cos(a) * 0.23, 0.052 if not up else 0.118, 1.25 + sin(a) * 0.23), br, Color.WHITE, Color.WHITE, i + 3, 8, 5)
+	_merged(ring_st, _pbr_mat(Color("837d77"), "stone", 0.94, 1.0, 1.2), fp_root)
+	_cyl(0.21, 0.21, 0.03, _pbr_mat(Color("3b2c26"), "stone", 0.98, 2.0), Vector3(fx, 0.015, 1.25), fp_root)
+	# Cerco de grava.
+	_cyl(0.36, 0.38, 0.008, _pbr_mat(Color("a1968a"), "stone", 1.0, 0.45, 1.4), Vector3(fx, 0.004, 1.25), fp_root, 28)
 	var fire := Node3D.new()
 	fire.position = Vector3(fx, 0.04, 1.25)
 	fp_root.add_child(fire)
-	var log_m := _pbr_mat(Color("5c3a21"), "wood", 0.92, 1.4, 1.1)
-	for la in [0.45, -0.45, 1.35]:
-		var lg := _cyl(0.028, 0.032, 0.34, log_m, Vector3(0.0, 0.035, 0.0), fire)
-		lg.rotation = Vector3(PI * 0.5, la, 0.22)
-	# Brasas brillantes en la base.
-	var ember := StandardMaterial3D.new()
-	ember.albedo_color = Color("d95526")
+	# Leña apilada en punta y lecho de brasas apagadas a medias.
+	var logs := m_new()
+	for i in 5:
+		var la := TAU * float(i) / 5.0 + 0.35
+		m_rod(logs, Vector3(cos(la) * 0.14, 0.0, sin(la) * 0.14), Vector3(-cos(la) * 0.03, 0.17 + 0.02 * float(i % 2), -sin(la) * 0.03), 0.019 + 0.003 * float(i % 3), 7)
+	_merged(logs, _pbr_mat(Color("4a3425"), "wood", 0.95, 1.4, 1.1), fire, false)
+	var coals := m_new()
+	for i in 9:
+		var ca := TAU * float(i) / 9.0
+		var cr := 0.035 + 0.07 * float((i * 4) % 9) / 8.0
+		_blob(coals, Vector3(cos(ca) * cr, 0.004, sin(ca) * cr), Vector3(0.032, 0.02, 0.028), Color.WHITE, Color.WHITE, i, 6, 4)
+	var ember := _mat(Color("4a1c10"), 0.95)
 	ember.emission_enabled = true
-	ember.emission = Color("e85b28")
-	ember.emission_energy_multiplier = 1.25
-	_sphere(0.11, ember, Vector3(0.0, 0.02, 0.0), Vector3(1.1, 0.35, 1.1), fire)
-	for fp in [
-		[Color("e8742a"), 0.09, 0.24, Vector3(0.0, 0.14, 0.0)],
-		[Color("f0a43b"), 0.065, 0.18, Vector3(0.02, 0.15, 0.01)],
-		[Color("f2d574"), 0.04, 0.12, Vector3(-0.015, 0.13, 0.02)],
-	]:
-		var fm := StandardMaterial3D.new()
-		fm.albedo_color = fp[0]
-		fm.emission_enabled = true
-		fm.emission = fp[0]
-		fm.emission_energy_multiplier = 1.4
-		fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		fm.albedo_color.a = 0.85
-		var cone := CylinderMesh.new()
-		cone.top_radius = 0.005
-		cone.bottom_radius = float(fp[1])
-		cone.height = float(fp[2])
-		cone.radial_segments = 10
-		var fmi := _add(cone, fm, fp[3], fire)
-		fmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	ember.emission = Color("d9481c")
+	ember.emission_energy_multiplier = 0.9
+	_merged(coals, ember, fire, false)
+	_build_patio_flames(fire)
 	_fire_light = OmniLight3D.new()
 	_fire_light.position = Vector3(fx, 0.38, 1.25)
 	_fire_light.light_color = Color("ffaa5e")
@@ -3094,6 +3271,59 @@ func _build_patio_firepit(fx: float) -> void:
 	_fire_light.visible = false
 	fp_root.add_child(_fire_light)
 	_register_decor("patio_firepit", fp_root)
+
+
+## Llamas: lenguas suaves aditivas que suben, se estrechan y se apagan (una llamada de
+## dibujo). Al estar bajo la hoguera, no se simulan mientras no esté colocada.
+func _build_patio_flames(fire: Node3D) -> void:
+	var img := Image.create_empty(24, 48, false, Image.FORMAT_RGBA8)
+	for y in 48:
+		var v := 1.0 - (float(y) + 0.5) / 48.0
+		var half_w := maxf(0.46 * sin(PI * pow(v, 0.55)), 1e-3)
+		for x in 24:
+			var u := absf((float(x) + 0.5) / 24.0 - 0.5) / half_w
+			img.set_pixel(x, y, Color(1.0, 1.0, 1.0, pow(clampf(1.0 - u * u, 0.0, 1.0), 1.6) * smoothstep(1.0, 0.45, v)))
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	m.billboard_keep_scale = true
+	m.vertex_color_use_as_albedo = true
+	m.albedo_texture = ImageTexture.create_from_image(img)
+	var q := QuadMesh.new()
+	q.size = Vector2(0.13, 0.26)
+	q.material = m
+	var p := CPUParticles3D.new()
+	p.name = "Flames"
+	p.mesh = q
+	p.amount = 14
+	p.lifetime = 0.8
+	p.preprocess = 0.8
+	p.randomness = 0.4
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	p.emission_box_extents = Vector3(0.06, 0.01, 0.04)
+	p.direction = Vector3.UP
+	p.spread = 7.0
+	p.gravity = Vector3(0, 0.25, 0)
+	p.initial_velocity_min = 0.1
+	p.initial_velocity_max = 0.24
+	p.angle_min = -9.0
+	p.angle_max = 9.0
+	p.scale_amount_min = 0.65
+	p.scale_amount_max = 1.1
+	var shrink := Curve.new()
+	shrink.add_point(Vector2(0.0, 0.45))
+	shrink.add_point(Vector2(0.25, 1.0))
+	shrink.add_point(Vector2(1.0, 0.3))
+	p.scale_amount_curve = shrink
+	var ramp := Gradient.new()
+	ramp.offsets = PackedFloat32Array([0.0, 0.2, 0.55, 1.0])
+	ramp.colors = PackedColorArray([Color(1.0, 0.8, 0.45, 0.0), Color(1.0, 0.62, 0.24, 0.6), Color(0.9, 0.32, 0.08, 0.38), Color(0.4, 0.08, 0.02, 0.0)])
+	p.color_ramp = ramp
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	p.position = Vector3(0, 0.12, 0)
+	fire.add_child(p)
 
 
 func _build_patrol_car() -> void:
@@ -3237,7 +3467,7 @@ func _update_sky_events(delta: float) -> void:
 		_update_cat(delta, now)
 	if _fire_light and _fire_light.visible:
 		var flicker := 0.82 + 0.18 * sin(now * 11.0) + 0.08 * cos(now * 17.0)
-		_fire_light.light_energy = lerpf(0.25, 1.1, _night) * flicker
+		_fire_light.light_energy = lerpf(0.25, 1.1, _night) * flicker * _view_weight("patio")
 	# Patrulla de policía ocasional detrás de la valla del patio.
 	if _patrol_car:
 		if not _patrol_active:
@@ -3250,13 +3480,15 @@ func _update_sky_events(delta: float) -> void:
 			_patrol_x += delta * 2.8
 			_patrol_car.position.x = _patrol_x
 			var flash_on := fmod(now * 5.0, 1.0) < 0.5
-			var use_siren := int(Graphics.q()["shadow"]) > 0
+			# Solo alumbra si se ve el patio, y nunca las dos sirenas a la vez.
+			var siren_k := _view_weight("patio")
+			var use_siren := int(Graphics.q()["shadow"]) > 0 and siren_k > 0.01
 			if _siren_red:
-				_siren_red.visible = use_siren
-				_siren_red.light_energy = 2.2 if flash_on else 0.05
+				_siren_red.visible = use_siren and flash_on
+				_siren_red.light_energy = 2.2 * siren_k
 			if _siren_blue:
-				_siren_blue.visible = use_siren
-				_siren_blue.light_energy = 0.05 if flash_on else 2.2
+				_siren_blue.visible = use_siren and not flash_on
+				_siren_blue.light_energy = 2.2 * siren_k
 			if _patrol_x > room_x("patio") + 7.0:
 				_patrol_active = false
 				_patrol_car.visible = false
@@ -3563,7 +3795,8 @@ func sofa_hit(origin: Vector3, dir: Vector3) -> bool:
 	return box.intersects_ray(origin, dir) != null
 
 
-## Detecta toque/clic sobre el espejo redondo del Baño (radio generoso de 0.42 m para táctil).
+## Detecta toque/clic sobre el espejo redondo del Baño (aro de 0.325 m, 0.42 m para táctil).
+## No cuenta lo que tapan la pared de la ducha o la hoja abierta de la puerta.
 func mirror_hit(origin: Vector3, dir: Vector3) -> bool:
 	if dir.length_squared() < 1e-8:
 		return false
@@ -3573,7 +3806,17 @@ func mirror_hit(origin: Vector3, dir: Vector3) -> bool:
 	if hit == null:
 		return false
 	var p: Vector3 = hit
-	return p.distance_to(center) <= 0.42
+	if p.distance_to(center) > 0.42:
+		return false
+	var wall := AABB(Vector3(room_x("bath") - 0.816, 0.0, -0.678), Vector3(1.452, 2.32, 0.116))
+	if wall.intersects_ray(origin, dir) != null:
+		return false
+	if not _doors.is_empty():
+		var inv := (_doors[0]["node"] as Node3D).global_transform.affine_inverse()
+		var leaf := AABB(Vector3(-0.03, 0.0, 0.0), Vector3(0.06, DOOR_H, DOOR_HALF * 2.0 - 0.02))
+		if leaf.intersects_ray(inv * origin, inv.basis * dir) != null:
+			return false
+	return true
 
 
 ## Detecta toque/clic sobre el gimnasio exterior del Patio (false si está oculto/bloqueado).
@@ -3751,41 +3994,96 @@ func _build_window_lights() -> void:
 		l.spot_angle_attenuation = 0.85
 		l.light_specular = 0.7
 		l.shadow_enabled = false
-		l.set_meta("room", room_at(at.x))
+		l.visible = false
 		add_child(l)
 		_window_lights.append(l)
+		_window_room.append(ROOMS.find(room_at(at.x)))
+		_window_e.append(0.0)
 
 
 # --- Iluminación por cuarto, interruptores, AO de contacto y catálogo decor ---------
 
-func _room_distance(a: String, b: String) -> int:
-	var ia := ROOMS.find(a)
-	var ib := ROOMS.find(b)
-	if ia < 0 or ib < 0:
-		return 0
-	return absi(ia - ib)
+## Peso 0..1 de un cuarto según la cercanía de la cámara (ver _update_light_culling).
+func _view_weight(id: String) -> float:
+	var i := ROOMS.find(id)
+	return _view_w[i] if i >= 0 else 0.0
+
+
+## Reparte las energías calculadas por _apply_light() según lo que ve la cámara y apaga
+## (visible = false) toda luz sin aporte: con energía 0 seguiría costando en el shader.
+func _update_light_culling() -> void:
+	var casters := 1  # capa 1: personaje, tabiques, puertas y objetos móviles
+	for i in ROOMS.size():
+		var rid: String = ROOMS[i]
+		var w := 1.0 - smoothstep(LIGHT_FULL_DIST, LIGHT_ZERO_DIST, absf(_view_x - room_x(rid)))
+		_view_w[i] = w
+		if w > 0.0:
+			casters |= 1 << (ROOM_LAYER0 + i)
+		var rl: OmniLight3D = _room_lights.get(rid)
+		if rl:
+			rl.light_energy = _room_e[i] * w
+			rl.visible = rl.light_energy > 0.005
+	if key_light.shadow_caster_mask != casters:
+		key_light.shadow_caster_mask = casters
+	lamp_light.light_energy = _lamp_e * _view_weight("bedroom")
+	lamp_light.visible = lamp_light.light_energy > 0.005
+	for i in _window_lights.size():
+		var l := _window_lights[i]
+		l.light_energy = _window_e[i] * _view_w[_window_room[i]]
+		l.visible = l.light_energy > 0.01
+	_update_bath_probe_visibility()
+	_apply_fire_light_visibility()
+
+
+## Marca cada malla contenida en un solo cuarto con la capa de ese cuarto para que el mapa
+## de sombras omita las de cuartos que no se ven. Lo que cruza entre dos cuartos (tabiques,
+## puertas) y lo que se añade después sigue en la capa 1 y proyecta siempre.
+func _tag_shadow_casters() -> void:
+	for n in find_children("*", "MeshInstance3D", true, false):
+		var mi := n as MeshInstance3D
+		if mi.mesh == null or mi.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+			continue
+		var box := mi.global_transform * mi.get_aabb()
+		var first := room_at(box.position.x + 0.02)
+		if first == room_at(box.end.x - 0.02):
+			mi.layers = 1 << (ROOM_LAYER0 + ROOMS.find(first))
+
+
+## Sombra dinámica de la luz principal; sin ella la de contacto hace todo el trabajo.
+func _set_key_shadow(on: bool) -> void:
+	key_light.shadow_enabled = on
+	if contact_shadow:
+		(contact_shadow.material_override as ShaderMaterial).set_shader_parameter("strength", 0.55 if on else 0.8)
+		contact_shadow.scale = Vector3.ONE if on else Vector3(1.15, 1.0, 1.15)
 
 
 func _update_bath_probe_visibility() -> void:
 	if _bath_probe:
 		var refl := bool(Graphics.q()["reflections"])
-		_bath_probe.visible = refl and Graphics.preset in [Graphics.MEDIUM, Graphics.HIGH] and _active_room == "bath"
+		_bath_probe.visible = refl and Graphics.preset in [Graphics.MEDIUM, Graphics.HIGH] and _view_weight("bath") > 0.9
 
 
 func _apply_fire_light_visibility() -> void:
 	if _fire_light:
-		_fire_light.visible = _firepit_placed and _active_room == "patio" and int(Graphics.q()["shadow"]) > 0
+		_fire_light.visible = _firepit_placed and _view_weight("patio") > 0.01 and int(Graphics.q()["shadow"]) > 0
+
+
+## Color sRGB de un cuerpo negro a esa temperatura. Las energías de cada cuarto llevan
+## un ~20 % extra porque estos tonos tienen menos luminancia que un blanco cálido.
+const KELVIN_2700 := Color("ffa957")
+const KELVIN_2850 := Color("ffaf62")
+const KELVIN_3000 := Color("ffb46b")
 
 
 ## Crea una luz cálida (2700K–3000K, sin sombras) por cuarto para noches acogedoras.
 func _build_room_lights() -> void:
 	_room_lights.clear()
 	var specs: Dictionary = {
-		"bath": [Vector3(room_x("bath"), 2.45, -0.35), Color("ffe0b8"), 5.4, 1.25, 1.10],
-		"bedroom": [Vector3(room_x("bedroom") + 0.1, 2.50, -0.35), Color("ffd8a8"), 5.6, 1.25, 1.05],
-		"living": [Vector3(room_x("living") + 0.15, 2.55, -0.25), Color("ffddb0"), 6.0, 1.20, 1.15],
-		"kitchen": [Vector3(room_x("kitchen") + 0.05, 2.55, -0.20), Color("ffe4be"), 5.8, 1.20, 1.20],
-		"patio": [Vector3(room_x("patio"), 2.48, -0.15), Color("ffd8a8"), 5.8, 1.30, 1.05],
+		"bath": [Vector3(room_x("bath"), 2.45, -0.35), KELVIN_3000, 5.4, 1.25, 1.30],
+		"bedroom": [Vector3(room_x("bedroom") + 0.1, 2.50, -0.35), KELVIN_2700, 5.6, 1.25, 1.25],
+		"living": [Vector3(room_x("living") + 0.15, 2.55, -0.25), KELVIN_2850, 6.0, 1.20, 1.38],
+		"kitchen": [Vector3(room_x("kitchen") + 0.05, 2.55, -0.20), KELVIN_3000, 5.8, 1.20, 1.42],
+		"patio": [Vector3(room_x("patio") + 0.35, 2.30, -0.30), KELVIN_2700, 5.8, 1.30, 1.28],
 	}
 	for rid: String in ROOMS:
 		var cfg: Array = specs[rid]
@@ -3801,6 +4099,30 @@ func _build_room_lights() -> void:
 		l.set_meta("base_energy", float(cfg[4]))
 		add_child(l)
 		_room_lights[rid] = l
+	_build_patio_lantern(Vector3(room_x("patio") + 0.62, 1.95, BACK_Z + 0.24))
+
+
+## Farol de forja colgado de la viga trasera de la pérgola: origen visible de la luz del
+## patio (el de la entrada queda fuera de plano). Se regula con _lamp_mats y su interruptor.
+func _build_patio_lantern(at: Vector3) -> void:
+	var glow := _mat(Color("fff1c9"), 0.6)
+	glow.emission_enabled = true
+	glow.emission = KELVIN_2700
+	glow.emission_energy_multiplier = 0.0
+	glow.set_meta("room", "patio")
+	_lamp_mats.append(glow)
+	var pane := _box(Vector3(0.12, 0.18, 0.12), glow, at)
+	pane.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var iron := m_new()
+	m_box(iron, Vector3(0.15, 0.014, 0.15), at + Vector3(0, -0.097, 0))
+	m_cyl(iron, 0.02, 0.12, 0.07, at + Vector3(0, 0.125, 0), Vector3(0, PI * 0.25, 0), 4)
+	for sx: float in [-1.0, 1.0]:
+		for sz: float in [-1.0, 1.0]:
+			m_box(iron, Vector3(0.012, 0.19, 0.012), at + Vector3(sx * 0.062, 0, sz * 0.062))
+	# Varilla hasta la viga (cara inferior a 2,62 m) con su gancho hacia atrás.
+	m_rod(iron, at + Vector3(0, 0.15, 0), Vector3(at.x, 2.66, at.z), 0.006)
+	m_rod(iron, Vector3(at.x, 2.66, at.z), Vector3(at.x, 2.66, BACK_Z + 0.14), 0.006)
+	_merged(iron, _mat(Color("2c2c30"), 0.5, 0.3), null, false)
 
 
 ## Construye placas de interruptor 3D reales con punto ámbar emisivo en los 5 espacios.
@@ -3827,10 +4149,11 @@ func _build_wall_switches() -> void:
 		sw.position = pos
 		add_child(sw)
 		if outdoor:
-			_box(Vector3(0.112, 0.160, 0.036), bezel_mat, Vector3(0.0, 0.0, 0.010), sw)
+			# Caja estanca honda: asoma por delante de la enredadera que sube por el poste.
+			_box(Vector3(0.112, 0.160, 0.074), bezel_mat, Vector3(0.0, 0.0, 0.029), sw)
 		else:
 			_box(Vector3(0.100, 0.146, 0.014), bezel_mat, Vector3(0.0, 0.0, 0.005), sw)
-		var front_z := 0.028 if outdoor else 0.012
+		var front_z := 0.066 if outdoor else 0.012
 		_box(Vector3(0.088, 0.132, 0.014), plate_mat, Vector3(0.0, 0.0, front_z), sw)
 		var rocker := _box(Vector3(0.042, 0.068, 0.015), rocker_mat, Vector3(0.0, -0.006, front_z + 0.009), sw)
 		rocker.rotation.x = -0.22
@@ -3910,7 +4233,10 @@ func light_switch_hit(origin: Vector3, dir: Vector3) -> String:
 	var best := ""
 	var best_perp := 0.20
 	var best_t := 1e9
+	var here := room_at(origin.x)  # los tabiques tapan los interruptores de otros cuartos
 	for rid: String in _switch_hit_pos:
+		if rid != here:
+			continue
 		var c: Vector3 = _switch_hit_pos[rid]
 		var to_c := c - origin
 		var t := to_c.dot(d)
@@ -3924,15 +4250,13 @@ func light_switch_hit(origin: Vector3, dir: Vector3) -> String:
 	return best
 
 
-## Activa efectos dinámicos caros solo en el cuarto visible (adyacentes mantienen brillo suave).
+## Cuarto lógico del personaje. Las luces no dependen de él sino de la cámara (follow()):
+## así, al ir de un cuarto a otro, no cambian de golpe al empezar a andar.
 func set_active_room(room_id: String) -> void:
 	var target := room_id if room_id in ROOMS else "living"
 	if target == _active_room:
 		return
 	_active_room = target
-	_update_bath_probe_visibility()
-	_apply_fire_light_visibility()
-	_apply_light()
 
 
 ## Registra un nodo decorativo opcional (oculto por defecto hasta colocarlo en el catálogo).
@@ -3944,6 +4268,13 @@ func _register_decor(decor_id: String, node: Node3D) -> void:
 		_decor_nodes[decor_id] = arr
 	arr.append(node)
 	node.visible = decor_id in _placed_decor
+
+
+## Registra como un solo adorno todas las piezas añadidas a la casa desde el hijo `first`
+## (`get_child_count()` antes de construirlo), halos incluidos.
+func _register_decor_since(decor_id: String, first: int) -> void:
+	for i in range(first, get_child_count()):
+		_register_decor(decor_id, get_child(i) as Node3D)
 
 
 ## Muestra únicamente los IDs de decoración colocados en el hogar.
@@ -3963,99 +4294,114 @@ func set_placed_decor(ids: Array) -> void:
 	_apply_fire_light_visibility()
 
 
-## Tiras suaves de oclusión ambiental de contacto (unshaded, 3 draw calls en total).
+## Oclusión de contacto falsa (sin luz, una sola llamada de dibujo): penumbra en los
+## encuentros de suelo y pared y bajo cada mueble fijo, más oscura pegada a la pieza.
 func _build_contact_ao() -> void:
 	var seam_img := Image.create_empty(8, 32, false, Image.FORMAT_RGBA8)
 	for y in 32:
 		var t := float(y) / 31.0
 		var a := pow(1.0 - t, 2.2)
 		seam_img.fill_rect(Rect2i(0, y, 8, 1), Color(0.08, 0.05, 0.03, a))
-	var seam_tex := ImageTexture.create_from_image(seam_img)
-	_ao_floor_mat = StandardMaterial3D.new()
-	_ao_floor_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_ao_floor_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_ao_floor_mat.albedo_texture = seam_tex
-	_ao_floor_mat.albedo_color = Color(1.0, 1.0, 1.0, 0.24)
-	_ao_wall_mat = StandardMaterial3D.new()
-	_ao_wall_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_ao_wall_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_ao_wall_mat.albedo_texture = seam_tex
-	_ao_wall_mat.albedo_color = Color(1.0, 1.0, 1.0, 0.16)
-	var floor_st := SurfaceTool.new()
-	floor_st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var wall_st := SurfaceTool.new()
-	wall_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_ao_mat = StandardMaterial3D.new()
+	_ao_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_ao_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_ao_mat.albedo_texture = ImageTexture.create_from_image(seam_img)
+	_ao_mat.vertex_color_use_as_albedo = true
+	# Sin repetición: si no, el filtrado cuela la fila oscura en el borde transparente.
+	_ao_mat.texture_repeat = false
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for rid: String in ["bath", "bedroom", "living", "kitchen"]:
 		var rcx := room_x(rid)
-		_ao_floor_quad(floor_st, rcx, BACK_Z + 0.18, HALF * 2.0, 0.36, 0.002)
-		_ao_wall_quad(wall_st, rcx, 0.09, HALF * 2.0, 0.18, BACK_Z + 0.004)
-	_merged(floor_st, _ao_floor_mat, null, false)
-	_merged(wall_st, _ao_wall_mat, null, false)
-	var furn_mat := StandardMaterial3D.new()
-	furn_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	furn_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	furn_mat.albedo_texture = Fx.radial_texture(64, 1.45)
-	furn_mat.albedo_color = Color(0.08, 0.05, 0.03, 0.30)
-	var furn_st := SurfaceTool.new()
-	furn_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		_ao_floor_quad(st, rcx, BACK_Z + 0.18, HALF * 2.0, 0.36, 0.002, 0.24)
+		_ao_wall_quad(st, rcx, 0.09, HALF * 2.0, 0.18, BACK_Z + 0.004, 0.16)
 	var bath_cx := room_x("bath")
 	var bed_cx := room_x("bedroom")
 	var liv_cx := room_x("living")
 	var kit_cx := room_x("kitchen")
+	var night_x := bed_cx + BED_DX - BED_LEN * 0.5 - 0.35
+	# Huella real en el suelo: centro x, centro z, ancho, fondo, penumbra alrededor y fuerza.
 	var footprints: Array[Array] = [
-		# Baño: vanity y pie del inodoro
-		[bath_cx + 1.2, BACK_Z + 0.28, 0.94, 0.62],
-		[bath_cx - 1.50, BACK_Z + 0.38, 0.56, 0.72],
-		# Dormitorio: cama, mesita y armario
-		[bed_cx + BED_DX, BED_Z, BED_LEN + 0.35, BED_W + 0.32],
-		[bed_cx + BED_DX - BED_LEN * 0.5 - 0.35, BED_Z - 0.2, 0.62, 0.56],
-		[bed_cx + 1.45, BACK_Z + 0.33, 1.28, 0.74],
-		# Sala: sofá, mueble TV, escritorio y soporte altavoz
-		[liv_cx + 0.15, BACK_Z + 0.54, 1.62, 0.98],
-		[liv_cx - 1.12, BACK_Z + 0.22, 1.14, 0.54],
-		[liv_cx + 1.48, BACK_Z + 0.34, 1.14, 0.68],
-		[liv_cx - 1.86, BACK_Z + 0.38, 0.48, 0.46],
-		# Cocina: encimera/nevera e isla
-		[kit_cx + 0.28, BACK_Z + 0.36, 3.65, 0.80],
-		[kit_cx, COUNTER_Z, 1.70, 0.72],
+		# Baño: mueble del lavabo, pie del inodoro, muro de la ducha, plato y mampara.
+		[bath_cx + 1.2, BACK_Z + 0.24, 0.70, 0.48, 0.13, 0.42],
+		[bath_cx - 1.50, BACK_Z + 0.37, 0.27, 0.54, 0.12, 0.42],
+		[bath_cx - 0.09, -0.62, 1.44, 0.12, 0.12, 0.34],
+		[bath_cx, -0.07, 1.15, 1.03, 0.07, 0.30],
+		[bath_cx - 0.8, -0.095, 0.04, 0.96, 0.05, 0.28],
+		# Dormitorio: cama (con cabecero y piecero), mesita y armario.
+		[bed_cx + BED_DX, BED_Z, BED_LEN + 0.17, BED_W + 0.09, 0.17, 0.44],
+		[night_x, BED_Z - 0.2, 0.45, 0.40, 0.12, 0.42],
+		[bed_cx + 1.45, BACK_Z + 0.31, 1.10, 0.61, 0.14, 0.42],
+		# Sala: sofá, mueble de la tele, escritorio, silla y soporte de la corneta.
+		[liv_cx + 0.15, BACK_Z + 0.54, 1.40, 0.78, 0.15, 0.44],
+		[liv_cx - 1.12, BACK_Z + 0.20, 0.96, 0.36, 0.13, 0.40],
+		[liv_cx + 1.48, BACK_Z + 0.32, 0.94, 0.50, 0.12, 0.26],
+		[liv_cx + 1.48, BACK_Z + 0.86, 0.18, 0.18, 0.15, 0.32],
+		[liv_cx - 1.86, BACK_Z + 0.38, 0.36, 0.34, 0.10, 0.36],
+		# Cocina: encimera con nevera, e isla.
+		[kit_cx + 0.30, BACK_Z + 0.32, 3.60, 0.64, 0.14, 0.42],
+		[kit_cx, COUNTER_Z + 0.01, 1.40, 0.52, 0.14, 0.42],
 	]
+	# Macetas de la sala (solo si su modelo está en el proyecto) y macetas de cultivo.
+	for pot: Array in [["monstera", -0.88, 0.62, 0.17], ["potted_plant", 0.94, 1.16, 0.23]]:
+		if ResourceLoader.exists("res://assets/props/%s.glb" % str(pot[0])):
+			footprints.append([liv_cx + float(pot[1]), BACK_Z + float(pot[2]), float(pot[3]), float(pot[3]), 0.10, 0.40])
+	for px: float in PLANTER_XS:
+		footprints.append([room_x("patio") + px, PLANTER_Z, 0.30, 0.30, 0.14, 0.38])
+	# Tabiques entre cuartos (a ambos lados del hueco de la puerta) y pared ciega del baño.
+	for wx: float in [-6.75, -2.25, 2.25]:
+		footprints.append([wx, (BACK_Z - DOOR_HALF) * 0.5, 0.12, -DOOR_HALF - BACK_Z, 0.12, 0.24])
+		footprints.append([wx, (1.0 + DOOR_HALF) * 0.5, 0.12, 1.0 - DOOR_HALF, 0.12, 0.24])
+	footprints.append([-11.25, (BACK_Z + 1.0) * 0.5, 0.12, 1.0 - BACK_Z, 0.12, 0.24])
 	for fp: Array in footprints:
-		_ao_floor_quad(furn_st, float(fp[0]), float(fp[1]), float(fp[2]), float(fp[3]), 0.002)
-	_merged(furn_st, furn_mat, null, false)
+		_ao_skirt_quad(st, float(fp[0]), float(fp[1]), float(fp[2]), float(fp[3]), float(fp[4]), float(fp[5]))
+	_merged(st, _ao_mat, null, false)
 
 
-static func _ao_floor_quad(st: SurfaceTool, cx: float, cz: float, w: float, d: float, y: float) -> void:
+## Cuadrilátero de la malla de oclusión. Vértices en sentido horario vistos de frente (la cara
+## visible en Godot); `v` recorre el degradado: 0 = pegado a la pieza, 1 = transparente.
+static func _ao_quad(st: SurfaceTool, p: Array[Vector3], v: Array[float], normal: Vector3, alpha: float) -> void:
+	for i: int in [0, 1, 2, 0, 2, 3]:
+		st.set_color(Color(1.0, 1.0, 1.0, alpha))
+		st.set_normal(normal)
+		st.set_uv(Vector2(0.5, v[i]))
+		st.add_vertex(p[i])
+
+
+static func _ao_floor_quad(st: SurfaceTool, cx: float, cz: float, w: float, d: float, y: float, alpha: float) -> void:
 	var hw := w * 0.5
 	var hd := d * 0.5
-	var v0 := Vector3(cx - hw, y, cz - hd)
-	var v1 := Vector3(cx + hw, y, cz - hd)
-	var v2 := Vector3(cx + hw, y, cz + hd)
-	var v3 := Vector3(cx - hw, y, cz + hd)
-	var u0 := Vector2(0.0, 0.0)
-	var u1 := Vector2(1.0, 0.0)
-	var u2 := Vector2(1.0, 1.0)
-	var u3 := Vector2(0.0, 1.0)
-	for pair: Array in [[v0, u0], [v3, u3], [v2, u2], [v0, u0], [v2, u2], [v1, u1]]:
-		st.set_normal(Vector3.UP)
-		st.set_uv(pair[1] as Vector2)
-		st.add_vertex(pair[0] as Vector3)
+	_ao_quad(st, [Vector3(cx - hw, y, cz - hd), Vector3(cx + hw, y, cz - hd), Vector3(cx + hw, y, cz + hd),
+			Vector3(cx - hw, y, cz + hd)], [0.0, 0.0, 1.0, 1.0], Vector3.UP, alpha)
 
 
-static func _ao_wall_quad(st: SurfaceTool, cx: float, cy: float, w: float, h: float, z: float) -> void:
+static func _ao_wall_quad(st: SurfaceTool, cx: float, cy: float, w: float, h: float, z: float, alpha: float) -> void:
 	var hw := w * 0.5
 	var hh := h * 0.5
-	var v0 := Vector3(cx - hw, cy - hh, z)
-	var v1 := Vector3(cx + hw, cy - hh, z)
-	var v2 := Vector3(cx + hw, cy + hh, z)
-	var v3 := Vector3(cx - hw, cy + hh, z)
-	var u0 := Vector2(0.0, 0.0)
-	var u1 := Vector2(1.0, 0.0)
-	var u2 := Vector2(1.0, 1.0)
-	var u3 := Vector2(0.0, 1.0)
-	for pair: Array in [[v0, u0], [v1, u1], [v2, u2], [v0, u0], [v2, u2], [v3, u3]]:
-		st.set_normal(Vector3.BACK)
-		st.set_uv(pair[1] as Vector2)
-		st.add_vertex(pair[0] as Vector3)
+	_ao_quad(st, [Vector3(cx - hw, cy + hh, z), Vector3(cx + hw, cy + hh, z), Vector3(cx + hw, cy - hh, z),
+			Vector3(cx - hw, cy - hh, z)], [1.0, 1.0, 0.0, 0.0], Vector3.BACK, alpha)
+
+
+## Huella de un mueble: centro oscuro (se ve bajo camas y sofás con patas) y faldón de ancho
+## `m` que se desvanece, con las esquinas achaflanadas. Va 1 cm sobre el suelo para caer
+## también sobre las alfombras (9 mm) sin tapar el plato de ducha.
+static func _ao_skirt_quad(st: SurfaceTool, cx: float, cz: float, w: float, d: float, m: float, alpha: float) -> void:
+	var y := 0.0105
+	var hw := w * 0.5
+	var hd := d * 0.5
+	var c: Array[Vector3] = [Vector3(cx - hw, y, cz - hd), Vector3(cx + hw, y, cz - hd),
+			Vector3(cx + hw, y, cz + hd), Vector3(cx - hw, y, cz + hd)]
+	var out: Array[Vector3] = [Vector3(0, 0, -m), Vector3(m, 0, 0), Vector3(0, 0, m), Vector3(-m, 0, 0)]
+	_ao_quad(st, c, [0.0, 0.0, 0.0, 0.0], Vector3.UP, alpha)
+	for k in 4:
+		var n := (k + 1) % 4
+		_ao_quad(st, [c[k] + out[k], c[n] + out[k], c[n], c[k]], [1.0, 1.0, 0.0, 0.0], Vector3.UP, alpha)
+		var tri: Array[Vector3] = [c[n], c[n] + out[k], c[n] + out[n]]
+		for i in 3:
+			st.set_color(Color(1.0, 1.0, 1.0, alpha))
+			st.set_normal(Vector3.UP)
+			st.set_uv(Vector2(0.5, 0.0 if i == 0 else 1.0))
+			st.add_vertex(tri[i])
 
 
 ## Compatibilidad con la Fase 1: lluvia sí o no.
@@ -4147,7 +4493,12 @@ func _apply_light() -> void:
 	var fl := _flash
 	var dim := _sleep_dim
 	var overcast := (1.0 - 0.3 * wet) * (1.0 - 0.3 * dark)
-	key_light.light_energy = lerpf(lerpf(0.76, 0.1, _night) * overcast * (1.0 - 0.25 * dusk), 0.0, dim) + fl * 1.4
+	# Con sombras, gl_compatibility suma esta luz ya en sRGB y aclara más: se compensa.
+	var key_e := lerpf(lerpf(0.57 if _shadow_ok else 0.76, 0.1, _night) * overcast * (1.0 - 0.25 * dusk), 0.0, dim)
+	key_light.light_energy = key_e + fl * 1.4
+	key_light.visible = key_light.light_energy > 0.005
+	# De noche y al dormir su sombra no se aprecia, pero costaría otra pasada de geometría.
+	_set_key_shadow(_shadow_ok and key_e > KEY_SHADOW_MIN)
 	key_light.light_color = Color("ffd8ad").lerp(Color("ff9a5a"), dusk * 0.75).lerp(Color("c9d3e6"), wet * 0.6) \
 			.lerp(Color("8fa8ff"), _night).lerp(Color("eef2ff"), fl)
 	fill_light.light_energy = lerpf(lerpf(0.22, 0.22, _night) * (1.0 - 0.15 * dark), 0.24, dim)
@@ -4158,20 +4509,15 @@ func _apply_light() -> void:
 	# (los otros 4 cuartos permanecen cálidamente iluminados si su interruptor está ON).
 	var lamps := maxf(_night, maxf(dusk * 0.55, dark * 0.35))
 	var bed_sw := bool(_room_lights_on.get("bedroom", true))
-	var bed_dist := _room_distance("bedroom", _active_room)
-	var bed_vis_k := 1.0 if bed_dist == 0 else (0.45 if bed_dist == 1 else 0.0)
 	var lamp_e := lerpf(lerpf(0.0, 1.3, lamps), 0.42, dim) if bed_sw else lerpf(0.0, 0.25, dim)
-	lamp_e *= bed_vis_k
-	if _outage:
-		lamp_e *= 0.12
-	lamp_light.light_energy = lamp_e
-	lamp_light.visible = lamp_e > 0.005
+	_lamp_e = lamp_e * (0.12 if _outage else 1.0)
 	lamp_light.light_color = Color("ffb36b").lerp(Color("ffaa55"), dim)
 	lamp_light.omni_range = lerpf(3.5, 2.4, dim)
 	lamp_light.omni_attenuation = lerpf(1.0, 2.1, dim)  # caída rápida: halo, no foco
 	lamp_light.position = _lamp_home.lerp(_lamp_sleep, dim)
-	# Luces cálidas 2700K–3000K por cuarto (solo cuarto activo y brillo de puerta adyacente).
-	for rid: String in ROOMS:
+	# Luces cálidas 2700K–3000K por cuarto (el culling espacial se aplica al final).
+	for i in ROOMS.size():
+		var rid: String = ROOMS[i]
 		var rl: OmniLight3D = _room_lights.get(rid)
 		if rl == null:
 			continue
@@ -4180,15 +4526,7 @@ func _apply_light() -> void:
 		var re := lerpf(0.18, base_e, lamps) if sw_on else 0.0
 		if rid == "bedroom":
 			re *= 1.0 - dim
-		var dist := _room_distance(rid, _active_room)
-		if dist == 1:
-			re *= 0.45
-		elif dist >= 2:
-			re = 0.0
-		if _outage:
-			re *= 0.12
-		rl.light_energy = re
-		rl.visible = re > 0.005
+		_room_e[i] = re * (0.12 if _outage else 1.0)
 	env.ambient_light_energy = lerpf(lerpf(0.2, 0.15, _night) * (1.0 - 0.15 * dark), 0.85, dim) + fl * 0.25
 	# Al dormir, el ambiente deja de venir del cielo y pasa a un índigo uniforme y muy bajo:
 	# las sombras se leen azules, no marrones ni negras.
@@ -4197,8 +4535,10 @@ func _apply_light() -> void:
 	env.adjustment_brightness = lerpf(1.0, 0.92, dim)
 	# El cielo del entorno (luz ambiental y reflejos) baja a medianoche profunda: sin
 	# esto el cuarto seguía iluminado como de día aunque las luces estuvieran apagadas.
-	if _sky_mat:
-		var midnight := maxf(_night, _sleep_dim)
+	# Solo si cambia: tocar este material obliga a regenerar el mapa de radiancia del cielo.
+	var midnight := maxf(_night, _sleep_dim)
+	if _sky_mat and midnight != _sky_midnight:
+		_sky_midnight = midnight
 		_sky_mat.sky_top_color = SKY_ENV_TOP.lerp(MIDNIGHT_DEEP, midnight)
 		_sky_mat.sky_horizon_color = SKY_ENV_HORIZON.lerp(MIDNIGHT_HORIZON, midnight)
 		_sky_mat.ground_horizon_color = SKY_ENV_GROUND_HORIZON.lerp(MIDNIGHT_HORIZON, midnight)
@@ -4222,14 +4562,11 @@ func _apply_light() -> void:
 	var warm := maxf(smoothstep(0.0, 0.55, _night), dusk)
 	var c := Color("ffdcab").lerp(Color("ff9a5a"), warm).lerp(Color("b8c4d6"), wet * 0.7).lerp(Color("dfe6ff"), fl)
 	var e := 0.38 * (1.0 - smoothstep(0.45, 0.95, _night)) * (1.0 - 0.55 * wet) * (1.0 - 0.4 * dark) + fl * 2.0
-	for l in _window_lights:
-		var w_room := str(l.get_meta("room", ""))
-		var w_sleep := (1.0 - _sleep_dim) if w_room == "bedroom" else 1.0
-		var w_dist := _room_distance(w_room, _active_room) if w_room != "" else 0
-		var w_e := e * w_sleep * (1.0 if w_dist <= 1 else 0.0)
-		l.light_color = c
-		l.light_energy = w_e
-		l.visible = on and w_e > 0.01
+	for i in _window_lights.size():
+		var in_bed := _window_room[i] == ROOMS.find("bedroom")
+		_window_lights[i].light_color = c
+		_window_e[i] = e * ((1.0 - _sleep_dim) if in_bed else 1.0) if on else 0.0
+	_update_light_culling()
 	for m in _lamp_mats:
 		var lm_room := str(m.get_meta("room", "bedroom"))
 		var lm_sw := 1.0 if bool(_room_lights_on.get(lm_room, true)) else 0.0

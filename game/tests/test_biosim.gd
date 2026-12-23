@@ -86,5 +86,37 @@ func _initialize() -> void:
 	check(Catalog.mood_text(0.9, false, "fun", 0.9) == "Feliz", "texto de ánimo")
 	check(Catalog.mood_text(0.0, true, "fun", 0.1) == "Durmiendo", "durmiendo tiene prioridad")
 
+	print("Decoración")
+	var decor_ids: Array[String] = []
+	for d: Dictionary in Catalog.DECOR_ITEMS:
+		var did: String = str(d.get("id", ""))
+		check(did != "" and did not in decor_ids, "id de adorno único: %s" % did)
+		decor_ids.append(did)
+		check(str(d.get("name", "")) != "" and str(d.get("desc", "")) != "" and int(d.get("price", 0)) > 0, "ficha completa de %s" % did)
+		check(str(d.get("room", "")) in ["bath", "bedroom", "living", "kitchen", "patio"], "cuarto válido de %s" % did)
+		check(Catalog.decor_by_id(did) == d, "decor_by_id encuentra %s" % did)
+	check(Catalog.decor_by_id("no_existe").is_empty(), "decor_by_id vacío si no existe")
+	for lid: String in Catalog.DECOR_LEGACY_IDS:
+		check(lid in decor_ids, "adorno heredado en el catálogo: %s" % lid)
+	# El registro de la casa se comprueba en el código fuente: aquí no hay escena.
+	var house_src := FileAccess.get_file_as_string("res://scripts/world/house.gd")
+	for did: String in decor_ids:
+		check(house_src.contains("_register_decor(\"%s\"" % did) or house_src.contains("_register_decor_since(\"%s\"" % did), "la casa registra %s" % did)
+
+	var own: Array[String] = []
+	var put: Array[String] = []
+	check(not Catalog.migrate_decor({}, own, put, false) and own.is_empty() and put.is_empty(), "partida nueva empieza sin adornos")
+	own = ["cat_statue", "living_monstera"]
+	put = ["cat_statue"]
+	check(Catalog.migrate_decor({"character": "lia"}, own, put, false), "partida antigua sin claves migra")
+	check(own.size() == Catalog.DECOR_LEGACY_IDS.size() + 1 and put == ["cat_statue"], "migra en propiedad, sin duplicar ni tocar lo colocado")
+	own = []
+	put = []
+	check(Catalog.migrate_decor({"settings": {"mute": true}}, own, put, true) and own == Catalog.DECOR_LEGACY_IDS and put == own, "sin tienda quedan además colocados")
+	own = []
+	put = []
+	var saved: Variant = JSON.parse_string(JSON.stringify({"settings": {Catalog.DECOR_REV_KEY: Catalog.DECOR_REV}}))
+	check(not Catalog.migrate_decor(saved as Dictionary, own, put, false) and own.is_empty(), "partida ya marcada no vuelve a migrar")
+
 	print("Resultado: %s" % ("OK" if failures == 0 else "%d fallos" % failures))
 	quit(1 if failures > 0 else 0)

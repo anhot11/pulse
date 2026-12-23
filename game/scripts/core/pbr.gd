@@ -8,9 +8,14 @@ extends RefCounted
 const DIR := "res://assets/gen/tex/"
 const KINDS := ["wood", "wall", "tiles", "fabric", "bed", "stone", "cotton", "satin"]
 const MAPS := ["albedo", "normal", "rough"]
-## El albedo de los materiales estándar se lee en sRGB (gris claro ≈ 0,8 lineal):
-## este factor devuelve el color elegido a su tono original.
-const STD_GAIN := 1.22
+## El albedo de los materiales estándar se multiplica por el gris de su textura: este
+## factor (1 / media sRGB de cada tipo) devuelve el color elegido a su tono original.
+## Con un único 1,22 las telas, la piedra y los lacados claros reflejaban más luz de la
+## que reciben (albedo lineal de hasta 1,4) y se quemaban.
+const STD_GAIN := {"wood": 1.22, "wall": 1.036, "tiles": 1.026, "fabric": 1.125, "bed": 1.053,
+	"stone": 1.105, "cotton": 1.103, "satin": 1.11}
+## Tope de un blanco real (sRGB 0,89 ≈ 0,77 lineal: pintura, loza o algodón limpios).
+const WHITE_MAX := 0.89
 
 static var _cache := {}
 
@@ -25,6 +30,12 @@ static func tex(kind: String, map: String) -> Texture2D:
 
 static func has(kind: String) -> bool:
 	return tex(kind, "albedo") != null and tex(kind, "normal") != null and tex(kind, "rough") != null
+
+
+## Baja los blancos imposibles hasta WHITE_MAX sin cambiar el tono; el resto queda igual.
+static func natural(c: Color) -> Color:
+	var k := minf(1.0, WHITE_MAX / maxf(maxf(c.r, c.g), maxf(c.b, 0.001)))
+	return Color(c.r * k, c.g * k, c.b * k, c.a)
 
 
 ## Texturas cargadas (de 24): lo comprueba el autotest.
@@ -66,8 +77,10 @@ static func apply_std(m: StandardMaterial3D, kind: String, tex_scale: float, nor
 	if not m.has_meta("pbr_color"):
 		m.set_meta("pbr_color", m.albedo_color)
 		m.set_meta("pbr_rough", m.roughness)
-	var c: Color = m.get_meta("pbr_color")
-	m.albedo_color = Color(c.r * STD_GAIN, c.g * STD_GAIN, c.b * STD_GAIN, c.a)
+	var c := natural(m.get_meta("pbr_color") as Color)
+	# La madera lacada ("paint") acaba con el albedo liso del yeso: lleva su factor.
+	var g := float(STD_GAIN.get("wall" if m.has_meta("paint") else kind, 1.1))
+	m.albedo_color = Color(c.r * g, c.g * g, c.b * g, c.a)
 	m.albedo_texture = tex(kind, "albedo")
 	m.uv1_triplanar = true
 	m.uv1_world_triplanar = true

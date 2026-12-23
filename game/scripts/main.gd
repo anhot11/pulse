@@ -159,7 +159,9 @@ var _path_yaw := 0.0
 var _path_done: Callable
 var _skip_save := false
 var _weather_t := 150.0
+const SKY_BLEND_TIME := 3.0  # segundos entre día, atardecer y noche
 var _day_cycle_t := 180.0
+var _sky_tw: Tween
 var _thunder_t := 6.0
 var _rng := RandomNumberGenerator.new()
 var _country_tick := 0.0
@@ -169,6 +171,7 @@ var _outage_on := false
 var _outage_t := 0.0
 var _outage_check_t := 45.0
 var _awake_set := "daily"  # conjunto que llevaba antes de ponerse el pijama
+var _bath_prev_set := "daily"  # conjunto que llevaba antes de ponerse el bañador para la ducha
 ## Inicio (primera partida): "" fuera de él; "origin", "pick", "grow", "done".
 var intro_step := ""
 var _nav_active := false
@@ -264,6 +267,10 @@ func _boot() -> void:
 	elif not saved_sim.has("country_id"):
 		sim.set_country(CountriesConfig.DEFAULT_ID)
 	settings["country_id"] = sim.country_id
+	# Partidas anteriores al catálogo ampliado: sus adornos pasan al inventario, gratis. Donde
+	# no hay tienda para volver a colocarlos se dejan puestos.
+	Catalog.migrate_decor(data, owned_decor, placed_decor, not CountriesConfig.app_enabled(sim.country_id, "shop"))
+	settings[Catalog.DECOR_REV_KEY] = Catalog.DECOR_REV
 	var away := 0.0
 	if data.has("saved_at"):
 		away = SaveStore.now_utc() - float(data["saved_at"])
@@ -420,7 +427,9 @@ func _spawn_human(id: String) -> void:
 	if styles.has(id):
 		var st: Dictionary = Wardrobe.default_style(human.gender, Catalog.default_hair(id))
 		st.merge(Wardrobe.migrate_style(styles[id]), true)
-		human.apply_style(st, "daily")
+		# Vuelve con el conjunto que eligió (calle, bañador o pijama); partidas antiguas: diario.
+		var worn := str(st.get("worn_set", "daily"))
+		human.apply_style(st, worn if worn in Wardrobe.SETS else "daily")
 	styles[id] = human.style.duplicate(true)
 	human.position = at
 	human.set_yaw(yaw)
@@ -602,12 +611,37 @@ func set_weather_state(kind: String) -> void:
 	raining = precip != "clear"
 	house.set_weather(precip)
 	if mode != "sleep":
-		house.set_dusk(1.0 if time_of_day == "sunset" else 0.0)
-		house.set_night(1.0 if time_of_day == "night" else 0.0)
+		_blend_sky()
 	if kind == "storm":
 		_thunder_t = 0.8
 	if hud:
 		hud.set_weather(weather_kind())
+
+
+## Lleva el cielo a la hora actual con una transición corta (al instante en el autotest).
+func _blend_sky() -> void:
+	_stop_sky_blend()
+	var dusk := 1.0 if time_of_day == "sunset" else 0.0
+	var night := 1.0 if time_of_day == "night" else 0.0
+	if not autotest_cfg.is_empty():
+		house.set_dusk(dusk)
+		house.set_night(night)
+		return
+	var dusk_moves := not is_equal_approx(house.get_dusk(), dusk)
+	var night_moves := not is_equal_approx(house.get_night(), night)
+	if not dusk_moves and not night_moves:
+		return
+	_sky_tw = create_tween().set_parallel(true)
+	if dusk_moves:
+		_sky_tw.tween_method(house.set_dusk, house.get_dusk(), dusk, SKY_BLEND_TIME)
+	if night_moves:
+		_sky_tw.tween_method(house.set_night, house.get_night(), night, SKY_BLEND_TIME)
+
+
+func _stop_sky_blend() -> void:
+	if _sky_tw != null and _sky_tw.is_valid():
+		_sky_tw.kill()
+	_sky_tw = null
 
 
 func _update_weather(delta: float) -> void:
@@ -626,8 +660,7 @@ func _update_weather(delta: float) -> void:
 		var order := ["day", "sunset", "night"]
 		var next_tod: String = order[(order.find(time_of_day) + 1) % order.size()]
 		time_of_day = next_tod
-		house.set_dusk(1.0 if time_of_day == "sunset" else 0.0)
-		house.set_night(1.0 if time_of_day == "night" else 0.0)
+		_blend_sky()
 		hud.set_weather(weather_kind())
 		_day_cycle_t = 180.0
 	_weather_t -= delta
@@ -781,6 +814,7 @@ func save() -> void:
 		return
 	settings["country_id"] = sim.country_id
 	styles[character_id] = human.style.duplicate(true)
+	styles[character_id]["worn_set"] = _chosen_set()
 	var lights_to_save: Dictionary = room_lights.duplicate()
 	if _bedroom_sleep_saved:
 		lights_to_save["bedroom"] = _bedroom_light_before_sleep
@@ -1248,12 +1282,12 @@ static func _script_has_method(script_ref: Script, method_name: String) -> bool:
 func _human_has_shoes() -> bool:
 	if human == null:
 		return false
-	var st: Dictionary = human.current_set_state()
-	return str(st.get("footwear", "")).strip_edges() != ""
+	return human.has_shoes_equipped()
 
 
 func _surface_for_footstep(x: float) -> String:
-	if room == "patio" and raining:
+	# Por posición y no por `room`: go_to_room() la adelanta al destino antes de llegar.
+	if raining and House.room_at(x) == "patio":
 		return "wet"
 	if house != null and house.has_method("surface_at"):
 		return str(house.call("surface_at", x))
@@ -1270,12 +1304,14 @@ func _surface_for_footstep(x: float) -> String:
 func _on_human_footstep(_side := "") -> void:
 	if human == null:
 		return
-	var surf: String = _surface_for_footstep(human.position.x)
+	# El talón apoya medio paso por delante del cuerpo: al cruzar una puerta suena el suelo nuevo.
+	var foot_x: float = human.position.x + sin(human.rotation.y) * Human.STRIDE * 0.5
+	var surf: String = _surface_for_footstep(foot_x)
 	var has_shoes: bool = _human_has_shoes()
 	if sfx != null and sfx.has_method("play_step"):
-		sfx.call("play_step", surf, has_shoes)
+		sfx.call("play_step", surf, has_shoes, human.step_gain_db)
 	elif _script_has_method(Sfx, "play_step"):
-		(Sfx as GDScript).call("play_step", surf, has_shoes)
+		(Sfx as GDScript).call("play_step", surf, has_shoes, human.step_gain_db)
 	else:
 		Sfx.step()
 
@@ -2056,6 +2092,7 @@ func _do_gym_pulse() -> void:
 		Sfx.play("gym_rep", -2.0, 1.0 + float(mini(_gym_combo, 6)) * 0.03)
 		if _gym_exercise_id(_gym_style) == "bag" and house != null and house.has_method("hit_punching_bag"):
 			house.call("hit_punching_bag", 1.0)
+			Sfx.play("ball", -3.0, 0.6)
 		if _gym_reps % 5 == 0:
 			var g_bonus: int = _game_reward(5)
 			sim.coins += g_bonus
@@ -2154,7 +2191,7 @@ func open_stargaze() -> void:
 	# Acostado boca arriba sobre la manta del patio mirando hacia el cielo estrellado.
 	var bx := House.room_x("patio") - 0.85
 	human.set_pose(Human.Pose.IDLE)
-	human.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), Vector3(bx, 0.14, 0.3))
+	human.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), Vector3(bx, 0.14, 1.72))
 	human.set_action("")
 	cam.follow_x = House.room_x("patio")
 	cam.set_shot("stargaze")
@@ -2570,8 +2607,18 @@ func _calm_down() -> void:
 # Pasos: bañador -> mojarse -> enjabonar con el dedo -> aclarar -> secar con toalla.
 # Al salir sigue con el bañador puesto: puede pasear así y cambiarse en el armario.
 
+## Conjunto elegido por el usuario, sin contar el bañador de la ducha ni el pijama de la cama.
+func _chosen_set() -> String:
+	if mode == "bath":
+		return _bath_prev_set
+	if mode == "sleep":
+		return _awake_set
+	return human.current_set
+
+
 func _start_bath() -> void:
 	busy = true
+	_bath_prev_set = human.current_set
 	_set_mode("bath")
 	cam.follow_x = House.room_x("bath")
 	cam.set_shot("bath")
@@ -2718,6 +2765,7 @@ func _lie_down() -> void:
 	human.set_pose(Human.Pose.SLEEP)
 	# Fase 3: la manta sube poco a poco mientras se apaga la luz del dormitorio.
 	_start_sleep_lights()
+	_stop_sky_blend()
 	var tw := create_tween()
 	tw.tween_method(house.set_cover, house.cover(), 1.0, 2.4).set_trans(Tween.TRANS_SINE)
 	tw.parallel().tween_method(house.set_night, house.get_night(), 1.0, 3.0).set_trans(Tween.TRANS_SINE)
@@ -2753,6 +2801,7 @@ func _enter_sleep(instant: bool) -> void:
 	_lie_goal = 2.0
 	_update_lying(0.0)
 	_start_sleep_lights()
+	_stop_sky_blend()
 	house.set_cover(1.0)
 	house.set_night(1.0)
 	house.set_sleep_dim(1.0)
@@ -2766,6 +2815,11 @@ func _wake(msg: String) -> void:
 	sim.asleep = false
 	fx.show_zzz(Vector3.ZERO, false)
 	_end_sleep_lights()
+	_stop_sky_blend()
+	time_of_day = "day"
+	_day_cycle_t = 180.0
+	house.set_dusk(0.0)
+	hud.set_weather(weather_kind())
 	var tw := create_tween()
 	tw.tween_method(house.set_cover, house.cover(), 0.0, 1.6).set_trans(Tween.TRANS_SINE)
 	tw.parallel().tween_method(house.set_night, house.get_night(), 0.0, 2.0).set_trans(Tween.TRANS_SINE)
@@ -3381,7 +3435,7 @@ func toggle_room_light(room_id: String) -> bool:
 		_bedroom_light_before_sleep = on
 	if house != null and house.has_method("set_room_lights_state"):
 		house.call("set_room_lights_state", room_lights)
-	Sfx.play("click", -2.0)
+	Sfx.play("slot_tick", -5.0, 1.15 if on else 0.95)
 	if hud:
 		hud.say("Luz encendida" if on else "Luz apagada", 1.2)
 	save()

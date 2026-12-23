@@ -116,17 +116,6 @@ def fade(x, fin=0.004, fout=0.02):
     return x
 
 
-def loopify(x, xfade_sec):
-    """Hace el sonido cíclico: funde el final con el principio."""
-    k = int(xfade_sec * SR)
-    body = x[: len(x) - k]
-    tail = x[len(x) - k:]
-    for i in range(k):
-        t = i / k
-        body[i] = body[i] * math.sqrt(t) + tail[i] * math.sqrt(1.0 - t)
-    return body
-
-
 def write_wav(path, x):
     with wave.open(path, "wb") as w:
         w.setnchannels(1)
@@ -154,134 +143,157 @@ def _modal_hit(n, modes, pitch_drop=0.0, drop_tau=0.011):
     return out
 
 
-def _dry_knock_burst(rng, dur_sec, freq, bw, tau, amp):
-    """Transitorio muy corto filtrado (sin cola de ruido arenoso)."""
+def _sole_burst(rng, dur_sec, lo_hz, hi_hz, attack, tau, peak):
+    """Contacto de la suela: ruido en banda, muy breve y con pico conocido (sin cola)."""
     m = max(8, int(dur_sec * SR))
-    src = pink_band(m, rng, max(80.0, freq - bw * 0.6), min(SR * 0.45, freq + bw * 0.6))
-    filt = bandpass(src, freq, bw)
-    e = env_ad(m, 0.0005, tau)
-    return [v * e[i] * amp for i, v in enumerate(filt)]
+    e = env_ad(m, attack, tau)
+    return normalize([v * e[i] for i, v in enumerate(pink_band(m, rng, lo_hz, hi_hz))], peak)
 
 
-def _toe_settle(base, at_sec, src, gain):
-    """Pequeño apoyo de puntera tras el talón para realismo."""
-    return place(base, src, at_sec, gain)
+def _step_reflections(x, taps, cutoff):
+    """Cola corta de cuarto alicatado: unas pocas reflexiones tempranas y apagadas."""
+    out = list(x)
+    soft = lowpass(x, cutoff)
+    for at_sec, gain in taps:
+        o = int(at_sec * SR)
+        for i in range(o, len(out)):
+            out[i] += soft[i - o] * gain
+    return out
 
 
 def step_wood(rng, variant=0):
-    """Pisada cálida y hueca sobre tabla de madera (140-240 Hz, sin ruido arenoso)."""
-    dur = 0.18 + 0.01 * (variant % 2)
-    n = int(dur * SR)
-    # Frecuencias distintas por variante (como pisar tablas ligeramente distintas).
-    base_f = (152.0, 178.0, 206.0)[variant % 3] * rng.uniform(0.97, 1.03)
-    modes = [
-        (base_f * 0.56, 0.30, 0.022),   # cavidad grave bajo la tarima
-        (base_f, 0.85, 0.036),          # resonancia principal de la tabla (140-240 Hz)
-        (base_f * 1.44, 0.52, 0.024),   # cuerpo hueco de tabla (220-310 Hz)
-        (base_f * 2.45, 0.30, 0.011),   # golpe seco de madera dura (370-520 Hz)
-    ]
-    body = _modal_hit(n, modes, pitch_drop=0.28, drop_tau=0.009)
-    # Ligero ataque de tacón/suela seco y corto (15 ms, filtrado en medios-graves).
-    heel = _dry_knock_burst(rng, 0.016, 480.0 + 70.0 * variant, 360.0, 0.0032, 3.2)
-    out = mix(body, heel)
-    # Micro apoyo de la puntera unos ms después.
-    toe_modes = [
-        (base_f * 1.10, 0.36, 0.022),
-        (base_f * 1.65, 0.24, 0.014),
-    ]
-    toe = _modal_hit(int(0.085 * SR), toe_modes, pitch_drop=0.18, drop_tau=0.007)
-    _toe_settle(out, 0.044 + rng.uniform(0.0, 0.008), toe, 0.42)
-    out = lowpass(lowpass(highpass(out, 45), 1850), 2100)
-    return normalize(fade(out[:n], 0.001, 0.025), 0.58)
+    """Pisada sobre tarima: «toc» de talón con cuerpo hueco de tabla y apoyo de punta.
+
+    Los modos de 380-1000 Hz son los que se oyen en el altavoz de un móvil (por debajo
+    de ~400 Hz apenas suena): sin ellos solo quedaba el roce y parecía arena.
+    """
+    n = int((0.215 + 0.008 * (variant % 2)) * SR)
+    f = (168.0, 186.0, 205.0)[variant % 3] * rng.uniform(0.98, 1.02)
+    out = _modal_hit(n, [
+        (f, 0.80, 0.034),          # resonancia principal de la tabla
+        (f * 1.62, 0.52, 0.026),   # cámara de aire bajo la tarima
+        (f * 2.55, 0.62, 0.018),   # cuerpo audible en altavoz pequeño
+        (f * 3.90, 0.42, 0.011),
+        (f * 5.70, 0.22, 0.006),   # dureza del golpe
+    ], pitch_drop=0.12, drop_tau=0.006)
+    place(out, _sole_burst(rng, 0.007, 900.0, 2600.0, 0.0003, 0.0014, 0.30), 0.0)
+    # Punta: más ligera, algo más aguda y sin apenas graves.
+    toe = _modal_hit(int(0.10 * SR), [
+        (f * 1.18, 0.34, 0.022),
+        (f * 2.05, 0.40, 0.016),
+        (f * 3.20, 0.28, 0.010),
+    ], pitch_drop=0.08, drop_tau=0.005)
+    place(toe, _sole_burst(rng, 0.012, 450.0, 1500.0, 0.0015, 0.0035, 0.14), 0.0)
+    place(out, toe, 0.074 + 0.005 * variant + rng.uniform(0.0, 0.005), rng.uniform(0.46, 0.56))
+    out = lowpass(highpass(out, 60), 3600)
+    return normalize(fade(out[:n], 0.0003, 0.03), 0.60)
 
 
 def step_tile(rng, variant=0):
-    """Pisada seca y nítida sobre baldosa/cerámica/piedra (650-1800 Hz, caída ~0.05 s)."""
-    dur = 0.145 + 0.008 * (variant % 2)
-    n = int(dur * SR)
-    base_f = (760.0, 890.0, 1020.0)[variant % 3] * rng.uniform(0.97, 1.03)
-    modes = [
-        (240.0 + 28.0 * variant, 0.34, 0.013),      # peso compacto de piedra/suela
-        (base_f, 0.72, 0.014),                      # golpe cristalino principal
-        (base_f * 1.37, 0.56, 0.010),               # brillo cerámico corto
-        (min(1790.0, base_f * 1.72), 0.36, 0.007),  # borde agudo que cae rapidísimo
-    ]
-    body = _modal_hit(n, modes, pitch_drop=0.10, drop_tau=0.004)
-    # Clic seco de suela dura (9 ms, sin cola sibilante).
-    tap = _dry_knock_burst(rng, 0.009, 1380.0 + 130.0 * variant, 700.0, 0.0018, 2.2)
-    out = mix(body, tap)
-    # Leve toque secundario de puntera.
-    toe_modes = [
-        (base_f * 1.12, 0.28, 0.009),
-        (min(1780.0, base_f * 1.52), 0.18, 0.006),
-    ]
-    toe = _modal_hit(int(0.055 * SR), toe_modes, pitch_drop=0.08, drop_tau=0.003)
-    _toe_settle(out, 0.036 + rng.uniform(0.0, 0.007), toe, 0.28)
-    out = lowpass(lowpass(highpass(out, 110), 2600), 2900)
-    return normalize(fade(out[:n], 0.0005, 0.028), 0.56)
+    """Pisada sobre baldosa/piedra: clic seco de talón, punta ligera y cola corta de cuarto."""
+    n = int((0.170 + 0.006 * (variant % 2)) * SR)
+    f = (1080.0, 1210.0, 1350.0)[variant % 3] * rng.uniform(0.98, 1.02)
+    out = _modal_hit(n, [
+        (232.0 + 16.0 * variant, 0.42, 0.012),  # peso del cuerpo sobre un suelo macizo
+        (f * 0.52, 0.34, 0.008),
+        (f, 0.62, 0.0065),                      # golpe principal
+        (f * 1.63, 0.46, 0.0045),
+        (f * 2.41, 0.28, 0.0030),               # filo cerámico
+    ], pitch_drop=0.04, drop_tau=0.003)
+    place(out, _sole_burst(rng, 0.005, 1800.0, 5200.0, 0.0002, 0.0009, 0.34), 0.0)
+    toe = _modal_hit(int(0.05 * SR), [
+        (f * 0.60, 0.26, 0.007),
+        (f * 1.22, 0.36, 0.005),
+        (f * 1.95, 0.20, 0.0035),
+    ], pitch_drop=0.03, drop_tau=0.003)
+    place(toe, _sole_burst(rng, 0.006, 1200.0, 3600.0, 0.0006, 0.0014, 0.12), 0.0)
+    place(out, toe, 0.062 + 0.004 * variant + rng.uniform(0.0, 0.005), rng.uniform(0.38, 0.48))
+    out = _step_reflections(out[:n], [(0.0083, 0.20), (0.0147, 0.14), (0.0231, 0.09), (0.0342, 0.05)], 2400)
+    out = lowpass(highpass(out, 110), 6000)
+    return normalize(fade(out, 0.0002, 0.03), 0.60)
+
+
+def _grass_press(rng, n, base_f, gain):
+    """Un apoyo sobre tierra con hierba: hundimiento sordo y briznas sueltas que se doblan."""
+    body = _modal_hit(n, [
+        (base_f, 0.80, 0.030),
+        (base_f * 1.9, 0.54, 0.022),
+        (base_f * 3.3, 0.36, 0.015),
+    ], pitch_drop=0.20, drop_tau=0.012)
+    soft = env_ad(n, 0.006, 0.060)
+    out = [v * soft[i] * gain for i, v in enumerate(body)]
+    place(out, _sole_burst(rng, 0.045, 240.0, 760.0, 0.006, 0.010, 0.22 * gain), 0.0)
+    # Briznas: granos separados y desiguales, no un siseo continuo (eso sonaba a arena).
+    for _ in range(7):
+        fc = rng.uniform(560.0, 1450.0)
+        grain = normalize(bandpass(_sole_burst(rng, 0.014, fc * 0.8, fc * 1.2, 0.0015,
+            rng.uniform(0.0018, 0.0036), 1.0), fc, fc * 0.22), 1.0)
+        at = 0.004 + 0.046 * rng.random() ** 1.4
+        place(out, grain, at, rng.uniform(0.06, 0.18) * gain)
+    return out
 
 
 def step_grass(rng, variant=0):
-    """Pisada suave sobre césped/tierra: grave sordo (90-180 Hz) + mínimo roce < 1800 Hz."""
-    dur = 0.185 + 0.01 * (variant % 2)
-    n = int(dur * SR)
-    base_f = (98.0, 122.0, 148.0)[variant % 3] * rng.uniform(0.96, 1.04)
-    # Cuerpo grave sordo y acolchado.
-    body = _modal_hit(n, [
-        (base_f, 0.85, 0.038),
-        (base_f * 1.42, 0.24, 0.022),
-    ], pitch_drop=0.22, drop_tau=0.014)
-    att = env_ad(n, 0.008, 0.055)
-    body = [v * att[i] for i, v in enumerate(body)]
-    # Roce orgánico suave con ruido rosa filtrado (cero ruido blanco, siempre < 1800 Hz).
-    rustle = normalize(pink_band(n, rng, 220.0, 1280.0 + 160.0 * variant), 0.42)
-    r_env = env_ad(n, 0.014, 0.032 + 0.006 * variant)
-    out = [b + r * r_env[i] * 0.72 for i, (b, r) in enumerate(zip(body, rustle))]
-    # Micro-crujidos muy tenues de briznas de hierba (siempre < 1700 Hz).
-    for _ in range(5):
-        at = rng.uniform(0.012, 0.075)
-        blade = _dry_knock_burst(rng, 0.018, rng.uniform(620.0, 1420.0), 420.0, 0.0045, rng.uniform(0.9, 1.6))
-        place(out, blade, at)
-    out = lowpass(lowpass(highpass(out, 45), 1600), 1750)
-    return normalize(fade(out[:n], 0.004, 0.035), 0.52)
+    """Pisada blanda sobre césped y tierra: talón sordo, punta más floja y briznas sueltas."""
+    n = int((0.225 + 0.008 * (variant % 2)) * SR)
+    f = (112.0, 126.0, 141.0)[variant % 3] * rng.uniform(0.98, 1.02)
+    out = _grass_press(rng, n, f, 1.0)
+    toe = _grass_press(rng, int(0.12 * SR), f * 1.22, 1.0)
+    place(out, toe, 0.080 + 0.005 * variant + rng.uniform(0.0, 0.006), rng.uniform(0.44, 0.54))
+    out = lowpass(lowpass(highpass(out, 60), 2400), 3200)
+    return normalize(fade(out[:n], 0.002, 0.04), 0.56)
 
 
 def step_wet(rng, variant=0):
-    """Pisada húmeda con leve chapoteo sobre césped o piedra mojada (lluvia)."""
-    dur = 0.205 + 0.012 * (variant % 2)
-    n = int(dur * SR)
-    base_f = (106.0, 132.0)[variant % 2] * rng.uniform(0.96, 1.04)
-    # Golpe sordo amortiguado.
-    thump = _modal_hit(n, [
-        (base_f, 0.72, 0.032),
-        (base_f * 2.1, 0.16, 0.012),
-    ], pitch_drop=0.20, drop_tau=0.011)
-    # Chapoteo suave: ruido rosa por formante móvil (efecto líquido/squish).
-    src = pink_band(n, rng, 280.0, 2900.0)
-    res = Resonator(900.0, 620.0)
-    splash = []
-    for i, v in enumerate(src):
+    """Pisada en suelo mojado: palmada de agua, chapoteo que se cierra y gotas."""
+    n = int((0.240 + 0.012 * (variant % 2)) * SR)
+    f = (124.0, 142.0)[variant % 2] * rng.uniform(0.98, 1.02)
+    out = _modal_hit(n, [
+        (f, 0.62, 0.028),
+        (f * 2.2, 0.38, 0.016),
+        (f * 3.6, 0.22, 0.009),
+    ], pitch_drop=0.16, drop_tau=0.010)
+    place(out, _sole_burst(rng, 0.014, 700.0, 2600.0, 0.0015, 0.0035, 0.38), 0.0)
+    # Chapoteo: un formante que baja al hundirse el pie y sube al soltar la punta.
+    m = int(0.15 * SR)
+    res = Resonator(1200.0, 260.0)
+    squish = []
+    for i, v in enumerate(pink_band(m, rng, 350.0, 2600.0)):
         t = i / SR
-        u = min(1.0, t / 0.12)
-        f = 760.0 + 980.0 * math.sin(math.pi * u) + 180.0 * variant
-        res.set(f, 640.0)
-        env = min(1.0, t / 0.007) * math.exp(-t / 0.046)
-        splash.append(res(v) * env)
-    out = [t_v * 0.78 + s_v * 0.85 for t_v, s_v in zip(thump, splash)]
-    # Micro-gotas / burbujitas que saltan al pisar el charco.
-    drops = 6 + variant
-    for k in range(drops):
-        at = 0.014 + k * 0.013 + rng.uniform(0.0, 0.010)
-        drop = rain_drop_sample(rng, 950.0, 2350.0, 0.003, 0.0085, click_gain=0.14)
-        place(out, drop, at, rng.uniform(0.22, 0.42))
-    out = lowpass(lowpass(highpass(out, 55), 3200), 3600)
-    return normalize(fade(out[:n], 0.002, 0.035), 0.56)
+        res.set(1250.0 + 90.0 * variant - 560.0 * math.sin(math.pi * min(1.0, t / 0.11)), 260.0)
+        env = min(1.0, t / 0.006) * (math.exp(-t / 0.026) + 0.45 * math.exp(-((t - 0.088) / 0.014) ** 2))
+        squish.append(res(v) * env)
+    place(out, normalize(squish, 0.42), 0.003)
+    for k in range(6 + variant):
+        drop = rain_drop_sample(rng, 850.0, 2100.0, 0.004, 0.009, click_gain=0.05)
+        place(out, drop, 0.020 + k * 0.017 + rng.uniform(0.0, 0.012), rng.uniform(0.07, 0.19))
+    out = lowpass(highpass(out, 60), 4200)
+    return normalize(fade(out[:n], 0.001, 0.04), 0.58)
 
 
 def footstep(rng, bright):
-    """Compatibilidad con step_1/2/3: pisada cálida realista sin ruido arenoso."""
+    """step_1/2/3: pie descalzo en interior. Almohadilla blanda, sin clic de tacón ni roce."""
     variant = int(round(bright * 2.0))
-    return step_wood(rng, variant)
+    n = int((0.185 + 0.006 * (variant % 2)) * SR)
+    f = (148.0, 163.0, 180.0)[variant % 3] * rng.uniform(0.98, 1.02)
+    out = _modal_hit(n, [
+        (f, 0.80, 0.022),
+        (f * 1.85, 0.44, 0.014),
+        (f * 3.0, 0.24, 0.008),
+    ], pitch_drop=0.16, drop_tau=0.008)
+    soft = env_ad(n, 0.0035, 0.060)
+    out = [v * soft[i] for i, v in enumerate(out)]
+    place(out, _sole_burst(rng, 0.018, 320.0, 950.0, 0.0025, 0.0042, 0.22), 0.0)
+    # Bola del pie y dedos: dos toques muy juntos.
+    at = 0.058 + 0.004 * variant + rng.uniform(0.0, 0.004)
+    for dt, gain in ((0.0, 0.42), (0.013, 0.20)):
+        pad = _modal_hit(int(0.07 * SR), [(f * 1.3, 0.70, 0.016), (f * 2.4, 0.40, 0.009)], 0.10, 0.006)
+        s2 = env_ad(len(pad), 0.003, 0.050)
+        pad = [v * s2[i] for i, v in enumerate(pad)]
+        place(pad, _sole_burst(rng, 0.012, 350.0, 1100.0, 0.002, 0.0032, 0.20), 0.0)
+        place(out, pad, at + dt, gain)
+    out = lowpass(lowpass(highpass(out, 60), 1900), 2600)
+    return normalize(fade(out[:n], 0.001, 0.03), 0.56)
 
 
 def key_jingle(rng):
@@ -306,58 +318,56 @@ def key_jingle(rng):
 
 
 def door_open(rng):
-    dur = 1.1
-    n = int(dur * SR)
-    out = [0.0] * n
-    # Chirrido: diente de sierra a baja frecuencia con fricción irregular, filtrado.
-    phase = 0.0
-    creak = []
-    for i in range(n):
-        t = i / SR
-        f = 140 + 90 * math.sin(t * 3.1) + 40 * math.sin(t * 11.0) + rng.uniform(-15, 15)
-        phase += f / SR
-        saw = 2.0 * (phase % 1.0) - 1.0
-        amp = min(1.0, t / 0.1) * max(0.0, 1.0 - (t - 0.15) / 0.8) if t > 0.15 else min(1.0, t / 0.1)
-        creak.append(saw * amp)
-    creak = bandpass(creak, 900, 500)
-    creak = mix(creak, bandpass(creak, 2200, 700))
-    # Pestillo al principio.
-    m = int(0.06 * SR)
-    e = env_ad(m, 0.0005, 0.01)
-    latch = [v * e[i] * 3.0 for i, v in enumerate(bandpass(noise(m, rng), 1500, 500))]
-    out = mix([v * 0.5 for v in creak], latch)
-    return fade(normalize(out, 0.6), 0.002, 0.12)
+    """Manilla (dos clics), y bisagra que cede a tirones: pulsos que excitan la madera."""
+    n = int(1.0 * SR)
+    pulses = [0.0] * n
+    # Fricción pegar-soltar: un impulso irregular cada 9-18 ms, no una nota continua.
+    t = 0.15
+    while t < 0.86:
+        u = (t - 0.15) / 0.71
+        pulses[int(t * SR)] = math.sin(math.pi * u) ** 1.5 * rng.uniform(0.55, 1.0)
+        t += rng.uniform(0.92, 1.08) / (58.0 + 42.0 * math.sin(math.pi * u * 0.8))
+    creak = mix(bandpass(pulses, 430, 70), bandpass(pulses, 810, 110), bandpass(pulses, 1420, 200))
+    out = [v * 0.8 for v in normalize(creak, 1.0)]
+    place(out, ring(0.05, ((1650, 0.5, 0.004), (720, 0.5, 0.007), (260, 0.4, 0.012))), 0.0, 0.7)
+    place(out, ring(0.06, ((1250, 0.6, 0.005), (540, 0.6, 0.009), (190, 0.6, 0.016))), 0.075, 0.9)
+    return fade(normalize(lowpass(out[:n], 4200), 0.55), 0.001, 0.08)
 
 
 def door_close(rng):
-    n = int(0.45 * SR)
-    e = env_ad(n, 0.002, 0.06)
-    thud = [math.sin(TAU * 62 * i / SR) * e[i] for i in range(n)]
-    knock = lowpass(noise(n, rng), 600)
-    knock = [v * e[i] * 2.0 for i, v in enumerate(knock)]
-    m = int(0.05 * SR)
-    e2 = env_ad(m, 0.0005, 0.01)
-    click = [v * e2[i] for i, v in enumerate(bandpass(noise(m, rng), 2000, 600))]
-    out = mix(thud, knock)
-    place(out, click, 0.09, 3.0)
-    return fade(normalize(out, 0.7))
+    """Hoja que encaja en el marco: golpe de madera con cuerpo y pestillo al final."""
+    out = silence(0.42)
+    thud = ring(0.32, ((88, 0.9, 0.055), (164, 0.8, 0.042), (292, 0.8, 0.026), (505, 0.6, 0.016), (890, 0.35, 0.008)))
+    place(out, thud, 0.0, 1.0)
+    # Rebote mínimo de la hoja contra el tope y resbalón de la cerradura.
+    place(out, thud, 0.036 + rng.uniform(0.0, 0.004), 0.22)
+    place(out, ring(0.04, ((1480, 0.6, 0.004), (640, 0.5, 0.008))), 0.085, 0.5)
+    place(out, ring(0.04, ((1120, 0.5, 0.004), (470, 0.5, 0.009))), 0.118, 0.35)
+    return fade(normalize(out, 0.7), 0.0005, 0.05)
 
 
 def shower(rng):
-    dur = 3.2
-    n = int(dur * SR)
-    hiss = highpass(lowpass(noise(n, rng), 6500), 700)
-    # Gotas sueltas que golpean el plato.
-    drops = [0.0] * n
-    for _ in range(int(dur * 120)):
-        at = rng.randrange(0, n - 400)
-        f = rng.uniform(1500, 4200)
-        a = rng.uniform(0.1, 0.4)
-        for i in range(300):
-            drops[at + i] += math.sin(TAU * f * i / SR) * math.exp(-i / 50) * a
-    mod = [0.85 + 0.15 * math.sin(TAU * 0.6 * i / SR + 1.3 * math.sin(TAU * 0.23 * i / SR)) for i in range(n)]
-    out = [(h * 0.8 + d * 0.25) * mod[i] for i, (h, d) in enumerate(zip(hiss, drops))]
-    return normalize(loopify(out, 0.4), 0.45)
+    """Ducha en bucle: chorro cálido que borbotea y gotas sueltas contra el plato."""
+    n = int(4.0 * SR)
+    flow = cyclic_curve(n, rng, 26, 0.72, 1.0)
+    stream = to_rms([v * g for v, g in zip(loop_band(n, rng, 320, 2400, 900), flow)], -28.0)
+    # Borboteo del agua al caer al suelo: formante que se mueve sin parar.
+    wobble = cyclic_curve(n, rng, 44, 380.0, 980.0)
+    swirl = cyclic_curve(n, rng, 34, 0.15, 1.0)
+    res = Resonator(600, 220)
+    src = noise(n, rng)
+    gurgle = []
+    for k in range(-2048, n):
+        res.set(wobble[k], 220)
+        v = res(src[k]) * swirl[k]
+        if k >= 0:
+            gurgle.append(v)
+    out = mix(stream, to_rms(gurgle, -31.0))
+    bank = [drop_hit(rng, 950, 2700, 0.0014, 0.0042) for _ in range(48)]
+    scatter_drops(out, rng, bank, 240.0, 0.050, cyclic_curve(n, rng, 12, 0.6, 1.0))
+    bank = [drop_hit(rng, 420, 900, 0.0040, 0.0090) for _ in range(24)]
+    scatter_drops(out, rng, bank, 60.0, 0.034, None)
+    return finish_loop(out, -22.0, 4800)
 
 
 def scrub(rng):
@@ -381,30 +391,31 @@ def scrub(rng):
 
 
 def dry(rng):
-    n = int(0.7 * SR)
-    src = lowpass(highpass(noise(n, rng), 250), 2600)
+    """Toalla en bucle: dos pasadas de tela (ida y vuelta) con la trama marcada."""
+    n = int(1.1 * SR)
+    cloth = loop_band(n, rng, 220, 1500, 520)
+    weave = cyclic_curve(n, rng, 72, 0.25, 1.0)
     out = []
-    for i, v in enumerate(src):
-        t = i / SR
-        a = (0.35 + 0.65 * abs(math.sin(TAU * 2.6 * t))) * math.sin(math.pi * t / 0.7)
-        out.append(v * a)
-    return fade(normalize(out, 0.45), 0.02, 0.08)
+    for i, v in enumerate(cloth):
+        u = 2.0 * i / n
+        stroke = math.sin(math.pi * (u % 1.0)) ** 1.6
+        out.append(v * weave[i] * stroke * (1.0 if u < 1.0 else 0.74))
+    return finish_loop(out, -24.0, 3000)
 
 
 def chew(rng):
-    out = silence(0.02)
-    for t in [0.0, 0.16]:
-        n = int(0.11 * SR)
-        e = env_ad(n, 0.004, 0.025)
-        crunch = [0.0] * n
-        for _ in range(9):
-            at = rng.randrange(0, n - 200)
-            for i in range(160):
-                crunch[at + i] += rng.uniform(-1, 1) * math.exp(-i / 30)
-        crunch = bandpass(crunch, rng.uniform(1600, 2400), 1800)
-        squish = lowpass(noise(n, rng), 500)
-        place(out, [(c * 1.2 + s * 0.6) * e[i] for i, (c, s) in enumerate(zip(crunch, squish))], t)
-    return fade(normalize(out, 0.5))
+    """Bocado: crujido hecho de microfracturas y una segunda mordida más blanda."""
+    out = silence(0.3)
+    for at, cracks, gain, lo, hi in ((0.004, 15, 1.0, 900.0, 2700.0), (0.165, 8, 0.6, 600.0, 1700.0)):
+        place(out, ring(0.07, ((135, 0.8, 0.016), (270, 0.4, 0.010))), at, 0.55 * gain)
+        for _ in range(cracks):
+            f = rng.uniform(lo, hi)
+            crack = ring(0.02, ((f, 0.8, rng.uniform(0.0012, 0.0032)), (f * 1.62, 0.35, 0.0010)))
+            place(out, crack, at + min(0.075, rng.expovariate(38.0)), gain * rng.uniform(0.25, 0.8))
+        # Parte húmeda, corta y grave.
+        moist = pulp(rng, 0.075, 520.0)
+        place(out, moist, at + 0.012, 0.30 * gain)
+    return fade(normalize(lowpass(out, 5200), 0.5), 0.001, 0.02)
 
 
 def ball(rng):
@@ -422,10 +433,9 @@ def ball(rng):
 
 
 def click(freq, dur):
-    n = int(dur * SR)
-    e = env_ad(n, 0.001, dur * 0.25)
-    out = [(math.sin(TAU * freq * i / SR) + 0.3 * math.sin(TAU * freq * 2.01 * i / SR)) * e[i] for i in range(n)]
-    return fade(normalize(out, 0.45), 0.001, 0.01)
+    """Toque de interfaz: golpecito corto con cuerpo, sin llegar a sonar a pitido."""
+    out = ring(dur, ((freq, 1.0, dur * 0.13), (freq * 2.01, 0.28, dur * 0.06), (freq * 0.42, 0.45, dur * 0.17)))
+    return fade(normalize(out, 0.45), 0.0005, 0.01)
 
 
 def giggle(rng, f0, vowels):
@@ -462,31 +472,92 @@ def giggle(rng, f0, vowels):
 
 
 # --- Ambientes -------------------------------------------------------------------------
-# Antes el fondo era ruido blanco filtrado normalizado a pico: sonaba a radio mal
-# sintonizada. Ahora cada ambiente es una capa muy suave (brisa, lluvia) con eventos
-# naturales encima, sin agudos sobrantes (paso bajo final) ni continua (paso alto), y
-# con un fundido largo entre el final y el principio para que el bucle no haga clic.
+# Un lecho de ruido continuo, por suave que sea, se oye como una radio mal sintonizada. Por
+# eso el lecho queda muy por debajo y lo que se oye son sucesos: gotas, cantos, ráfagas. Los
+# bucles se construyen sobre un búfer circular (filtros incluidos), así que el final enlaza
+# con el principio muestra a muestra, sin fundidos.
 
-AMB_XFADE = 1.5
-
-
-def slow_curve(n, rng, rate, lo=0.0, hi=1.0):
-    """Curva aleatoria suave (interpolación coseno entre puntos cada 1/rate s)."""
-    step = max(1, int(SR / rate))
-    pts = [rng.uniform(lo, hi) for _ in range(n // step + 3)]
-    out = []
-    for i in range(n):
-        k, f = divmod(i, step)
-        u = 0.5 - 0.5 * math.cos(math.pi * f / step)
-        out.append(pts[k] + (pts[k + 1] - pts[k]) * u)
+def ring(dur, modes):
+    """Golpe seco: suma de modos (Hz, ganancia, caída en s) que arrancan desde cero."""
+    n = int(dur * SR)
+    out = [0.0] * n
+    for freq, amp, tau in modes:
+        w = TAU * freq / SR
+        k = 1.0 / (tau * SR)
+        for i in range(n):
+            out[i] += math.sin(w * i) * math.exp(-i * k) * amp
     return out
 
 
-def soft_noise(n, rng, lo_hz, hi_hz):
-    """Ruido de banda limitada con pendiente suave (dos polos a cada lado)."""
-    x = noise(n, rng)
-    x = lowpass(lowpass(x, hi_hz), hi_hz)
-    return highpass(highpass(x, lo_hz), lo_hz)
+def pulp(rng, dur, top_hz):
+    """Ráfaga corta y blanda de ruido grave (parte húmeda de un bocado)."""
+    n = int(dur * SR)
+    x = lowpass(lowpass(noise(n, rng), top_hz), top_hz)
+    return normalize([v * math.sin(math.pi * i / n) ** 2 for i, v in enumerate(x)], 1.0)
+
+
+def cyclic(x, fn, warm=0.4):
+    """Aplica un filtro a un búfer circular: lo calienta con el final antes del principio."""
+    k = min(len(x), int(warm * SR))
+    return fn(x[len(x) - k:] + x)[k:]
+
+
+def cyclic_curve(n, rng, points, lo, hi):
+    """Curva aleatoria suave y periódica con `points` valores repartidos en n muestras."""
+    pts = [rng.uniform(lo, hi) for _ in range(points)]
+    out = []
+    for i in range(n):
+        x = i * points / n
+        k = int(x)
+        u = 0.5 - 0.5 * math.cos(math.pi * (x - k))
+        a = pts[k % points]
+        out.append(a + (pts[(k + 1) % points] - a) * u)
+    return out
+
+
+def loop_band(n, rng, lo_hz, hi_hz, tilt_hz):
+    """Lecho circular en banda que cae 6 dB/octava desde tilt_hz y 18 dB desde hi_hz."""
+    def shape(x):
+        x = lowpass(lowpass(lowpass(x, tilt_hz), hi_hz), hi_hz)
+        return highpass(highpass(x, lo_hz), lo_hz)
+    return cyclic(noise(n, rng), shape)
+
+
+def to_rms(x, db):
+    """Lleva x a un nivel eficaz en dBFS."""
+    rms = max(1e-9, math.sqrt(sum(v * v for v in x) / len(x)))
+    g = 10.0 ** (db / 20.0) / rms
+    return [v * g for v in x]
+
+
+def drop_hit(rng, f_lo, f_hi, tau_lo, tau_hi):
+    """Gota contra una superficie: golpe breve con un segundo modo que se apaga antes."""
+    f = rng.uniform(f_lo, f_hi)
+    tau = rng.uniform(tau_lo, tau_hi)
+    return ring(min(0.06, tau * 7.0), ((f, 0.8, tau), (f * rng.uniform(1.5, 1.9), 0.3, tau * 0.45)))
+
+
+def scatter_drops(dst, rng, bank, rate_hz, gain, density):
+    """Reparte gotas al azar por un búfer circular. Muchas flojas y pocas fuertes (Pareto);
+    density (0..1 por muestra) las hace ir y venir con las rachas."""
+    dur = len(dst) / SR
+    t = rng.expovariate(rate_hz)
+    while t < dur:
+        keep = rng.random()
+        g = gain * min(6.0, rng.paretovariate(1.7))
+        drop = bank[rng.randrange(len(bank))]
+        if density is None or keep < density[min(len(dst) - 1, int(t * SR))]:
+            place_loop(dst, drop, t, g)
+        t += rng.expovariate(rate_hz)
+    return dst
+
+
+def finish_loop(x, rms_db, top_hz, peak=0.5):
+    """Remate de un bucle: sin siseo ni graves inútiles, nivel eficaz fijo y pico acotado."""
+    x = cyclic(x, lambda v: highpass(lowpass(lowpass(v, top_hz), top_hz), 45))
+    x = to_rms(x, rms_db)
+    top = max(abs(v) for v in x)
+    return [v * peak / top for v in x] if top > peak else x
 
 
 def pink_noise(n, rng):
@@ -520,22 +591,6 @@ def place_loop(dst, src, at_sec, gain=1.0):
     for i, v in enumerate(src):
         dst[(o + i) % n] += v * gain
     return dst
-
-
-def poisson_drop_times(rng, dur, rate_hz, cluster_prob=0.25):
-    """Tiempos de gotas con proceso de Poisson + ligeros racimos (gamma-like)."""
-    times = []
-    t = rng.expovariate(rate_hz)
-    while t < dur - 0.04:
-        times.append(t)
-        # A veces una gota arrastra 1-2 microgotas muy seguidas (alero / cristal).
-        if rng.random() < cluster_prob:
-            dt = rng.gammavariate(2.0, 0.022)
-            t2 = t + dt
-            if t2 < dur - 0.04:
-                times.append(t2)
-        t += rng.expovariate(rate_hz)
-    return times
 
 
 def rain_drop_sample(rng, f_lo, f_hi, tau_lo, tau_hi, click_gain=0.18):
@@ -581,53 +636,44 @@ def bird_call(rng, f0):
     return out
 
 
-def finish_ambient(x, peak, top_hz):
-    """Paso bajo final (sin siseo), bucle sin clic y nivel."""
-    x = lowpass(lowpass(x, top_hz), top_hz)
-    x = highpass(x, 45)
-    return normalize(loopify(x, AMB_XFADE), peak)
-
-
 def ambient_day(rng):
-    dur = 12.0 + AMB_XFADE
+    """Día: casi silencio. Brisa grave que va y viene, hojas en las ráfagas y pájaros lejanos."""
+    dur = 12.0
     n = int(dur * SR)
-    # Brisa suave: banda 120-700 Hz con ráfagas lentas (sin el "shhh" de los agudos).
-    gust = slow_curve(n, rng, 0.35, 0.25, 1.0)
-    breeze = soft_noise(n, rng, 120, 700)
-    out = [v * g * g * 0.9 for v, g in zip(breeze, gust)]
-    # Hojas: un poco de banda media solo cuando la ráfaga sube.
-    leaves = soft_noise(n, rng, 600, 1800)
-    out = [o + v * max(0.0, g - 0.6) * 0.5 for o, v, g in zip(out, leaves, gust)]
-    rms = math.sqrt(sum(v * v for v in out) / n)
-    # Pájaros lejanos al otro lado de la ventana: pocos y espaciados.
+    gust = [g * g for g in cyclic_curve(n, rng, 5, 0.05, 1.0)]
+    out = to_rms([v * g for v, g in zip(loop_band(n, rng, 90, 380, 180), gust)], -45.0)
+    # Hojas: roces sueltos (no un soplido) que solo aparecen con la ráfaga.
+    leaves = [pulp(rng, rng.uniform(0.012, 0.035), rng.uniform(900.0, 1900.0)) for _ in range(20)]
+    scatter_drops(out, rng, leaves, 26.0, 0.0022, gust)
+    # Pájaros al otro lado de la ventana: pocos, espaciados y a distinta distancia.
     t = rng.uniform(0.4, 1.2)
-    while t < dur - 1.0:
-        call = bird_call(rng, rng.uniform(1900, 3200))
-        place(out, call, t, rms * rng.uniform(1.4, 2.6))
-        t += rng.uniform(1.1, 2.8)
-    return finish_ambient(out[:n], 0.26, 4200)
+    while t < dur - 0.6:
+        place_loop(out, bird_call(rng, rng.uniform(1900, 3000)), t, 0.05 * rng.uniform(0.35, 1.0))
+        t += rng.uniform(1.3, 3.2)
+    return finish_loop(out, -37.0, 4200)
 
 
 def ambient_night(rng):
-    dur = 10.0 + AMB_XFADE
+    """Noche: aire apenas perceptible y dos grillos lejanos que callan a ratos."""
+    dur = 10.0
     n = int(dur * SR)
-    # Fondo casi mudo: aire grave muy flojo.
-    air = soft_noise(n, rng, 90, 350)
-    gust = slow_curve(n, rng, 0.2, 0.5, 1.0)
-    out = [v * g * 0.5 for v, g in zip(air, gust)]
-    rms = math.sqrt(sum(v * v for v in out) / n)
-    # Grillos lejanos: trinos de 3-4 pulsos redondeados (sin bordes que piten).
-    for c, (f, gain) in enumerate(((4100, 1.0), (3700, 0.6))):
-        t = rng.uniform(0.0, 0.8)
-        while t < dur - 0.5:
-            pulses = rng.randint(3, 4)
-            for k in range(pulses):
-                m = int(0.022 * SR)
-                ff = f * (1.0 + 0.004 * rng.uniform(-1, 1))
-                chirp = [math.sin(TAU * ff * i / SR) * math.sin(math.pi * i / m) ** 2 for i in range(m)]
-                place(out, chirp, t + k * 0.034, rms * 0.9 * gain)
-            t += rng.uniform(0.55, 1.1) + 0.25 * c
-    return finish_ambient(out[:n], 0.16, 5200)
+    air = cyclic_curve(n, rng, 4, 0.3, 1.0)
+    out = to_rms([v * g for v, g in zip(loop_band(n, rng, 80, 260, 140), air)], -49.0)
+    m = int(0.024 * SR)
+    for f, gain, period, start in ((3350.0, 0.030, 0.62, 0.3), (2980.0, 0.014, 0.81, 1.1)):
+        t = start
+        while t < dur - 0.3:
+            for _ in range(rng.randint(3, 6)):
+                level = gain * rng.uniform(0.75, 1.0)
+                for k in range(3):
+                    ff = f * (1.0 + 0.003 * rng.uniform(-1, 1))
+                    pulse = [math.sin(TAU * ff * i / SR) * math.sin(math.pi * i / m) ** 2 for i in range(m)]
+                    place_loop(out, pulse, t + k * 0.037, level * (0.7 + 0.15 * k))
+                t += period * rng.uniform(0.95, 1.05)
+                if t >= dur - 0.3:
+                    break
+            t += rng.uniform(0.9, 2.2)
+    return finish_loop(out, -40.0, 4200)
 
 
 def bird_solo_1(rng):
@@ -682,51 +728,38 @@ def bird_solo_2(rng):
 
 
 def ambient_drizzle(rng):
-    """Llovizna fina: velo rosa muy suave y gotas pequeñas espaciadas en el cristal."""
-    dur = 9.0 + AMB_XFADE
-    n = int(dur * SR)
-    swell = slow_curve(n, rng, 0.18, 0.55, 1.0)
-    mist = pink_band(n, rng, 280, 2700)
-    air = pink_band(n, rng, 110, 480)
-    out = [(m * 0.62 + a * 0.38) * s for m, a, s in zip(mist, air, swell)]
-    rms = math.sqrt(sum(v * v for v in out) / n)
-    # Gotas delicadas en ventana/hojas con distribución de Poisson.
-    for t in poisson_drop_times(rng, dur, 14.0, cluster_prob=0.18):
-        drop = rain_drop_sample(rng, 1750, 3800, 0.0022, 0.0065, click_gain=0.14)
-        place(out, drop, t, rms * rng.uniform(0.35, 1.15))
-    # Pequeño goteo de alero en racimo ocasional.
-    t_eave = rng.uniform(0.6, 1.8)
-    while t_eave < dur - 0.5:
-        drop = rain_drop_sample(rng, 950, 1450, 0.005, 0.011, click_gain=0.08)
-        place(out, drop, t_eave, rms * rng.uniform(0.55, 0.95))
-        t_eave += rng.uniform(1.4, 3.2)
-    return finish_ambient(out[:n], 0.22, 4600)
+    """Llovizna: gotitas sueltas en el cristal y goteo del alero, casi sin lecho."""
+    n = int(9.0 * SR)
+    density = cyclic_curve(n, rng, 5, 0.35, 1.0)
+    out = to_rms([v * g for v, g in zip(loop_band(n, rng, 110, 700, 220), density)], -47.0)
+    pane = [drop_hit(rng, 900, 2300, 0.0016, 0.0045) for _ in range(40)]
+    scatter_drops(out, rng, pane, 34.0, 0.016, density)
+    # Alero: una gota gorda cada segundo y pico, con el pulso irregular del goteo real.
+    eave = [drop_hit(rng, 480, 860, 0.0060, 0.0110) for _ in range(5)]
+    t = rng.uniform(0.3, 0.9)
+    while t < 8.8:
+        place_loop(out, eave[rng.randrange(len(eave))], t, rng.uniform(0.035, 0.065))
+        t += rng.uniform(0.9, 1.7)
+    return finish_loop(out, -33.0, 4600)
 
 
 def ambient_rain(rng):
-    """Lluvia real sobre ventana y tejado: ruido rosa en capas + gotas Poisson/gamma."""
-    dur = 10.5 + AMB_XFADE
-    n = int(dur * SR)
-    swell = slow_curve(n, rng, 0.22, 0.65, 1.0)
-    gust = slow_curve(n, rng, 0.13, 0.45, 1.0)
-    # Capas físicas: retumbo sordo en tejado, cuerpo medio de lluvia y brillo fino de cristal.
-    roof = pink_band(n, rng, 140, 1350)
-    drum = pink_band(n, rng, 65, 270)
-    sheen = pink_band(n, rng, 1250, 3200)
-    out = [
-        (r * 0.72 + d * 0.48 + sh * 0.28 * g) * s
-        for r, d, sh, g, s in zip(roof, drum, sheen, gust, swell)
-    ]
-    rms = math.sqrt(sum(v * v for v in out) / n)
-    # Gotas medianas/grandes en el cristal con racimos irregulares.
-    for t in poisson_drop_times(rng, dur, 36.0, cluster_prob=0.30):
-        drop = rain_drop_sample(rng, 900, 2900, 0.0028, 0.0095, click_gain=0.22)
-        place(out, drop, t, rms * rng.uniform(0.28, 1.25))
-    # Salpicaduras más graves en el alféizar.
-    for t in poisson_drop_times(rng, dur, 7.5, cluster_prob=0.20):
-        drop = rain_drop_sample(rng, 480, 980, 0.0055, 0.013, click_gain=0.16)
-        place(out, drop, t, rms * rng.uniform(0.45, 1.1))
-    return finish_ambient(out[:n], 0.32, 4100)
+    """Lluvia en casa: repiqueteo sordo del techo y gotas nítidas contra la ventana."""
+    n = int(10.5 * SR)
+    density = cyclic_curve(n, rng, 7, 0.45, 1.0)
+    out = to_rms([v * g for v, g in zip(loop_band(n, rng, 90, 800, 200), density)], -39.0)
+    roof = [drop_hit(rng, 210, 560, 0.0050, 0.0110) for _ in range(40)]
+    scatter_drops(out, rng, roof, 85.0, 0.020, density)
+    pane = [drop_hit(rng, 700, 2100, 0.0018, 0.0055) for _ in range(56)]
+    scatter_drops(out, rng, pane, 80.0, 0.030, density)
+    # Chorrito del canalón: gotas gordas en racimos.
+    sill = [drop_hit(rng, 430, 900, 0.0060, 0.0120) for _ in range(12)]
+    t = rng.uniform(0.2, 0.8)
+    while t < 10.2:
+        for k in range(rng.randint(1, 3)):
+            place_loop(out, sill[rng.randrange(len(sill))], t + k * rng.uniform(0.07, 0.13), rng.uniform(0.05, 0.10))
+        t += rng.uniform(0.7, 1.6)
+    return finish_loop(out, -27.0, 4600)
 
 
 def _distant_rumble(rng, dur, intensity=1.0, low_cut=460.0):
@@ -751,32 +784,30 @@ def _distant_rumble(rng, dur, intensity=1.0, low_cut=460.0):
 
 
 def ambient_storm(rng):
-    """Tormenta intensa: lluvia densa, viento arremolinado y truenos lejanos variados."""
-    dur = 12.0 + AMB_XFADE
-    n = int(dur * SR)
-    swell = slow_curve(n, rng, 0.28, 0.58, 1.0)
-    wind_env = slow_curve(n, rng, 0.16, 0.22, 1.0)
-    # Lluvia densa + cuerpo grave + ráfagas de viento rozando la ventana.
-    sheet = pink_band(n, rng, 170, 2150)
-    heavy = pink_band(n, rng, 55, 290)
-    wind = pink_band(n, rng, 110, 440)
-    out = [
-        (sh * 0.78 + h * 0.58) * s + w * (we * we) * 0.55
-        for sh, h, w, s, we in zip(sheet, heavy, wind, swell, wind_env)
-    ]
-    rms = math.sqrt(sum(v * v for v in out) / n)
-    # Gotas densas y pesadas azotando cristal y tejado.
-    for t in poisson_drop_times(rng, dur, 58.0, cluster_prob=0.38):
-        drop = rain_drop_sample(rng, 700, 2500, 0.0028, 0.010, click_gain=0.28)
-        place(out, drop, t, rms * rng.uniform(0.26, 1.25))
-    # 2 truenos lejanos distintos que retumban suavemente dentro del bucle.
-    r1 = _distant_rumble(rng, 3.8, intensity=1.0, low_cut=440.0)
-    r1_rms = max(1e-9, math.sqrt(sum(v * v for v in r1) / len(r1)))
-    place(out, r1, rng.uniform(1.0, 2.2), rms * 1.15 / r1_rms)
-    r2 = _distant_rumble(rng, 3.2, intensity=0.8, low_cut=310.0)
-    r2_rms = max(1e-9, math.sqrt(sum(v * v for v in r2) / len(r2)))
-    place(out, r2, rng.uniform(6.4, 7.6), rms * 0.85 / r2_rms)
-    return finish_ambient(out[:n], 0.38, 3900)
+    """Tormenta: aguacero a rachas en techo y cristal, viento que gira y truenos lejanos."""
+    n = int(12.0 * SR)
+    density = cyclic_curve(n, rng, 9, 0.35, 1.0)
+    out = to_rms([v * g for v, g in zip(loop_band(n, rng, 80, 900, 220), density)], -35.0)
+    # Viento: resonancia grave que sube y baja con cada racha.
+    pitch = cyclic_curve(n, rng, 7, 170.0, 420.0)
+    push = cyclic_curve(n, rng, 6, 0.0, 1.0)
+    res = Resonator(250, 90)
+    src = noise(n, rng)
+    wind = []
+    for k in range(-4096, n):
+        res.set(pitch[k], 90)
+        v = res(src[k]) * push[k] * push[k]
+        if k >= 0:
+            wind.append(v)
+    out = mix(out, to_rms(wind, -37.0))
+    roof = [drop_hit(rng, 190, 520, 0.0050, 0.0120) for _ in range(40)]
+    scatter_drops(out, rng, roof, 130.0, 0.026, density)
+    pane = [drop_hit(rng, 650, 2300, 0.0018, 0.0055) for _ in range(64)]
+    scatter_drops(out, rng, pane, 130.0, 0.036, density)
+    # Dos truenos muy lejanos, distintos entre sí.
+    place_loop(out, to_rms(_distant_rumble(rng, 3.8, low_cut=440.0), -33.0), rng.uniform(1.0, 2.2))
+    place_loop(out, to_rms(_distant_rumble(rng, 3.2, low_cut=310.0), -36.0), rng.uniform(6.4, 7.6))
+    return finish_loop(out, -24.5, 4600)
 
 
 def thunder(rng):
@@ -942,11 +973,15 @@ def slot_jackpot(rng):
 
 
 def gym_rep(rng):
-    """Repetición perfecta: campana nítida (parciales inarmónicos) con brillo motivador."""
-    bell = tone(1318.5, 0.75, 0.0015, 0.22, ((1.0, 1.0), (2.76, 0.42), (5.4, 0.18), (8.93, 0.06)))
-    ping = tone(2637.0, 0.2, 0.001, 0.05, ((1.0, 1.0),))
-    out = mix(bell, [v * 0.25 for v in ping])
-    return fade(normalize(out, 0.6), 0.001, 0.12)
+    """Repetición perfecta: discos que asientan (golpe y roce metálico) y campana de premio."""
+    out = silence(0.75)
+    place(out, ring(0.16, ((118, 1.0, 0.030), (236, 0.5, 0.018))), 0.0, 0.55)
+    place(out, ring(0.12, ((1870, 0.5, 0.012), (2640, 0.35, 0.009), (3910, 0.15, 0.005))), 0.004, 0.40)
+    place(out, ring(0.09, ((2010, 0.5, 0.009), (2890, 0.3, 0.006))), 0.052 + rng.uniform(0.0, 0.006), 0.16)
+    # Sin parciales por encima de Nyquist: el de 11,8 kHz se plegaba y sonaba desafinado.
+    bell = tone(1318.5, 0.72, 0.0015, 0.20, ((1.0, 1.0), (2.76, 0.30), (5.4, 0.08)))
+    place(out, bell, 0.012, 0.55)
+    return fade(normalize(out[: int(0.75 * SR)], 0.6), 0.0005, 0.12)
 
 
 def spank(rng):
@@ -1285,18 +1320,19 @@ def main():
     for k in range(2):
         sounds["step_wet_%d" % (k + 1)] = step_wet(random.Random(20270150 + k), k)
     sounds["key"] = key_jingle(rng)
-    sounds["door_open"] = door_open(rng)
-    sounds["door_close"] = door_close(rng)
-    sounds["shower"] = shower(rng)
-    sounds["scrub"] = scrub(rng)
-    sounds["dry"] = dry(rng)
-    sounds["chew"] = chew(rng)
-    sounds["ball"] = ball(rng)
+    # Semilla propia para cada uno: retocar un efecto no cambia los demás.
+    sounds["door_open"] = door_open(random.Random(20270201))
+    sounds["door_close"] = door_close(random.Random(20270202))
+    sounds["shower"] = shower(random.Random(20270203))
+    sounds["scrub"] = scrub(random.Random(20270204))
+    sounds["dry"] = dry(random.Random(20270205))
+    sounds["chew"] = chew(random.Random(20270206))
+    sounds["ball"] = ball(random.Random(20270207))
     sounds["click"] = click(1250, 0.06)
     sounds["click_soft"] = click(820, 0.05)
     # Vocales "i", "e" (F1, F2, F3): voz aguda (Lía, Maya) y más grave (Nico).
-    sounds["giggle_hi"] = giggle(rng, 330, [(330, 2500, 3200), (420, 2250, 3000)])
-    sounds["giggle_lo"] = giggle(rng, 175, [(300, 2100, 2800), (400, 1900, 2600)])
+    sounds["giggle_hi"] = giggle(random.Random(20270208), 330, [(330, 2500, 3200), (420, 2250, 3000)])
+    sounds["giggle_lo"] = giggle(random.Random(20270209), 175, [(300, 2100, 2800), (400, 1900, 2600)])
     # Cada ambiente con su propia semilla: retocar uno no cambia los demás.
     sounds["amb_day"] = ambient_day(random.Random(20261221))
     sounds["amb_night"] = ambient_night(random.Random(20261222))

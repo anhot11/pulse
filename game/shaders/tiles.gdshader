@@ -6,7 +6,7 @@ shader_type spatial;
 
 uniform vec3 tile_a : source_color = vec3(0.86, 0.93, 0.96);
 uniform vec3 tile_b : source_color = vec3(0.78, 0.89, 0.94);
-uniform vec3 grout : source_color = vec3(0.93, 0.94, 0.95);
+uniform vec3 grout : source_color = vec3(0.80, 0.81, 0.80);
 uniform float tile_size = 0.2;
 uniform float grout_w = 0.035;
 uniform float rough = 0.22;

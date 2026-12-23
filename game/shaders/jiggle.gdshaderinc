@@ -60,7 +60,7 @@ vec3 body_jiggle(vec3 p, float part) {
 	vec3 gc_r = vec3(-jig_seat.x, jig_seat.y, jig_seat.z);
 	vec2 dg_l = (p.xy - gc_l.xy) / gw;
 	vec2 dg_r = (p.xy - gc_r.xy) / gw;
-	float back_g = smoothstep(jig_seat.z + 0.22, jig_seat.z + 0.05, p.z);
+	float back_g = (1.0 - smoothstep(jig_seat.z + 0.05, jig_seat.z + 0.22, p.z));
 	float mg_l = exp(-2.0 * dot(dg_l, dg_l)) * back_g;
 	float mg_r = exp(-2.0 * dot(dg_r, dg_r)) * back_g;
 	float mg_norm = max(mg_l + mg_r, 1.0);

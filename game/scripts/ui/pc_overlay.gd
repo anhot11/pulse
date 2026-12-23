@@ -2411,8 +2411,18 @@ func _shop_icon_for_category(cat_id: String) -> String:
 
 
 func _fill_shop_decor() -> void:
+	_add_card("Inventario: %d de %d adornos" % [_owned_decor.size(), Catalog.DECOR_ITEMS.size()],
+		"%d colocados. Los guardados siguen siendo tuyos: colócalos cuando quieras." % _placed_decor.size())
+	for room_id: String in DECOR_ROOMS:
+		_fill_shop_decor_room(room_id)
+
+
+## Adornos de un cuarto: cada grupo en su propia cuadrícula.
+func _fill_shop_decor_room(room_id: String) -> void:
 	var gr := UiKit.grid(2)
 	for item: Dictionary in Catalog.DECOR_ITEMS:
+		if str(item.get("room", "living")) != room_id:
+			continue
 		var did: String = str(item.get("id", ""))
 		var dname: String = str(item.get("name", did))
 		var room_key: String = str(item.get("room", "living"))

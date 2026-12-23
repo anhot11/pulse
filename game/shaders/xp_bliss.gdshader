@@ -23,7 +23,7 @@ void fragment() {
 	// Nubes blancas suaves.
 	vec2 cp = vec2(uv.x * 3.8 + TIME * 0.015, uv.y * 5.0);
 	float cl = smoothstep(0.52, 0.82, vnoise(cp) * 0.65 + vnoise(cp * 2.2) * 0.35);
-	cl *= smoothstep(0.66, 0.32, uv.y);
+	cl *= (1.0 - smoothstep(0.32, 0.66, uv.y));
 	sky = mix(sky, vec3(0.98, 0.99, 1.0), cl * 0.78);
 	// Colina principal verde y loma lejana.
 	float hill_far = 0.64 - 0.07 * sin(uv.x * 4.2 + 0.8);

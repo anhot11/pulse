@@ -31,7 +31,7 @@ void fragment() {
 	vec2 dv = da < db ? UV - iris_a : UV - iris_b;
 	float ir = max(iris_r, 1e-3);
 	float pr = clamp(pupil_r, 1e-4, ir * 0.9);
-	float iris = smoothstep(ir, ir - 0.012, d) * smoothstep(pr, pr + 0.01, d);
+	float iris = (1.0 - smoothstep(ir - 0.012, ir, d)) * smoothstep(pr, pr + 0.01, d);
 
 	if (!natural) {
 		vec3 s = pow(max(t.rgb, vec3(1e-5)), vec3(1.0 / 2.2));
@@ -58,7 +58,7 @@ void fragment() {
 	c *= 1.0 - 0.62 * limbal;
 
 	// Pupila más profunda.
-	float pupil = smoothstep(pr + 0.006, pr - 0.004, d);
+	float pupil = 1.0 - smoothstep(pr - 0.004, pr + 0.006, d);
 	c = mix(c, vec3(0.010, 0.008, 0.009), pupil * 0.93);
 
 	// Esclerótica: el globo se curva hacia la cuenca y se oscurece (y templa) en los bordes.
@@ -72,10 +72,10 @@ void fragment() {
 	float ndu = dot(nm, up);
 	float lid = smoothstep(-0.05, 0.38, ndu);
 	c *= 1.0 - lid_shadow * lid;
-	c *= 1.0 + 0.08 * smoothstep(0.05, -0.35, ndu) * iris;
+	c *= 1.0 + 0.08 * (1.0 - smoothstep(-0.35, 0.05, ndu)) * iris;
 
 	// Córnea brillante y nítida sobre el iris; esclerótica más mate.
-	float cornea = smoothstep(ir * 1.06, ir * 0.88, d);
+	float cornea = 1.0 - smoothstep(ir * 0.88, ir * 1.06, d);
 	// Reflejos húmedos ("catchlights") en espacio de vista: independientes de la rotación UV.
 	vec3 vn = NORMAL * inversesqrt(max(dot(NORMAL, NORMAL), 1e-8));
 	vec3 vv = VIEW * inversesqrt(max(dot(VIEW, VIEW), 1e-8));

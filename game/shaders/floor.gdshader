@@ -3,8 +3,8 @@ shader_type spatial;
 // dos tonos de la madera; sin texturas, el patrón procedural de siempre.
 #include "res://shaders/pbr.gdshaderinc"
 
-uniform vec3 wood_a : source_color = vec3(0.78, 0.56, 0.38);
-uniform vec3 wood_b : source_color = vec3(0.66, 0.44, 0.28);
+uniform vec3 wood_a : source_color = vec3(0.643, 0.514, 0.373);
+uniform vec3 wood_b : source_color = vec3(0.510, 0.392, 0.286);
 uniform float plank_width = 0.22;
 uniform float plank_length = 1.4;
 
@@ -47,7 +47,7 @@ void fragment() {
 		float grain = sin(wp.z * 38.0 + sin(wp.x * 9.0 + id * 6.0) * 2.0) * 0.5 + 0.5;
 		grain = grain * grain;
 		vec3 c = mix(wood_a * 1.05, wood_b * 0.9, id * 0.65 + grain * 0.35) * vec3(1.03, 1.0, 0.95);
-		float seam = smoothstep(0.0, 0.04, f.x) * smoothstep(1.0, 0.96, f.x) * smoothstep(0.0, 0.01, f.y) * smoothstep(1.0, 0.99, f.y);
+		float seam = smoothstep(0.0, 0.04, f.x) * (1.0 - smoothstep(0.96, 1.0, f.x)) * smoothstep(0.0, 0.01, f.y) * (1.0 - smoothstep(0.99, 1.0, f.y));
 		ALBEDO = c * mix(0.48, 1.0, seam);
 		ROUGHNESS = mix(0.45, 0.7, grain);
 		SPECULAR = 0.48 * spec_k;

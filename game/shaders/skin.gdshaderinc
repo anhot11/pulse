@@ -18,6 +18,8 @@ uniform float pale : hint_range(0.0, 1.0) = 0.0;
 // Agua: brillo húmedo, albedo algo más oscuro y regueros que bajan por el cuerpo.
 uniform float wetness : hint_range(0.0, 1.0) = 0.0;
 uniform bool wet_flow = true;
+// Vueltas de textura por segundo. wet_speed * 3600 debe ser entero: Godot reinicia TIME cada
+// 3600 s y así el reinicio no da ningún salto.
 uniform float wet_speed = 0.32;
 // Brillo especular extra de la piel mojada según el perfil gráfico (Alto 0.95).
 uniform float wet_spec = 0.55;
@@ -38,6 +40,7 @@ uniform vec3 scatter_tint : source_color = vec3(1.0, 0.42, 0.32);
 uniform float rim_amount : hint_range(0.0, 1.0) = 0.18;
 #endif
 
+// (barba, cuero cabelludo, altura real con la pose, oclusión de cuello y pliegues)
 varying vec4 v_m;
 varying vec3 v_p;
 
@@ -49,9 +52,26 @@ float hash12(vec2 p) {
 	return fract((p3.x + p3.y) * p3.z);
 }
 
+// Oclusión de cuello y pliegues (0..~0,24), por vértice y en coordenadas del cuerpo en
+// reposo: bajo la barbilla, axilas, pliegue bajo el pecho e interior de los muslos.
+float body_cavity(vec3 p) {
+	float ax = abs(p.x);
+	float nk = (p.y - 1.05) / 0.13;
+	float neck = exp(-nk * nk) * smoothstep(-0.08, 0.14, p.z) * (1.0 - smoothstep(0.11, 0.25, ax));
+	vec3 a = (vec3(ax, p.y, p.z) - vec3(0.29, 0.70, 0.01)) / vec3(0.055, 0.085, 0.13);
+	float armpit = exp(-dot(a, a));
+	vec2 b = (vec2(ax, p.y) - vec2(jig_bust.x, jig_bust.y - jig_bust.w)) / vec2(0.11, 0.045);
+	float chest = exp(-dot(b, b)) * smoothstep(0.05, 0.16, p.z);
+	// Fundido arriba (sin corte duro en la costura tronco-muslo).
+	float legs = (1.0 - smoothstep(0.05, 0.18, ax)) * smoothstep(-0.45, -0.14, p.y)
+			* (1.0 - smoothstep(-0.14, 0.02, p.y));
+	return clamp(0.16 * neck + 0.16 * armpit + 0.09 * chest + 0.08 * legs, 0.0, 0.24);
+}
+
 void vertex() {
-	v_m = CUSTOM0;
 	v_p = vec3(CUSTOM1.x, CUSTOM0.z, CUSTOM1.y);
+	// VERTEX llega con el esqueleto aplicado: su altura es la real de la pose (brazos en alto).
+	v_m = vec4(CUSTOM0.xy, VERTEX.y / max(jig_body_scale, 1e-3), body_cavity(v_p));
 	VERTEX += body_jiggle(v_p, CUSTOM0.w) + body_weight_offset(v_p, NORMAL, CUSTOM0.w);
 	if ((impact_time < 1.2 && impact_strength > 0.01) || (leg_mark_time < 1.2 && leg_mark_strength > 0.01)) {
 		VERTEX += NORMAL * impact_wave_at(v_p);
@@ -95,17 +115,10 @@ void fragment() {
 		c = mix(c, hair_color.rgb, v_m.y * scalp * mix(0.55, 0.9, grain));
 	}
 
-	// AO vertical/cavidad ligero (sin texturas extra): sombra cálida suave bajo
-	// barbilla/cuello y leve oscurecimiento en muslos internos y parte baja del cuerpo.
-	float torso_head = 1.0 - step(0.5, v_m.w);
-	float neck_d = (v_p.y - 1.05) / 0.13;
-	float neck_ao = exp(-neck_d * neck_d) * torso_head
-			* smoothstep(-0.08, 0.14, v_p.z) * (1.0 - smoothstep(0.11, 0.25, abs(v_p.x)));
-	float inner_leg_ao = step(1.5, v_m.w) * (1.0 - smoothstep(0.05, 0.18, abs(v_p.x)))
-			* smoothstep(-0.45, -0.02, v_p.y);
+	// AO de cuello y pliegues (ver body_cavity): sombra cálida suave, más un leve
+	// oscurecimiento hacia la parte baja del cuerpo.
 	float vert_ao = mix(0.94, 1.0, smoothstep(-1.65, -0.15, v_p.y));
-	float cav = clamp(0.16 * neck_ao + 0.08 * inner_leg_ao, 0.0, 0.24);
-	c *= vert_ao * mix(vec3(1.0), vec3(0.50, 0.36, 0.32), cav);
+	c *= vert_ao * mix(vec3(1.0), vec3(0.50, 0.36, 0.32), v_m.w);
 
 	// Mojado: oscurece ~24% y baja rugosidad a 0.15 (brillo húmedo natural).
 	// Curva suave (sin escalón al empezar a mojarse ni al secarse).
@@ -120,7 +133,7 @@ void fragment() {
 		vec2 q = v_p.xy * vec2(70.0, 70.0) + vec2(v_p.z * 40.0, 0.0);
 		vec2 cell = fract(q) - 0.5;
 		float r = hash12(floor(q)) * 0.25 + 0.18;
-		float bubble = smoothstep(r, r - 0.08, length(cell));
+		float bubble = 1.0 - smoothstep(r - 0.08, r, length(cell));
 		float f = smoothstep(0.15, 0.6, foam) * mix(0.7, 1.0, bubble);
 		c = mix(c, vec3(0.94, 0.96, 0.98), f * 0.92);
 		rough = mix(rough, 0.35, f);
@@ -128,37 +141,37 @@ void fragment() {
 	ALBEDO = c;
 	ROUGHNESS = rough;
 
-	vec3 nm = vec3(0.5, 0.5, 1.0);
-	float nd = 0.0;
 #ifndef LITE
 	if (has_normal) {
-		nm = texture(normal_tex, UV).rgb;
-		nd = normal_strength;
+		NORMAL_MAP = texture(normal_tex, UV).rgb;
+		NORMAL_MAP_DEPTH = normal_strength;
 	}
 #endif
 	if (wet_flow && wetness > 0.01) {
-		// Regueros selectivos y orgánicos (NO cubren todo el cuerpo por igual ni parecen falsos).
+		// Regueros selectivos y orgánicos (NO cubren todo el cuerpo por igual ni parecen falsos);
+		// en las piernas, a media intensidad.
 		float col_var = sin(v_p.x * 11.0 + v_p.z * 7.0) * 0.5 + 0.5;
 		float patch_n = sin(v_p.x * 5.2 - v_p.y * 3.1 + v_p.z * 4.4) * sin(v_p.y * 6.8 + v_p.x * 2.9);
-		float stream_mask = smoothstep(0.18, 0.78, col_var * 0.65 + patch_n * 0.55) * smoothstep(0.05, 0.9, v_p.y + 0.3);
-		float sp = wet_speed * (0.75 + 0.45 * col_var);
-		vec2 wuv = vec2(v_p.x * 2.4 + v_p.z * 1.2, v_p.y * 1.0 + TIME * sp);
-		vec3 wn = texture(wet_normal_tex, wuv).rgb;
-		vec2 a2 = nm.xy * 2.0 - 1.0;
-		vec2 b2 = (wn.xy * 2.0 - 1.0) * wetness * stream_mask * 0.62;
-		vec3 na = vec3(a2, sqrt(max(1.0 - dot(a2, a2), 0.0)));
-		vec3 nw = na + vec3(b2, 0.0);
-		nw.z = max(nw.z, 0.05);
-		nm = nw * inversesqrt(max(dot(nw, nw), 1e-8)) * 0.5 + 0.5;
-		nd = max(nd, 0.48 * wetness * stream_mask);
-	}
-	if (nd > 0.0) {
-		NORMAL_MAP = nm;
-		NORMAL_MAP_DEPTH = nd;
+		float stream_mask = smoothstep(0.18, 0.78, col_var * 0.65 + patch_n * 0.55)
+				* mix(0.5, 1.0, smoothstep(0.05, 0.9, v_p.y + 0.3));
+		// Caída por la altura real de la pose: el dibujo baja siempre, también con los brazos en
+		// alto. Fase periódica con fract; cada columna oscila alrededor de la velocidad media
+		// (multiplicar TIME por una velocidad distinta por columna estiraba el dibujo sin fin).
+		float ph = fract(TIME * wet_speed);
+		float fall = ph + 0.09 * sin(TAU * ph + col_var * 5.0) + col_var * 0.35;
+		vec2 wuv = vec2(v_p.x * 2.4 + v_p.z * 1.2, v_m.z + fall);
+		vec2 wn = texture(wet_normal_tex, wuv).rg * 2.0 - 1.0;
+		// Relieve en los ejes del cuerpo y no en la tangente del atlas: sin saltos en las
+		// costuras de UV (y LITE no necesita tangentes).
+		vec3 dir = vec3(wn.x * 0.894, -wn.y, wn.x * 0.447) * (wetness * stream_mask * 0.36);
+		vec3 dv = (VIEW_MATRIX * (MODEL_MATRIX * vec4(dir, 0.0))).xyz;
+		vec3 n0 = NORMAL * inversesqrt(max(dot(NORMAL, NORMAL), 1e-8));
+		vec3 nw = n0 + dv - n0 * dot(n0, dv);
+		NORMAL = nw * inversesqrt(max(dot(nw, nw), 1e-8));
 	}
 #ifndef LITE
 	SPECULAR = specular_amount;
-	float rim = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+	float rim = pow(max(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 1e-5), 3.0);
 	EMISSION = c * scatter_tint * rim * rim_amount * 0.25;
 #else
 	SPECULAR = mix(0.25, 0.25 + wet_spec, wetness);
@@ -176,8 +189,8 @@ void light() {
 	vec3 h = VIEW + LIGHT;
 	h *= inversesqrt(max(dot(h, h), 1e-8));
 	float shininess = exp2(10.0 * (1.0 - ROUGHNESS) + 1.0);
-	float spec = pow(clamp(dot(NORMAL, h), 0.0, 1.0), shininess) * (shininess + 8.0) / (8.0 * PI);
-	float fresnel = 0.04 + 0.96 * pow(1.0 - clamp(dot(VIEW, h), 0.0, 1.0), 5.0);
+	float spec = pow(clamp(dot(NORMAL, h), 1e-5, 1.0), shininess) * (shininess + 8.0) / (8.0 * PI);
+	float fresnel = 0.04 + 0.96 * pow(max(1.0 - clamp(dot(VIEW, h), 0.0, 1.0), 1e-5), 5.0);
 	float amount = specular_amount + clamp(wetness, 0.0, 1.0) * wet_spec;
 	SPECULAR_LIGHT += spec * fresnel * amount * clamp(ndl, 0.0, 1.0) * ATTENUATION * LIGHT_COLOR / PI;
 }

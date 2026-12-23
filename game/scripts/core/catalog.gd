@@ -120,6 +120,23 @@ const DECOR_ITEMS: Array[Dictionary] = [
 	{"id": "patio_firepit", "name": "Fogata de piedra", "room": "patio", "price": 26, "desc": "Fogata acogedora para las noches al aire libre."},
 	{"id": "living_books_extra", "name": "Set de libros decorativos", "room": "living", "price": 10, "desc": "Pila extra de libros para la sala."},
 	{"id": "kitchen_jars_extra", "name": "Tarros de cerámica", "room": "kitchen", "price": 12, "desc": "Tarros artesanales para la cocina."},
+	{"id": "bedroom_fairy_lights", "name": "Guirnalda de luces", "room": "bedroom", "price": 16, "desc": "Luces cálidas sobre el cabecero y la pared."},
+	{"id": "bedroom_nightstand_set", "name": "Libros y taza de noche", "room": "bedroom", "price": 8, "desc": "Lectura y chocolate caliente en la mesita."},
+	{"id": "living_monstera", "name": "Monstera grande", "room": "living", "price": 18, "desc": "Planta frondosa junto al mueble de la tele."},
+	{"id": "living_wall_clock", "name": "Reloj de pared", "room": "living", "price": 12, "desc": "Aro de latón y esfera crema para la sala."},
+	{"id": "kitchen_toaster", "name": "Tostadora salvia", "room": "kitchen", "price": 14, "desc": "Con dos tostadas listas para el desayuno."},
+	{"id": "kitchen_round_board", "name": "Tabla redonda de nogal", "room": "kitchen", "price": 6, "desc": "Se apoya junto a la tabla de cortar."},
+	{"id": "kitchen_fruit_extra", "name": "Manzana y plátanos", "room": "kitchen", "price": 7, "desc": "Fruta suelta junto al frutero de la isla."},
+	{"id": "kitchen_pantry_box", "name": "Caja de despensa", "room": "kitchen", "price": 6, "desc": "Caja de alimentos sobre la encimera."},
+]
+
+## Adornos que antes de `DECOR_REV` estaban siempre a la vista en casa: las partidas
+## anteriores los reciben gratis (ver `migrate_decor`).
+const DECOR_REV := 1
+const DECOR_REV_KEY := "decor_rev"  # se guarda dentro de `settings`
+const DECOR_LEGACY_IDS: Array[String] = [
+	"bedroom_fairy_lights", "bedroom_nightstand_set", "living_monstera", "living_wall_clock",
+	"kitchen_toaster", "kitchen_round_board", "kitchen_fruit_extra", "kitchen_pantry_box",
 ]
 
 ## Habilidades persistentes y metadatos para la UI.
@@ -137,6 +154,23 @@ static func decor_by_id(id: String) -> Dictionary:
 		if str(item.get("id", "")) == id:
 			return item
 	return {}
+
+
+## Da en propiedad los adornos de `DECOR_LEGACY_IDS` a una partida guardada antes de que
+## pasaran al catálogo (`data` sin la marca `DECOR_REV_KEY`). Una partida nueva (`data`
+## vacío) no recibe nada. Con `place` además quedan colocados. Devuelve true si migró.
+static func migrate_decor(data: Dictionary, owned: Array[String], placed: Array[String], place: bool) -> bool:
+	if data.is_empty():
+		return false
+	var raw_settings: Variant = data.get("settings", null)
+	if raw_settings is Dictionary and int((raw_settings as Dictionary).get(DECOR_REV_KEY, 0)) >= DECOR_REV:
+		return false
+	for did: String in DECOR_LEGACY_IDS:
+		if did not in owned:
+			owned.append(did)
+		if place and did not in placed:
+			placed.append(did)
+	return true
 
 
 static func shop_items_for(country_id: String) -> Array:

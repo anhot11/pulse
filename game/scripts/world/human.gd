@@ -189,6 +189,9 @@ var _walk_to := Vector3.ZERO
 var _walk_t := -1.0
 var _walk_dur := 1.0
 var _walk_phase := 0.0
+var _step_idx := 0  # último apoyo de talón contado (par = izquierdo)
+## Fuerza de la última pisada en dB (se fija justo antes de emitir `footstep`).
+var step_gain_db := 0.0
 var _walk_amount := 0.0
 var _yaw := 0.0
 var _yaw_goal := 0.0
@@ -612,7 +615,7 @@ func _dress() -> void:
 	var st := current_set_state()
 	outfit.apply(Wardrobe.resolve(st), st.get("colors", {}))
 	reset_secondary_materials()
-	outfit.set_wet(wetness)
+	outfit.set_wet(wetness * 0.8)
 	_apply_ground_offset()
 	set_body_weight(body_weight)
 	# El gorro aplasta el pelo: se oculta la melena y queda el color en el cuero cabelludo.
@@ -642,6 +645,7 @@ func set_hair(style_name: String, color_hex: String) -> void:
 		if m:
 			m.set_shader_parameter("natural", natural)
 			m.set_shader_parameter("hair_color", col)
+			m.set_shader_parameter("wetness", wetness)
 	if skin_material:
 		skin_material.set_shader_parameter("scalp", 0.85 if style_name == "buzz" or (beanie and style_name != "bald") else 0.0)
 		skin_material.set_shader_parameter("hair_color", col * (0.75 if not natural else 1.0))
@@ -703,6 +707,12 @@ func set_wetness(w: float) -> void:
 	wetness = clampf(w, 0.0, 1.0)
 	if skin_material:
 		skin_material.set_shader_parameter("wetness", wetness)
+	# Solo el peinado visible: los demás lo reciben en set_hair al elegirlos.
+	for k: String in _hair_mats:
+		if (_hair[k] as MeshInstance3D).visible:
+			(_hair_mats[k] as ShaderMaterial).set_shader_parameter("wetness", wetness)
+	if _brow_mat:
+		_brow_mat.set_shader_parameter("wetness", wetness)
 	if outfit:
 		outfit.set_wet(wetness * 0.8)
 
@@ -1631,18 +1641,22 @@ func _update_walk(delta: float) -> void:
 	_apply_ground_offset()
 	var cadence_mult := lerpf(1.0, 1.62, run_amount) * mood_mult
 	var speed := WALK_SPEED * (1.0 if _walk_stage == 2 else 0.45) * cadence_mult
-	var can_step := not lying and pose != Pose.SLEEP and sit < 0.25 and _walk_amount > 0.35
+	# Solo pisa andando o girando sobre sí mismo; el umbral descarta el roce al recoger los pies.
+	var can_step := _walk_stage != 0 and not lying and pose != Pose.SLEEP and sit < 0.25 and _walk_amount > 0.2
 	if _walk_amount > 0.01:
-		var foot := floori(_walk_phase / PI)
 		_walk_phase += delta * PI * speed / STRIDE * (0.6 + 0.4 * _walk_amount)
-		var step_idx := floori(_walk_phase / PI)
-		if step_idx != foot and can_step:
-			# ph_l = _walk_phase (contacto en múltiplos pares de PI),
-			# ph_r = _walk_phase + PI (contacto en múltiplos impares de PI).
-			var step_side := "l" if (step_idx % 2 == 0) else "r"
-			footstep.emit(step_side)
-			if footstep.get_connections().is_empty():
-				Sfx.step()
+		# ph_l = _walk_phase (contacto en múltiplos pares de PI),
+		# ph_r = _walk_phase + PI (contacto en múltiplos impares de PI).
+		# Al correr, run_sin baja el pie 0,18 rad antes (ver la IK de piernas).
+		var step_idx := floori((_walk_phase + 0.18 * run_amount) / PI)
+		if step_idx > _step_idx:
+			_step_idx = step_idx
+			if can_step:
+				# Pasitos de giro y frenada más flojos; al correr se pisa más fuerte.
+				step_gain_db = lerpf(-8.0, 0.0, clampf((_walk_amount - 0.2) / 0.5, 0.0, 1.0)) + 2.5 * run_amount
+				footstep.emit("l" if step_idx % 2 == 0 else "r")
+				if footstep.get_connections().is_empty():
+					Sfx.step()
 
 
 func set_yaw(y: float) -> void:
