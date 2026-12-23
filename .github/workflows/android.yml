@@ -18,7 +18,7 @@ jobs:
   build:
     name: Compilar y probar
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -64,6 +64,7 @@ jobs:
             build/desktop
             build/desktop_nico
             build/desktop_maya
+            build/desktop_horizontal
           if-no-files-found: warn
 
   emulator:

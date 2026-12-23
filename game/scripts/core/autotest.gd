@@ -133,6 +133,10 @@ func _run() -> void:
 	var sim: Biosim = main.sim
 	sim.needs = {"hunger": 0.38, "sleep": 0.72, "energy": 0.72, "hygiene": 0.3, "fun": 0.55}
 	sim.coins = 60
+	if str(cfg.get("only", "")) == "landscape":
+		await _landscape_tour()
+		_finish(_errors.is_empty(), "; ".join(_errors))
+		return
 	await _intro()
 	main._place_in("living")
 	await _wait(3.0)
@@ -1418,6 +1422,127 @@ func _check_nav_bar_v016() -> void:
 			if tex.get_width() < 64 or tex.get_height() < 64:
 				_fail("icono inferior '%s' demasiado pequeño (%dx%d)" % [nid, tex.get_width(), tex.get_height()])
 	_metrics["nav_bar"] = {"transparent_bg": ab_sb is StyleBoxEmpty, "plant_bar_removed": main.hud.get("plant_bar") == null, "labels": labels_info, "icons": icons_info}
+
+
+## Recorrido corto con la ventana ya en horizontal (--only=landscape): cuartos, paneles y
+## pantallas completas. Cada botón visible debe caber en la pantalla.
+func _landscape_tour() -> void:
+	main._place_in("living")
+	await _wait(2.0)
+	var vp: Vector2 = get_viewport().get_visible_rect().size
+	_metrics["viewport_h"] = [vp.x, vp.y]
+	if DisplayServer.get_name() != "headless" and (vp.x <= vp.y or not main.hud.is_landscape()):
+		_fail("la ventana no está en horizontal (%s)" % str(vp))
+	for r: String in House.ROOMS:
+		main._place_in(r)
+		await _wait(0.8)
+		await _land_shot("h1_%s" % r)
+	main._place_in("living")
+	main.hud.open_stats(true)
+	await _wait(0.3)
+	await _land_shot("h2_estados")
+	main.hud.open_stats(false)
+	main.hud.open_quests(true)
+	await _wait(0.3)
+	await _land_shot("h2_objetivos")
+	main.hud.open_quests(false)
+	main.hud.open_settings(true)
+	await _wait(0.3)
+	await _land_shot("h2_ajustes")
+	main.hud.open_settings(false)
+	main.owned_items.append("celular_pulse")
+	main._sync_phone_unlock()
+	main.hud.set_phone_apps(["comidaya", "health", "quests", "casino"])
+	main.hud.open_phone(true)
+	await _wait(0.3)
+	await _land_shot("h3_celular")
+	main.hud._open_phone_app("comidaya")
+	await _wait(0.2)
+	await _land_shot("h3_comidaya")
+	main.hud.open_phone(false)
+	main.open_pc()
+	await _wait(0.8)
+	await _land_shot("h4_pc")
+	main.close_immersive()
+	main.open_tv()
+	await _wait(0.8)
+	await _land_shot("h4_tv")
+	main.close_immersive()
+	for pack: String in ["day", "night"]:
+		main.open_slots(pack)
+		await _wait(0.4)
+		await _land_shot("h5_tragaperras_%s" % pack)
+		main.close_immersive()
+	main.open_wardrobe()
+	await _until(func() -> bool: return main.mode == "wardrobe", 10.0)
+	await _wait(1.0)
+	await _land_shot("h6_armario")
+	main.close_wardrobe()
+	await _until(func() -> bool: return main.is_idle() and main.mode == "main", 12.0)
+	main.do_action("eat")
+	await _wait(0.4)
+	await _land_shot("h7_comidas")
+	main.eat("pizza")
+	await _until(func() -> bool: return main.mode == "eat", 15.0)
+	await _wait(2.0)
+	await _land_shot("h7_comiendo")
+	main.do_action("done")
+	await _until(func() -> bool: return main.is_idle() and main.mode == "main", 12.0)
+	main.do_action("bath")
+	await _until(func() -> bool: return main.bath_step == "soap", 15.0)
+	await _land_shot("h8_ducha")
+	for i in 3:
+		main.do_action("done")
+		await _wait(0.4)
+	await _until(func() -> bool: return main.is_idle() and main.mode == "main", 12.0)
+	main._courier_talks = 0
+	main.sim.coins = 100
+	main.sim.needs["hunger"] = 0.4
+	main._on_phone_order("burguer", 9)
+	await _until(func() -> bool: return main._delivery_here, 4.0)
+	await _wait(0.2)
+	await _land_shot("h9_pedido")
+	main.go_outside()
+	await _until(func() -> bool: return main.hud._dialog.visible, 20.0)
+	await _wait(0.5)
+	await _land_shot("h9_calle")
+	for i in 2:
+		(main.hud._dialog_opts.get_child(0) as Button).pressed.emit()
+		await _wait(0.1)
+	await _until(func() -> bool: return main.mode == "main" and not main.busy, 8.0)
+	await _wait(1.3)
+	main._place_in("living")
+	main._finger = Vector2(vp.x * 0.55, vp.y * 0.8)
+	main._finger_down = true
+	main._start_crawl(false)
+	await _wait(2.6)
+	await _land_shot("h10_gateando")
+	main._finger_down = false
+	await _until(func() -> bool: return main.is_idle() and main.mode == "main", 12.0)
+
+
+## Captura y comprueba que ningún botón visible queda cortado por el borde de la pantalla.
+func _land_shot(shot_name: String) -> void:
+	await _shot(shot_name)
+	var area := Rect2(Vector2.ZERO, get_viewport().get_visible_rect().size).grow(3.0)
+	var out: Array[String] = []
+	for n in main.hud.root.find_children("*", "Button", true, false):
+		var b := n as Button
+		if not b.is_visible_in_tree() or b.size.x < 2.0 or _in_scroll(b):
+			continue
+		if not area.encloses(b.get_global_rect()):
+			out.append("%s%s" % [b.text if b.text != "" else b.tooltip_text, str(b.get_global_rect())])
+	if not out.is_empty():
+		_fail("en %s hay botones fuera de la pantalla: %s" % [shot_name, ", ".join(out.slice(0, 4))])
+
+
+func _in_scroll(c: Node) -> bool:
+	var p := c.get_parent()
+	while p != null and p != main.hud.root:
+		if p is ScrollContainer:
+			return true
+		p = p.get_parent()
+	return false
 
 
 ## Captura y verificación en orientación horizontal (landscape), restaurando el tamaño original.

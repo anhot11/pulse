@@ -36,7 +36,7 @@ run_autotest() {
   echo "::group::autotest $label"
   set +e
   timeout 540 xvfb-run -a -s "-screen 0 1280x1400x24" "$GODOT" --rendering-method gl_compatibility --rendering-driver opengl3 \
-    --resolution 540x1170 --position 0,0 -- --autotest "--label=$label" "--out=$out" "$@" 2>&1 | tee "$out/run.log"
+    --resolution "${AUTOTEST_SIZE:-540x1170}" --position 0,0 -- --autotest "--label=$label" "--out=$out" "$@" 2>&1 | tee "$out/run.log"
   set -e
   echo "::endgroup::"
   if ! grep -q "PULSE_AUTOTEST_DONE ok=true" "$out/run.log"; then
@@ -54,4 +54,5 @@ status=0
 run_autotest desktop --character=lia || status=1
 run_autotest desktop_nico --character=nico || status=1
 run_autotest desktop_maya --character=maya || status=1
+AUTOTEST_SIZE=1170x540 run_autotest desktop_horizontal --character=lia --only=landscape || status=1
 exit $status
