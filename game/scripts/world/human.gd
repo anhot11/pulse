@@ -482,6 +482,10 @@ func _fix_cloth_material(mi: MeshInstance3D) -> void:
 			# mezcla caras interiores y exteriores).
 			m.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
 		mi.set_surface_override_material(s, m)
+		# Aspecto en seco: set_wet() parte de aquí para mojar y secar la tela.
+		if not mi.name.to_lower().contains("shoe"):
+			m.set_meta("dry_color", m.albedo_color)
+			m.set_meta("dry_rough", m.roughness)
 
 
 func _tex_of(mi: MeshInstance3D) -> Texture2D:

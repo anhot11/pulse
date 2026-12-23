@@ -372,6 +372,18 @@ func materials() -> Array[ShaderMaterial]:
 func set_wet(w: float) -> void:
 	for m in _materials:
 		m.set_shader_parameter("wet", w)
+	# Prendas con textura (camiseta, vaqueros, camisa…): tela empapada, más oscura y con brillo.
+	var k := smoothstep(0.0, 1.0, clampf(w, 0.0, 1.0))
+	for n: String in _visible_mh():
+		var mi := mh_meshes[n] as MeshInstance3D
+		for i in mi.get_surface_override_material_count():
+			var sm := mi.get_surface_override_material(i) as StandardMaterial3D
+			if sm == null or not sm.has_meta("dry_color"):
+				continue
+			var dry: Color = sm.get_meta("dry_color")
+			var dark := lerpf(1.0, 0.56, k)
+			sm.albedo_color = Color(dry.r * dark, dry.g * dark, dry.b * dark, dry.a)
+			sm.roughness = lerpf(float(sm.get_meta("dry_rough")), 0.3, k)
 
 
 # --- Distancias ---------------------------------------------------------------------

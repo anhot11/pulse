@@ -539,6 +539,10 @@ func _run() -> void:
 	await _until(func() -> bool: return main.mode == "main", 6.0)
 	if main.human.wetness < 0.7:
 		_fail("sin toalla no sale mojada (%.2f)" % main.human.wetness)
+	for mh_name: String in main.human.outfit._visible_mh():
+		var mh_mat := (main.human.outfit.mh_meshes[mh_name] as MeshInstance3D).get_surface_override_material(0) as StandardMaterial3D
+		if mh_mat != null and mh_mat.has_meta("dry_color") and mh_mat.albedo_color.v >= (mh_mat.get_meta("dry_color") as Color).v - 0.1:
+			_fail("la ropa con textura no se ve mojada (%s)" % mh_name)
 	await _wait(0.8)
 	await _shot("20c_sale_mojada")
 	await _until(func() -> bool: return main.is_idle(), 10.0)
