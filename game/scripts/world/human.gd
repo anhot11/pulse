@@ -784,7 +784,6 @@ func react(zone: String, side: String, point_global: Vector3, duration := 1.3, b
 ## y actitud según el humor ("shy", "happy"/"playful", "angry" o "tired").
 func react_spank(side: String, point_global: Vector3, mood_kind: String) -> void:
 	_spank_mood = mood_kind
-	Fx.impact_mood = mood_kind
 	react("spank", side, point_global, 1.35 if mood_kind != "tired" else 1.7, false)
 	_spank_el = 0.0
 	_spank_turn = _turn_to_viewer(1.0 if side == "l" else -1.0)

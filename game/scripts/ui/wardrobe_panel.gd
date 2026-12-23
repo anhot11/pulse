@@ -501,22 +501,26 @@ static func _h_scroll() -> ScrollContainer:
 	return s
 
 
-## Botón sin caja (ni normal ni pulsado): solo su dibujo o su texto.
-class Bare extends Button:
-	func _init() -> void:
-		focus_mode = Control.FOCUS_NONE
-		mouse_filter = Control.MOUSE_FILTER_PASS  # deja pasar el arrastre a la tira
-		var none := StyleBoxEmpty.new()
-		for st: String in ["normal", "hover", "pressed", "focus", "disabled", "hover_pressed"]:
-			add_theme_stylebox_override(st, none)
-		button_down.connect(queue_redraw)
-		button_up.connect(queue_redraw)
+## Quita la caja por defecto de un botón (ni normal ni pulsado): solo queda su dibujo o texto.
+## (Usar una función en vez de una clase intermedia `class Bare extends Button` evita un
+## leak de refcount en Godot 4.7 al heredar una subclase interna de otra subclase interna.)
+static func _setup_bare(b: Button) -> void:
+	b.focus_mode = Control.FOCUS_NONE
+	b.mouse_filter = Control.MOUSE_FILTER_PASS  # deja pasar el arrastre a la tira
+	var none := StyleBoxEmpty.new()
+	for st: String in ["normal", "hover", "pressed", "focus", "disabled", "hover_pressed"]:
+		b.add_theme_stylebox_override(st, none)
+	b.button_down.connect(b.queue_redraw)
+	b.button_up.connect(b.queue_redraw)
 
 
 ## Texto en mayúsculas; activo = blanco puro con un subrayado blanco de 2 px.
-class TextTab extends Bare:
+class TextTab extends Button:
 	var on := false
 	var tint := Color(1, 1, 1, 0.62)
+
+	func _init() -> void:
+		WardrobePanel._setup_bare(self)
 
 	static func make(label: String, font_px: int, height: float, color := Color(1, 1, 1, 0.62)) -> TextTab:
 		var b := TextTab.new()
@@ -544,8 +548,11 @@ class TextTab extends Bare:
 
 
 ## Icono de trazo fino: ✕, − y +.
-class Glyph extends Bare:
+class Glyph extends Button:
 	var shape := "close"
+
+	func _init() -> void:
+		WardrobePanel._setup_bare(self)
 
 	func _draw() -> void:
 		var c := size * 0.5
@@ -582,9 +589,12 @@ class ScrollLine extends Control:
 
 ## Tarjeta cuadrada: muestra de la prenda (silueta con sus dos colores reales), nombre
 ## corto, borde blanco si está activa y ✓ si está puesta.
-class Card extends Bare:
+class Card extends Button:
 	const PAD := 3.0
 	const CAPTION_H := 25.0
+
+	func _init() -> void:
+		WardrobePanel._setup_bare(self)
 
 	var mode := "item"  # item, mh, none, hair, tone, beard, swatch
 	var caption := ""

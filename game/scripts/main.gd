@@ -2069,7 +2069,7 @@ func spank_wardrobe(point_global: Vector3) -> void:
 		mood_kind = "happy"
 	human.push(point_global, Vector3(0.0, 0.72, -4.6))
 	human.react_spank(side, point_global, mood_kind)
-	fx.burst_impact(point_global, mood_kind == "angry")
+	fx.burst_impact(point_global, mood_kind == "angry", mood_kind)
 	_flush = maxf(_flush, 0.65)
 	Sfx.play("spank", -1.5, 0.88 if mood_kind == "angry" else randf_range(1.0, 1.14))
 	match mood_kind:
