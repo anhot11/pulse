@@ -504,6 +504,26 @@ func _run() -> void:
 		_fail("al salir del baño le cambian la ropa (%s)" % main.human.current_set)
 	await _shot("20_baño")
 
+	# Ajuste «Ducha: con tu ropa»: entra y sale con el conjunto que llevaba.
+	main._on_setting("bath_swimsuit", false)
+	main.human.wear_set("daily")
+	await _until(func() -> bool: return main.is_idle(), 10.0)
+	main.do_action("bath")
+	await _until(func() -> bool: return main.bath_step == "soap", 15.0)
+	_metrics["bath_own_clothes"] = main.human.current_set
+	if main.bath_step != "soap" or main.human.current_set != "daily":
+		_fail("con el ajuste de ducharse vestido le cambian la ropa (%s)" % main.human.current_set)
+	await _shot("20b_ducha_vestido")
+	for step: String in ["rinse", "dry"]:
+		main.do_action("done")
+		await _until(func() -> bool: return main.bath_step == step, 6.0)
+	await _until(func() -> bool: return main.mode == "main", 6.0)
+	await _until(func() -> bool: return main.is_idle(), 10.0)
+	if main.human.current_set != "daily":
+		_fail("tras ducharse vestido no conserva su ropa (%s)" % main.human.current_set)
+	main._on_setting("bath_swimsuit", true)
+	main.human.wear_set("swim")
+
 	await _check_secondary("alto")
 	await _check_sound()
 

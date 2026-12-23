@@ -109,6 +109,7 @@ var _gym_coin_t := 0.0
 var _prev_time_of_day := "day"
 var settings := {
 	"pajamas": true,
+	"bath_swimsuit": true,  # false: se ducha con la ropa que lleva puesta
 	"led_fx": false,
 	"vol_fx": 0.8,
 	"vol_amb": 0.5,
@@ -1110,6 +1111,9 @@ func _on_setting(key: String, value: Variant) -> void:
 			gfx.set_show_fps(bool(value))
 		"pajamas":
 			settings["pajamas"] = bool(value)
+			hud.set_settings(settings)
+		"bath_swimsuit":
+			settings["bath_swimsuit"] = bool(value)
 			hud.set_settings(settings)
 		"led_fx":
 			settings["led_fx"] = bool(value)
@@ -2604,8 +2608,8 @@ func _calm_down() -> void:
 
 
 # --- Baño -------------------------------------------------------------------------------
-# Pasos: bañador -> mojarse -> enjabonar con el dedo -> aclarar -> secar con toalla.
-# Al salir sigue con el bañador puesto: puede pasear así y cambiarse en el armario.
+# Pasos: bañador (o su ropa, según Ajustes) -> mojarse -> enjabonar con el dedo -> aclarar -> secar.
+# Al salir sigue con lo que llevaba en la ducha: puede pasear así y cambiarse en el armario.
 
 ## Conjunto elegido por el usuario, sin contar el bañador de la ducha ni el pijama de la cama.
 func _chosen_set() -> String:
@@ -2624,10 +2628,13 @@ func _start_bath() -> void:
 	cam.set_shot("bath")
 	human.set_pose(Human.Pose.BATH)
 	human.clear_foam()
-	# Antes del agua se pone el bañador.
-	fx.burst_sparkles(human.chest_global_position())
-	human.wear_set("swim")
-	hud.set_bath_step("Poniéndose el bañador…", "…")
+	# Antes del agua se pone el bañador, salvo que en Ajustes prefiera ducharse vestido.
+	if bool(settings.get("bath_swimsuit", true)):
+		fx.burst_sparkles(human.chest_global_position())
+		human.wear_set("swim")
+		hud.set_bath_step("Poniéndose el bañador…", "…")
+	else:
+		hud.set_bath_step("Entrando en la ducha…", "…")
 	bath_step = "dress"
 	await get_tree().create_timer(0.7).timeout
 	if mode != "bath":

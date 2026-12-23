@@ -2948,6 +2948,13 @@ func _fill_settings() -> void:
 		setting.emit("pajamas", not pj)
 		_fill_settings.call_deferred()))
 	_settings_box.add_child(tr)
+	var swim := bool(_settings.get("bath_swimsuit", true))
+	var br := UiKit.grid(1)
+	br.add_child(UiKit.chip("Ducha: " + ("con bañador" if swim else "con tu ropa"), swim, func() -> void:
+		_settings["bath_swimsuit"] = not swim
+		setting.emit("bath_swimsuit", not swim)
+		_fill_settings.call_deferred()))
+	_settings_box.add_child(br)
 	var led := bool(_settings.get("led_fx", false))
 	var lr := UiKit.grid(1)
 	lr.add_child(UiKit.chip("Efecto pantalla LED: " + ("sí" if led else "no"), led, func() -> void:
