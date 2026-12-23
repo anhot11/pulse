@@ -182,7 +182,8 @@ func _initialize() -> void:
 	_test_countries()
 	await _test_intro()
 
-	check(finished == 2, "las pruebas de países e intro llegan al final")
+	await _test_slots()
+	check(finished == 3, "las pruebas de países e intro llegan al final")
 	print("Resultado: %s" % ("OK (%d comprobaciones)" % checks if failures == 0 else "%d fallos: %s" % [failures, " | ".join(failed)]))
 	quit(1 if failures > 0 else 0)
 
@@ -341,5 +342,39 @@ func _test_intro() -> void:
 	for r: WeakRef in refs:
 		check(r.get_ref() == null, "la intro libera su memoria")
 	vp.queue_free()
+	await process_frame
+	finished += 1
+
+
+## Retorno exacto de la tragaperras (todas las combinaciones) y multiplicador por hora.
+func _slot_return(syms: Array, hour_m: int, happy: bool) -> float:
+	var total := 0
+	for a: Dictionary in syms:
+		for b: Dictionary in syms:
+			for c: Dictionary in syms:
+				var reels: Array[Dictionary] = [a, b, c]
+				total += SlotsOverlay.spin_prize(reels, 10, hour_m, happy)
+	return float(total) / (10.0 * pow(syms.size(), 3.0))
+
+
+func _test_slots() -> void:
+	print("Tragaperras")
+	var hours := {21: 1, 22: 2, 23: 2, 0: 3, 2: 3, 3: 2, 4: 2, 5: 1, 12: 1}
+	for h: int in hours:
+		check(SlotsOverlay.hour_mult(h) == int(hours[h]), "a las %02d:00 los tríos pagan x%d" % [h, hours[h]])
+	var so := SlotsOverlay.new()
+	root.add_child(so)
+	await process_frame
+	for pack: String in ["day", "night"]:
+		for s: Dictionary in so.symbols(pack):
+			check(s["tex"] is Texture2D, "símbolo %s con imagen" % s["name"])
+	var day: float = _slot_return(so.symbols("day"), 1, false)
+	check(day > 0.85 and day < 1.0, "de día devuelve el %.0f%%" % (day * 100.0))
+	var spins := float(SlotsOverlay.EUPHORIA_SPINS)
+	for m: int in [1, 2, 3]:
+		# Unas 16 tiradas caben en la Happy Hour; la lluvia de billetes suma como mucho otro premio.
+		var mean: float = (spins * _slot_return(so.symbols("night"), m, false) + 16.0 * _slot_return(so.symbols("night"), m, true)) / (spins + 16.0)
+		check(mean > 0.4 and mean < 1.0, "de noche x%d devuelve de media el %.0f%%" % [m, mean * 100.0])
+	so.queue_free()
 	await process_frame
 	finished += 1

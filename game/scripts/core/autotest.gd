@@ -743,9 +743,20 @@ func _check_patio_and_living() -> void:
 		_fail("comprar celular_pulse no activa el celular")
 	else:
 		main.hud.open_phone(true)
-		main.hud._phone_screen = "health"
-		main.hud._fill_phone()
+		await _wait(0.2)
+		await _shot("03h_celular_inicio")
+		main.hud._open_phone_app("comidaya")
 		await _wait(0.1)
+		await _shot("03h2_celular_comidaya")
+		main.hud._open_phone_app("health")
+		await _wait(0.1)
+		await _shot("03h3_celular_salud")
+		main.hud._on_phone_nav()
+		if main.hud._phone_screen != "home" or not main.hud._phone_overlay.visible:
+			_fail("la flecha del celular no vuelve al inicio")
+		main.hud._on_phone_nav()
+		if main.hud._phone_overlay.visible:
+			_fail("el botón de apagado no cierra el celular")
 		main.hud.open_phone(false)
 	var saved_owned_items: Array[String] = main.owned_items.duplicate()
 	var saved_settings_owned: Array = (main.settings.get("owned", []) as Array).duplicate() if main.settings.get("owned", null) is Array else []
@@ -822,7 +833,39 @@ func _check_patio_and_living() -> void:
 	main.hud.slots_overlay.set_pack("night")
 	await _wait(0.25)
 	await _shot("03g_tragaperras_noche")
+	var coins_before_slots: int = main.sim.coins
+	main.hud.slots_overlay._start_party()
+	await _wait(0.6)
+	await _shot("03g2_tragaperras_jackpot")
+	var slot_paid: Array[int] = []
+	var pay_cb := func(d: int, _msg: String) -> void: slot_paid.append(d)
+	main.hud.slots_overlay.bet_result.connect(pay_cb)
+	main.hud.slots_overlay._bill_rain(100, main.hud.slots_overlay._spin_id)
+	await _wait(1.6)
+	await _shot("03g3_lluvia_billetes")
 	main.close_immersive()
+	main.hud.slots_overlay.bet_result.disconnect(pay_cb)
+	if slot_paid.is_empty() or slot_paid[0] < 100:
+		_fail("cerrar la tragaperras a mitad no cobra el premio (%s)" % str(slot_paid))
+	# PC: el escritorio solo enseña lo instalado y Salir de la web vuelve al escritorio.
+	main.open_pc()
+	var slots_btn: Button = main.hud.pc_overlay._app_buttons["slots"]
+	main.hud.pc_overlay.set_installed_apps([])
+	if slots_btn.visible or not (main.hud.pc_overlay._app_buttons["store"] as Button).visible:
+		_fail("el escritorio muestra apps sin instalar")
+	main.hud.pc_overlay.set_installed_apps(["slots"])
+	if not slots_btn.visible:
+		_fail("una app instalada no aparece en el escritorio")
+	main.hud.pc_overlay._open_app("slots")
+	if main.mode != "slots":
+		_fail("Tragaperras no abre su web desde el PC (%s)" % main.mode)
+	main.close_immersive()
+	if main.mode != "pc":
+		_fail("al salir de la tragaperras no vuelve al escritorio (%s)" % main.mode)
+	main.close_immersive()
+	main.sim.coins = coins_before_slots
+	# El premio de prueba deja la diversión al máximo y taparía la subida del baile.
+	main.sim.needs["fun"] = minf(main.sim.get_need("fun"), 0.6)
 	# Modo Baile en la sala de la compu: oculta HUD principal, cambia estilos y sube diversión.
 	var fun0: float = main.sim.get_need("fun")
 	main.open_dance("pop")

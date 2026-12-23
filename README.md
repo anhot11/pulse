@@ -56,3 +56,5 @@ Para pruebas en un teléfono Android real a través de túnel autenticado, revis
 
 - Personajes: assets `makehuman_system_assets` (CC0). El código de MPFB solo se ejecuta en CI y no se incluye en el juego.
 - Fuente Nunito: SIL Open Font License (`game/fonts/OFL.txt`).
+- Icono del celular (`game/assets/ui/icons/phone.png`): [Flaticon n.º 3715415](https://www.flaticon.com/free-icon/_3715415), licencia gratuita con atribución.
+- Tacones rojos de la tragaperras (`sym_heels.png`): *Red High Heel Pumps*, de Almighty1 en Wikipedia, dominio público.

@@ -13,7 +13,6 @@ signal decor_action(op: String, decor_id: String)
 signal launch_game(game_id: String)
 signal earned_coins(amount: int, msg: String)
 signal app_installed(app_id: String)
-signal slot_result(delta_coins: int, msg: String)
 signal closed
 
 const XP_BLUE := Color("0054e3")
@@ -205,8 +204,6 @@ const SCAN_PATHS := [
 	"C:\\WINDOWS\\system32\\shell32.dll",
 ]
 
-const SLOT_BETS := [5, 10, 25]
-const SLOT_FAIR := "Solo monedas del juego: sin valor real ni compras con dinero."
 
 var _app := ""
 var _cat := "all"
@@ -221,7 +218,6 @@ var _wp_owned: Array[String] = ["bliss_xp"]
 var _wp_active := "bliss_xp"
 var _wp_tex_cache: Dictionary = {}
 var _xp_icon_cache: Dictionary = {}
-var _slot_tex_cache: Dictionary = {}
 var _health_data: Dictionary = {}
 var _country_id := "florida"
 var _power_outage := false
@@ -229,7 +225,6 @@ var _power_outage := false
 var _screen: Control
 var _outage_banner: PanelContainer
 var _app_buttons: Dictionary = {}
-var _app_badges: Dictionary = {}
 var _bg_rect: TextureRect
 var _desktop: Control
 var _window: PanelContainer
@@ -256,24 +251,6 @@ var _av_count_lbl: Label
 var _av_path_lbl: Label
 var _av_scan_btn: Button
 
-var _slot_pack := "day"
-var _slot_bet := 5
-var _slot_spinning := false
-var _slot_pending := 0  # premio de la tirada en curso: se cobra aunque se cierre la ventana
-var _slot_reels: Array[int] = [0, 0, 0]
-var _slot_spin_id := 0
-var _slot_tw: Tween
-var _slot_spins := 0
-var _slot_best_win := 0
-var _slot_last_msg := "Elige Día o Noche, ajusta la apuesta y tira de la palanca."
-var _slot_rng := RandomNumberGenerator.new()
-var _slot_reel_imgs: Array[TextureRect] = []
-var _slot_reel_lbls: Array[Label] = []
-var _slot_msg_lbl: Label
-var _slot_stats_lbl: Label
-var _slot_spin_btn: Button
-var _slot_lever_btn: Button
-
 var _reflex_score := 0
 var _reflex_best := 0
 var _reflex_lbl: Label
@@ -285,7 +262,6 @@ var _brick_best := 0
 
 
 func _ready() -> void:
-	_slot_rng.randomize()
 	for id: String in DEFAULT_INSTALLED_APPS:
 		_installed_apps.append(id)
 
@@ -398,37 +374,6 @@ func _ready() -> void:
 		lbl.add_theme_constant_override("shadow_offset_y", 2)
 		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		vb.add_child(lbl)
-
-		if bool(app.get("downloadable", false)):
-			var pill := Label.new()
-			pill.text = "Store"
-			pill.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			pill.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-			pill.add_theme_font_size_override("font_size", 12)
-			pill.add_theme_color_override("font_color", Color("fef08a"))
-			var psb := StyleBoxFlat.new()
-			psb.bg_color = Color(0.08, 0.18, 0.36, 0.82)
-			psb.border_color = Color("facc15")
-			psb.set_border_width_all(1)
-			psb.set_corner_radius_all(8)
-			psb.content_margin_left = 7
-			psb.content_margin_right = 7
-			psb.content_margin_top = 0
-			psb.content_margin_bottom = 0
-			pill.add_theme_stylebox_override("normal", psb)
-			pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			_app_badges[aid] = pill
-			var badge_holder := Control.new()
-			badge_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			badge_holder.set_anchors_preset(Control.PRESET_FULL_RECT)
-			pill.anchor_left = 1.0
-			pill.anchor_right = 1.0
-			pill.offset_left = -56
-			pill.offset_right = -4
-			pill.offset_top = 4
-			pill.offset_bottom = 22
-			badge_holder.add_child(pill)
-			btn.add_child(badge_holder)
 
 		btn.add_child(vb)
 		btn.pressed.connect(func() -> void: _on_desktop_app_pressed(aid))
@@ -737,16 +682,9 @@ func _refresh_desktop_apps() -> void:
 			continue
 		var allowed: bool = _country_allows(_app_country_key(aid))
 		var installed: bool = _is_app_installed(aid)
-		if not allowed:
-			btn.modulate.a = 0.42
-		elif not installed:
-			btn.modulate.a = 0.78
-		else:
-			btn.modulate.a = 1.0
-		if _app_badges.has(aid):
-			var pill: Label = _app_badges[aid]
-			if pill != null and is_instance_valid(pill):
-				pill.visible = allowed and not installed
+		# Como en un PC real: lo que no está instalado (o no existe en la zona) no sale en el
+		# escritorio; se descarga desde la Store.
+		btn.visible = allowed and installed
 
 
 func set_health_data(data: Dictionary) -> void:
@@ -819,40 +757,6 @@ func _load_xp_icon(xp_name: String, fallback_svg: String) -> Texture2D:
 	return tex
 
 
-func _load_slot_tex(sym_id: String) -> Texture2D:
-	if _slot_tex_cache.has(sym_id):
-		return _slot_tex_cache[sym_id] as Texture2D
-	var tex: Texture2D = null
-	var path := ""
-	match sym_id:
-		"7":
-			path = "res://assets/ui/slots/sym_7.png"
-		"cherry":
-			path = "res://assets/ui/slots/sym_cherry.png"
-		"bell":
-			path = "res://assets/ui/slots/sym_bell.png"
-		"bar":
-			path = "res://assets/ui/slots/sym_bar.png"
-		"panty":
-			tex = Catalog.icon("underwear")
-		"moon":
-			tex = Catalog.icon("moon")
-	if tex == null and path != "":
-		if ResourceLoader.exists(path):
-			tex = load(path) as Texture2D
-		if tex == null and FileAccess.file_exists(path):
-			var bytes: PackedByteArray = FileAccess.get_file_as_bytes(path)
-			if not bytes.is_empty():
-				var img := Image.new()
-				if img.load_png_from_buffer(bytes) == OK:
-					tex = ImageTexture.create_from_image(img)
-	if tex == null:
-		tex = Catalog.icon("star")
-	if tex != null:
-		_slot_tex_cache[sym_id] = tex
-	return tex
-
-
 func _load_wallpaper_tex(wp_id: String) -> Texture2D:
 	if _wp_tex_cache.has(wp_id):
 		return _wp_tex_cache[wp_id] as Texture2D
@@ -886,7 +790,6 @@ func _load_wallpaper_tex(wp_id: String) -> Texture2D:
 
 func stop_games() -> void:
 	_stop_brick()
-	_stop_slot_spin()
 	_stop_antivirus_scan()
 	_stop_store_install()
 
@@ -895,18 +798,6 @@ func stop_track() -> void:
 	if _track_on:
 		_track_on = false
 		Sfx.set_loop("dance_beat", false)
-
-
-func _stop_slot_spin() -> void:
-	_slot_spin_id += 1
-	_slot_spinning = false
-	if _slot_tw != null:
-		_slot_tw.kill()
-		_slot_tw = null
-	if _slot_pending > 0:
-		var prize: int = _slot_pending
-		_slot_pending = 0
-		slot_result.emit(prize, "Premio de la última tirada: +$%d" % prize)
 
 
 func _stop_antivirus_scan() -> void:
@@ -1025,6 +916,10 @@ func _open_app(aid: String) -> void:
 	elif target == "tienda":
 		_browser_site = "tienda"
 		target = "shop"
+
+	if target == "slots" and _country_allows("slots") and _is_app_installed("slots"):
+		launch_game.emit("slots")
+		return
 
 	match target:
 		"shop":
@@ -2008,302 +1903,46 @@ func _fill_browser_celulares() -> void:
 
 # --- https://casino-xp.xp (Embedded 3-reel Slot Machine) ------------------------------
 
-func _slot_symbols() -> Array:
-	if _slot_pack == "night":
-		return [
-			{"id": "panty", "name": "Panty", "mult": 8},
-			{"id": "7", "name": "7", "mult": 6},
-			{"id": "moon", "name": "Luna", "mult": 5},
-			{"id": "cherry", "name": "Cereza", "mult": 4},
-		]
-	return [
-		{"id": "7", "name": "7", "mult": 8},
-		{"id": "bar", "name": "BAR", "mult": 6},
-		{"id": "bell", "name": "Campana", "mult": 5},
-		{"id": "cherry", "name": "Cereza", "mult": 4},
-	]
 
-
+## Portada del casino: el juego se abre a pantalla completa en su propia web (SlotsOverlay).
 func _fill_browser_slots() -> void:
-	_slot_reel_imgs.clear()
-	_slot_reel_lbls.clear()
-	_slot_msg_lbl = null
-	_slot_stats_lbl = null
-	_slot_spin_btn = null
-	_slot_lever_btn = null
-
-	var is_night: bool = (_slot_pack == "night")
-	var bg_col: Color = Color("1e1033") if is_night else Color("fff7ed")
-	var border_col: Color = Color("d946ef") if is_night else Color("d97706")
-	var well_col: Color = Color("0f0720") if is_night else Color.WHITE
-	var accent_col: Color = Color("e879f9") if is_night else Color("b45309")
-	var text_col: Color = Color("f5d0fe") if is_night else Color("78350f")
-
-	var cab := PanelContainer.new()
+	var card := PanelContainer.new()
 	var csb := StyleBoxFlat.new()
-	csb.bg_color = bg_col
-	csb.border_color = border_col
-	csb.set_border_width_all(4)
+	csb.bg_color = Color("fff7ed")
+	csb.border_color = Color("d97706")
+	csb.set_border_width_all(3)
 	csb.set_corner_radius_all(14)
-	csb.set_content_margin_all(12)
-	cab.add_theme_stylebox_override("panel", csb)
-	var cvb := VBoxContainer.new()
-	cvb.add_theme_constant_override("separation", 10)
-
-	# Encabezado + selector de tema Día / Noche.
-	var top := HBoxContainer.new()
-	top.add_theme_constant_override("separation", 8)
-	var title_vb := VBoxContainer.new()
-	title_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var tl := Label.new()
-	tl.text = "🎰 Tragaperras Web · %s" % ("Pack Noche" if is_night else "Pack Día")
-	tl.add_theme_font_size_override("font_size", 20)
-	tl.add_theme_color_override("font_color", Color.WHITE if is_night else Color("92400e"))
-	title_vb.add_child(tl)
-	var sub := Label.new()
-	sub.text = "3 iguales = Jackpot · 2 iguales = recuperas la apuesta"
-	sub.add_theme_font_size_override("font_size", 12)
-	sub.add_theme_color_override("font_color", text_col)
-	title_vb.add_child(sub)
-	top.add_child(title_vb)
-
-	var day_b := UiKit.chip("Día", not is_night, func() -> void:
-		if _slot_spinning:
-			return
-		_slot_pack = "day"
-		_slot_reels = [0, 0, 0]
-		Sfx.play("click_soft")
-		_fill_app(), Color("f59e0b"))
-	day_b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	day_b.add_theme_font_size_override("font_size", 15)
-	var night_b := UiKit.chip("Noche", is_night, func() -> void:
-		if _slot_spinning:
-			return
-		_slot_pack = "night"
-		_slot_reels = [0, 0, 0]
-		Sfx.play("click_soft")
-		_fill_app(), Color("c026d3"))
-	night_b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	night_b.add_theme_font_size_override("font_size", 15)
-	top.add_child(day_b)
-	top.add_child(night_b)
-	cvb.add_child(top)
-
-	# 3 rodillos + palanca lateral.
-	var reel_row := HBoxContainer.new()
-	reel_row.add_theme_constant_override("separation", 10)
-	var syms: Array = _slot_symbols()
-	for i in 3:
-		var ridx: int = clampi(_slot_reels[i], 0, syms.size() - 1)
-		var sym: Dictionary = syms[ridx]
-		var well := PanelContainer.new()
-		well.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var wsb := StyleBoxFlat.new()
-		wsb.bg_color = well_col
-		wsb.border_color = border_col
-		wsb.set_border_width_all(3)
-		wsb.set_corner_radius_all(12)
-		wsb.set_content_margin_all(10)
-		well.add_theme_stylebox_override("panel", wsb)
-		var rvb := VBoxContainer.new()
-		rvb.alignment = BoxContainer.ALIGNMENT_CENTER
-		rvb.add_theme_constant_override("separation", 4)
-		var img := TextureRect.new()
-		img.texture = _load_slot_tex(str(sym["id"]))
-		img.custom_minimum_size = Vector2(72, 72)
-		img.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		img.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		img.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-		_slot_reel_imgs.append(img)
-		rvb.add_child(img)
-		var sl := Label.new()
-		sl.text = str(sym["name"])
-		sl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		sl.add_theme_font_size_override("font_size", 15)
-		sl.add_theme_color_override("font_color", text_col)
-		_slot_reel_lbls.append(sl)
-		rvb.add_child(sl)
-		well.add_child(rvb)
-		reel_row.add_child(well)
-
-	var lever_btn := Button.new()
-	lever_btn.text = "┃\n●\nTIRAR"
-	lever_btn.custom_minimum_size = Vector2(68, 118)
-	lever_btn.focus_mode = Control.FOCUS_NONE
-	lever_btn.disabled = _slot_spinning
-	var lsb := StyleBoxFlat.new()
-	lsb.bg_color = Color("dc2626")
-	lsb.border_color = Color("fef08a")
-	lsb.set_border_width_all(3)
-	lsb.set_corner_radius_all(12)
-	lever_btn.add_theme_stylebox_override("normal", lsb)
-	lever_btn.add_theme_stylebox_override("hover", lsb)
-	lever_btn.add_theme_stylebox_override("pressed", lsb)
-	lever_btn.add_theme_color_override("font_color", Color.WHITE)
-	lever_btn.add_theme_font_size_override("font_size", 14)
-	lever_btn.pressed.connect(_spin_web_slots)
-	_slot_lever_btn = lever_btn
-	reel_row.add_child(lever_btn)
-	cvb.add_child(reel_row)
-
-	# Mensaje de resultado.
-	var msg := Label.new()
-	msg.text = _slot_last_msg
-	msg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	msg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	msg.add_theme_font_size_override("font_size", 16)
-	msg.add_theme_color_override("font_color", Color("fde047") if is_night else accent_col)
-	_slot_msg_lbl = msg
-	cvb.add_child(msg)
-
-	# Selector de nivel de apuesta y botón principal.
-	var ctrl_row := HBoxContainer.new()
-	ctrl_row.add_theme_constant_override("separation", 8)
-	for bval: int in SLOT_BETS:
-		var bet_v: int = bval
-		var bchip := UiKit.chip("$%d" % bet_v, _slot_bet == bet_v, func() -> void:
-			if _slot_spinning:
-				return
-			_slot_bet = bet_v
-			Sfx.play("click_soft")
-			_fill_app(), accent_col)
-		bchip.add_theme_font_size_override("font_size", 15)
-		ctrl_row.add_child(bchip)
-
-	var spin_btn := UiKit.chip("Girando..." if _slot_spinning else "TIRAR ($%d)" % _slot_bet, not _slot_spinning, _spin_web_slots, Color("dc2626"))
-	spin_btn.disabled = _slot_spinning
-	spin_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	spin_btn.add_theme_font_size_override("font_size", 17)
-	_slot_spin_btn = spin_btn
-	ctrl_row.add_child(spin_btn)
-	cvb.add_child(ctrl_row)
-
-	# Tabla rápida y estadísticas.
-	var stats := Label.new()
-	stats.text = "Tiradas: %d  ·  Mejor premio: $%d  ·  Premios: ×4 a ×8 en triple" % [_slot_spins, _slot_best_win]
-	stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	stats.add_theme_font_size_override("font_size", 13)
-	stats.add_theme_color_override("font_color", text_col)
-	_slot_stats_lbl = stats
-	cvb.add_child(stats)
+	csb.set_content_margin_all(16)
+	card.add_theme_stylebox_override("panel", csb)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 10)
+	var ic := TextureRect.new()
+	ic.texture = _load_xp_icon("slots", "star")
+	ic.custom_minimum_size = Vector2(130, 130)
+	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	vb.add_child(ic)
+	for row: Array in [["Casino XP", 28, Color("92400e")], ["Tragaperras de día y club nocturno con premios VIP", 17, Color("78350f")]]:
+		var l := Label.new()
+		l.text = str(row[0])
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.add_theme_font_size_override("font_size", int(row[1]))
+		l.add_theme_color_override("font_color", row[2] as Color)
+		vb.add_child(l)
+	var go := UiKit.chip("Jugar", true, func() -> void: launch_game.emit("slots"), Color("dc2626"))
+	go.custom_minimum_size.y = 64
+	go.add_theme_font_size_override("font_size", 22)
+	vb.add_child(go)
 	var fair := Label.new()
-	fair.text = SLOT_FAIR
+	fair.text = "Solo monedas del juego: sin valor real ni compras con dinero."
 	fair.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	fair.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	fair.add_theme_font_size_override("font_size", 13)
-	fair.add_theme_color_override("font_color", text_col)
-	cvb.add_child(fair)
-
-	cab.add_child(cvb)
-	_win_body.add_child(cab)
-
-
-## Premio total de una tirada: triple = apuesta × símbolo, pareja = apuesta devuelta.
-static func slot_prize(reels: Array[int], syms: Array, bet: int) -> int:
-	if reels[0] == reels[1] and reels[1] == reels[2]:
-		return bet * int((syms[reels[0]] as Dictionary)["mult"])
-	if reels[0] == reels[1] or reels[1] == reels[2] or reels[0] == reels[2]:
-		return bet
-	return 0
-
-
-func _spin_web_slots() -> void:
-	if _slot_spinning or not _country_allows("slots"):
-		return
-	if _coins < _slot_bet:
-		_slot_last_msg = "Faltan monedas para apostar $%d · ¡gánalas jugando!" % _slot_bet
-		if _slot_msg_lbl != null and is_instance_valid(_slot_msg_lbl):
-			_slot_msg_lbl.text = _slot_last_msg
-		return
-	_slot_spinning = true
-	_slot_spin_id += 1
-	var run_id: int = _slot_spin_id
-	var syms: Array = _slot_symbols()
-	var n_syms: int = syms.size()
-	var target: Array[int] = [
-		_slot_rng.randi_range(0, n_syms - 1),
-		_slot_rng.randi_range(0, n_syms - 1),
-		_slot_rng.randi_range(0, n_syms - 1),
-	]
-	var bet: int = _slot_bet
-	_slot_pending = slot_prize(target, syms, bet)
-	slot_result.emit(-bet, "")
-	if _slot_spin_btn != null and is_instance_valid(_slot_spin_btn):
-		_slot_spin_btn.disabled = true
-		_slot_spin_btn.text = "Girando..."
-	if _slot_lever_btn != null and is_instance_valid(_slot_lever_btn):
-		_slot_lever_btn.disabled = true
-	if _slot_msg_lbl != null and is_instance_valid(_slot_msg_lbl):
-		_slot_msg_lbl.text = "Rodillos girando..."
-	Sfx.play("click_soft", -1.0, 1.1)
-
-	if _slot_tw != null:
-		_slot_tw.kill()
-	_slot_tw = create_tween()
-	var last_tick := {"v": -1}
-	var slot_step_cb := func(t: float) -> void:
-		if run_id != _slot_spin_id:
-			return
-		var tick: int = int(floor(t * 16.0))
-		if tick == int(last_tick["v"]):
-			return
-		last_tick["v"] = tick
-		for i in 3:
-			var stop_at: float = 0.48 + float(i) * 0.24
-			var idx: int = target[i] if t >= stop_at else _slot_rng.randi_range(0, n_syms - 1)
-			_apply_slot_reel_visual(i, syms, idx)
-	var slot_done_cb := func() -> void:
-		if run_id != _slot_spin_id:
-			return
-		_slot_spinning = false
-		_slot_pending = 0
-		_slot_spins += 1
-		_slot_reels = target.duplicate()
-		for i in 3:
-			_apply_slot_reel_visual(i, syms, target[i])
-		var r0: int = target[0]
-		var r1: int = target[1]
-		var r2: int = target[2]
-		if r0 == r1 and r1 == r2:
-			var sym: Dictionary = syms[r0]
-			var prize: int = slot_prize(target, syms, bet)
-			_slot_best_win = maxi(_slot_best_win, prize)
-			_slot_last_msg = "🎉 ¡JACKPOT %s ×3! +$%d" % [str(sym["name"]), prize]
-			Sfx.play("slot_win", -1.0)
-			slot_result.emit(prize, "🎰 ¡Jackpot Web! +$%d" % prize)
-		elif r0 == r1 or r1 == r2 or r0 == r2:
-			var match_idx: int = r0 if (r0 == r1 or r0 == r2) else r1
-			var sym2: Dictionary = syms[match_idx]
-			var prize2: int = slot_prize(target, syms, bet)
-			_slot_best_win = maxi(_slot_best_win, prize2)
-			_slot_last_msg = "✨ ¡Doble %s! +$%d" % [str(sym2["name"]), prize2]
-			Sfx.play("coin", -2.0)
-			slot_result.emit(prize2, "🎰 Doble en Casino XP +$%d" % prize2)
-		else:
-			_slot_last_msg = "Sin premio esta vez · ¡tira de nuevo!"
-		if _slot_msg_lbl != null and is_instance_valid(_slot_msg_lbl):
-			_slot_msg_lbl.text = _slot_last_msg
-		if _slot_stats_lbl != null and is_instance_valid(_slot_stats_lbl):
-			_slot_stats_lbl.text = "Tiradas: %d  ·  Mejor premio: $%d  ·  Premios: ×4 a ×8 en triple" % [_slot_spins, _slot_best_win]
-		if _slot_spin_btn != null and is_instance_valid(_slot_spin_btn):
-			_slot_spin_btn.disabled = false
-			_slot_spin_btn.text = "TIRAR ($%d)" % _slot_bet
-		if _slot_lever_btn != null and is_instance_valid(_slot_lever_btn):
-			_slot_lever_btn.disabled = false
-	_slot_tw.tween_method(slot_step_cb, 0.0, 1.0, 1.02)
-	_slot_tw.tween_callback(slot_done_cb)
-
-
-func _apply_slot_reel_visual(reel_i: int, syms: Array, sym_idx: int) -> void:
-	if reel_i < 0 or reel_i >= _slot_reel_imgs.size():
-		return
-	var sym: Dictionary = syms[clampi(sym_idx, 0, syms.size() - 1)]
-	var img: TextureRect = _slot_reel_imgs[reel_i]
-	if img != null and is_instance_valid(img):
-		img.texture = _load_slot_tex(str(sym["id"]))
-	var lbl: Label = _slot_reel_lbls[reel_i]
-	if lbl != null and is_instance_valid(lbl):
-		lbl.text = str(sym["name"])
+	fair.add_theme_font_size_override("font_size", 14)
+	fair.add_theme_color_override("font_color", Color("78350f"))
+	vb.add_child(fair)
+	card.add_child(vb)
+	_win_body.add_child(card)
 
 
 # --- Noticias -------------------------------------------------------------------------

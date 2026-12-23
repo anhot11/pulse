@@ -223,6 +223,7 @@ var _country_tick := 0.0
 var _outage_on := false
 var _outage_t := 0.0
 var _outage_check_t := 45.0
+var _slots_from_pc := false  # al salir de la tragaperras se vuelve al escritorio
 var _awake_set := "daily"  # conjunto que llevaba antes de ponerse el pijama
 var _bath_prev_set := "daily"  # conjunto que llevaba antes de ponerse el bañador para la ducha
 ## Inicio (primera partida): "" fuera de él; "origin", "pick", "grow", "done".
@@ -382,6 +383,7 @@ func _boot() -> void:
 	hud.enter_gym.connect(open_gym)
 	hud.enter_stargaze.connect(open_stargaze)
 	hud.slots_delta.connect(_on_slots_delta)
+	hud.slots_overlay.perk.connect(_on_slots_perk)
 	hud.dance_picked.connect(set_dance_style)
 	hud.gym_picked.connect(set_gym_style)
 	hud.gym_pulse.connect(_do_gym_pulse)
@@ -2171,10 +2173,28 @@ func open_slots(pack := "") -> void:
 		return
 	_set_mode("slots")
 	hud.hide_toast()
+	hud.slots_overlay.set_vip(bool(settings.get("casino_vip", false)))
 	hud.slots_overlay.open(sim.coins, pack)
 
 
-## Apuestas y premios de las dos tragaperras: solo monedas del juego, nunca dinero real.
+## Premios de club que no son dinero (tres cócteles, tres diamantes o tres lunas).
+func _on_slots_perk(kind: String) -> void:
+	match kind:
+		"drink":
+			sim.add("fun", 0.08)
+			sim.add("energy", 0.05)
+			hud.say("¡Bebida de la casa! Más energía y diversión", 2.2)
+		"vip":
+			settings["casino_vip"] = true
+			hud.say("¡Pase VIP! Sala privada y fichas de $500", 2.4)
+		"dj":
+			sim.add("fun", 0.12)
+			hud.say("¡Sesión exclusiva de DJ!", 2.2)
+	hud.update_state(sim)
+	save()
+
+
+## Apuestas y premios de la tragaperras: solo monedas del juego, nunca dinero real.
 func _on_slots_delta(delta_coins: int, msg: String) -> void:
 	if not CountriesConfig.app_enabled(sim.country_id, "slots"):
 		return
@@ -2214,8 +2234,12 @@ func close_immersive() -> void:
 		human.position = House.spot("living")
 		human.set_yaw(0.0)
 		cam.set_shot("full")
+	var back_to_pc: bool = mode == "slots" and _slots_from_pc
+	_slots_from_pc = false
 	_set_mode("main")
 	_fit_camera()
+	if back_to_pc:
+		open_pc()  # la web se abrió desde el PC: Salir vuelve al escritorio
 
 
 ## Atrás de Android: cierra lo que haya abierto; sin nada abierto, guarda y sale de la app.
@@ -2824,7 +2848,7 @@ func _on_pc_coins(amount: int, msg: String) -> void:
 
 
 func _on_pc_game(game_id: String) -> void:
-	if game_id != "gym" and not CountriesConfig.app_enabled(sim.country_id, "games"):
+	if game_id not in ["gym", "slots"] and not CountriesConfig.app_enabled(sim.country_id, "games"):
 		return
 	if game_id == "ball":
 		close_immersive()
@@ -2835,6 +2859,7 @@ func _on_pc_game(game_id: String) -> void:
 	elif game_id == "slots":
 		close_immersive()
 		open_slots()
+		_slots_from_pc = mode == "slots"
 	elif game_id == "gym":
 		close_immersive()
 		open_gym()

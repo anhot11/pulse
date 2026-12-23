@@ -68,9 +68,9 @@ const SHOP_ITEMS := [
 
 ## Menú de entrega rápida de la app ComidaYa (Celular Pulse).
 const COMIDAYA_ITEMS := [
-	{"id": "hotdog", "name": "Hot Dog", "price": 6, "hunger": 0.34, "fun": 0.05, "desc": "Salchicha a la plancha con mostaza y pan suave."},
-	{"id": "burguer", "name": "Burguer", "price": 9, "hunger": 0.48, "fun": 0.08, "desc": "Carne jugosa, queso fundido y pan brioche."},
-	{"id": "pan_arabe", "name": "Pan Árabe", "price": 8, "hunger": 0.40, "fun": 0.06, "desc": "Relleno calentito con salsa especial de la casa."},
+	{"id": "hotdog", "icon": "hotdog", "name": "Hot Dog", "price": 6, "hunger": 0.34, "fun": 0.05, "desc": "Salchicha a la plancha con mostaza y pan suave."},
+	{"id": "burguer", "icon": "burguer", "name": "Burguer", "price": 9, "hunger": 0.48, "fun": 0.08, "desc": "Carne jugosa, queso fundido y pan brioche."},
+	{"id": "pan_arabe", "icon": "pan_arabe", "name": "Pan Árabe", "price": 8, "hunger": 0.40, "fun": 0.06, "desc": "Relleno calentito con salsa especial de la casa."},
 ]
 
 ## Fondos reales de escritorio Windows XP (WallpaperEngine).

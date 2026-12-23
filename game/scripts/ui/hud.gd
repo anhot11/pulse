@@ -137,6 +137,12 @@ var _phone_overlay: Control
 var _phone_screen: String = "home"
 var _phone_clock_lbl: Label
 var _phone_coins_lbl: Label
+var _phone_frame: Panel
+var _phone_rim: Panel
+var _phone_wall: TextureRect
+var _phone_signal: Control
+var _phone_dock: PanelContainer
+var _phone_nav: Button
 var _phone_body: VBoxContainer
 var _phone_status_msg := ""
 var _phone_coins := 0
@@ -293,7 +299,6 @@ func _ready() -> void:
 	pc_overlay.apply_wallpaper.connect(func(id: String) -> void: apply_wallpaper.emit(id))
 	pc_overlay.decor_action.connect(func(op: String, id: String) -> void: decor_action.emit(op, id))
 	pc_overlay.launch_game.connect(func(id: String) -> void: pc_game.emit(id))
-	pc_overlay.slot_result.connect(func(d: int, msg: String) -> void: slots_delta.emit(d, msg))
 	pc_overlay.earned_coins.connect(func(amount: int, msg: String) -> void: pc_coins.emit(amount, msg))
 	pc_overlay.closed.connect(func() -> void: immersive_closed.emit())
 	root.add_child(pc_overlay)
@@ -2088,34 +2093,36 @@ func flash_gym_miss() -> void:
 
 func _build_phone_button(top_inset: float) -> Button:
 	var b := Button.new()
-	b.text = "📱"
+	b.icon = load("res://assets/ui/icons/phone.png")
+	b.expand_icon = true
+	b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	b.tooltip_text = "Celular Pulse"
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(62, 68)
+	b.custom_minimum_size = Vector2(68, 68)
 	b.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	b.offset_right = -18
-	b.offset_left = -80
+	b.offset_left = -86
 	b.offset_top = 86 + top_inset
 	b.offset_bottom = 154 + top_inset
-	b.add_theme_font_size_override("font_size", 30)
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.11, 0.14, 0.22, 0.90)
-	sb.border_color = Color("38bdf8")
-	sb.set_border_width_all(3)
-	sb.set_corner_radius_all(18)
-	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.35)
-	sb.shadow_size = 8
-	sb.shadow_offset = Vector2(0, 4)
+	sb.bg_color = Color(1.0, 0.985, 0.965, 0.94)
+	sb.set_corner_radius_all(60)
+	sb.set_content_margin_all(12)
+	sb.shadow_color = Color(0.35, 0.2, 0.12, 0.22)
+	sb.shadow_size = 6
+	sb.shadow_offset = Vector2(0, 3)
 	for st: String in ["normal", "hover", "focus"]:
 		b.add_theme_stylebox_override(st, sb)
 	var sb_p := sb.duplicate() as StyleBoxFlat
-	sb_p.bg_color = Color("1e293b")
+	sb_p.bg_color = Color("f3e6dc")
 	b.add_theme_stylebox_override("pressed", sb_p)
 	b.pressed.connect(func() -> void: open_phone(true))
 	b.visible = false
 	return b
 
 
+## Celular tipo smartphone real: fondo de pantalla, barra de estado, rejilla de apps y dock.
+## Abajo, un único botón: apagar en el inicio y flecha atrás dentro de una app.
 func _build_phone_overlay() -> Control:
 	var shade := ColorRect.new()
 	shade.color = Color(0.04, 0.06, 0.12, 0.55)
@@ -2124,57 +2131,66 @@ func _build_phone_overlay() -> Control:
 	shade.gui_input.connect(func(e: InputEvent) -> void:
 		if e is InputEventMouseButton and (e as InputEventMouseButton).pressed:
 			open_phone(false))
+	shade.resized.connect(_fit_phone)
 
-	var bezel := PanelContainer.new()
-	bezel.set_anchors_preset(Control.PRESET_CENTER)
-	bezel.custom_minimum_size = Vector2(400, 620)
-	bezel.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	bezel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	# El marco recorta el fondo con sus esquinas redondeadas.
+	_phone_frame = Panel.new()
 	var bsb := StyleBoxFlat.new()
-	bsb.bg_color = Color("0f172a")
-	bsb.border_color = Color("475569")
-	bsb.set_border_width_all(6)
-	bsb.set_corner_radius_all(38)
-	bsb.shadow_color = Color(0.0, 0.0, 0.0, 0.55)
-	bsb.shadow_size = 24
-	bsb.set_content_margin_all(14)
-	bezel.add_theme_stylebox_override("panel", bsb)
-	bezel.mouse_filter = Control.MOUSE_FILTER_STOP
-	shade.add_child(bezel)
+	bsb.bg_color = Color("0b1020")
+	bsb.set_corner_radius_all(54)
+	_phone_frame.add_theme_stylebox_override("panel", bsb)
+	_phone_frame.clip_children = CanvasItem.CLIP_CHILDREN_AND_DRAW
+	_phone_frame.mouse_filter = Control.MOUSE_FILTER_STOP
+	shade.add_child(_phone_frame)
+	_phone_wall = TextureRect.new()
+	_phone_wall.texture = load("res://assets/wallpapers/win11_abstract.jpg")
+	_phone_wall.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_phone_wall.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_phone_wall.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_phone_frame.add_child(_phone_wall)
+	_phone_wall.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# Borde del teléfono, fuera del recorte para que se vea entero.
+	_phone_rim = Panel.new()
+	var rsb := StyleBoxFlat.new()
+	rsb.draw_center = false
+	rsb.border_color = Color("111318")
+	rsb.set_border_width_all(9)
+	rsb.set_corner_radius_all(58)
+	rsb.shadow_color = Color(0.0, 0.0, 0.0, 0.4)
+	rsb.shadow_size = 20
+	_phone_rim.add_theme_stylebox_override("panel", rsb)
+	_phone_rim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	shade.add_child(_phone_rim)
 
+	var pad := MarginContainer.new()
+	for side: String in ["left", "right"]:
+		pad.add_theme_constant_override("margin_" + side, 22)
+	pad.add_theme_constant_override("margin_top", 20)
+	pad.add_theme_constant_override("margin_bottom", 16)
+	_phone_frame.add_child(pad)
+	pad.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 10)
-	bezel.add_child(col)
+	col.add_theme_constant_override("separation", 12)
+	pad.add_child(col)
 
-	# Barra superior tipo smartphone: hora, notch y batería.
+	# Barra de estado: hora a la izquierda; cobertura, wifi y batería a la derecha.
 	var status := HBoxContainer.new()
+	status.custom_minimum_size.y = 32
 	_phone_clock_lbl = Label.new()
-	_phone_clock_lbl.add_theme_font_size_override("font_size", 18)
+	_phone_clock_lbl.add_theme_font_size_override("font_size", 22)
 	_phone_clock_lbl.add_theme_color_override("font_color", Color.WHITE)
 	_phone_clock_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	status.add_child(_phone_clock_lbl)
-
-	var notch := ColorRect.new()
-	notch.color = Color("020617")
-	notch.custom_minimum_size = Vector2(96, 16)
-	notch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	status.add_child(notch)
-
-	var right_s := HBoxContainer.new()
-	right_s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	right_s.alignment = BoxContainer.ALIGNMENT_END
-	var bat := Label.new()
-	bat.text = "5G  ▮94%"
-	bat.add_theme_font_size_override("font_size", 16)
-	bat.add_theme_color_override("font_color", Color("86efac"))
-	right_s.add_child(bat)
-	status.add_child(right_s)
+	_phone_signal = Control.new()
+	_phone_signal.custom_minimum_size = Vector2(112, 28)
+	_phone_signal.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_phone_signal.draw.connect(_draw_phone_signal)
+	status.add_child(_phone_signal)
 	col.add_child(status)
 
-	# Monedas actuales dentro del celular.
 	_phone_coins_lbl = Label.new()
 	_phone_coins_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_phone_coins_lbl.add_theme_font_size_override("font_size", 19)
+	_phone_coins_lbl.add_theme_font_size_override("font_size", 20)
 	_phone_coins_lbl.add_theme_color_override("font_color", Color("fde047"))
 	col.add_child(_phone_coins_lbl)
 
@@ -2183,26 +2199,138 @@ func _build_phone_overlay() -> Control:
 	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_phone_body = VBoxContainer.new()
 	_phone_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_phone_body.add_theme_constant_override("separation", 12)
+	_phone_body.add_theme_constant_override("separation", 14)
 	sc.add_child(_phone_body)
 	col.add_child(sc)
 
-	# Barra inferior con botón Inicio / Cerrar.
-	var foot := HBoxContainer.new()
-	foot.alignment = BoxContainer.ALIGNMENT_CENTER
-	foot.add_theme_constant_override("separation", 10)
-	var home_b := UiKit.chip("Inicio", false, func() -> void:
-		_phone_screen = "home"
-		_phone_status_msg = ""
-		_fill_phone())
-	home_b.add_theme_font_size_override("font_size", 18)
-	var close_b := UiKit.chip("Cerrar", true, func() -> void: open_phone(false), Color("ef4444"))
-	close_b.add_theme_font_size_override("font_size", 18)
-	foot.add_child(home_b)
-	foot.add_child(close_b)
-	col.add_child(foot)
+	_phone_dock = PanelContainer.new()
+	var dsb := StyleBoxFlat.new()
+	dsb.bg_color = Color(1.0, 1.0, 1.0, 0.26)
+	dsb.set_corner_radius_all(34)
+	dsb.set_content_margin_all(12)
+	_phone_dock.add_theme_stylebox_override("panel", dsb)
+	col.add_child(_phone_dock)
 
+	_phone_nav = Button.new()
+	_phone_nav.flat = true
+	_phone_nav.focus_mode = Control.FOCUS_NONE
+	_phone_nav.custom_minimum_size = Vector2(UiKit.touch_min, 64)
+	_phone_nav.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_phone_nav.draw.connect(_draw_phone_nav)
+	_phone_nav.pressed.connect(_on_phone_nav)
+	col.add_child(_phone_nav)
 	return shade
+
+
+## Tamaño del teléfono: proporción de móvil en vertical y todo el alto útil en horizontal.
+func _fit_phone() -> void:
+	if _phone_frame == null or _phone_overlay == null:
+		return
+	var area := _phone_overlay.size
+	var h := minf(area.y - 70.0, 1040.0)
+	var sz := Vector2(minf(area.x - 60.0, maxf(h * 0.5, 480.0)), h)
+	var at := (area - sz) * 0.5
+	_phone_frame.size = sz
+	_phone_frame.position = at
+	_phone_rim.size = sz + Vector2(12.0, 12.0)
+	_phone_rim.position = at - Vector2(6.0, 6.0)
+
+
+func _draw_phone_signal() -> void:
+	var c := Color.WHITE
+	var y := 23.0
+	for i in 4:
+		var bh := 6.0 + 4.0 * float(i)
+		var on := i < (1 if _outage_on else 3)
+		_phone_signal.draw_rect(Rect2(float(i) * 7.0, y - bh, 5.0, bh), c if on else Color(c, 0.35))
+	var w := Vector2(48.0, y - 2.0)
+	for i in 3:
+		_phone_signal.draw_arc(w, 4.0 + 5.5 * float(i), -PI * 0.75, -PI * 0.25, 10, Color(c, 0.35 if _outage_on else 1.0), 3.2, true)
+	_phone_signal.draw_rect(Rect2(70.0, 8.0, 34.0, 16.0), c, false, 2.0)
+	_phone_signal.draw_rect(Rect2(73.0, 11.0, 24.0, 10.0), Color("ffd23f"))
+	_phone_signal.draw_rect(Rect2(105.0, 13.0, 3.0, 6.0), c)
+
+
+## Icono dibujado: apagado en la pantalla de inicio, flecha atrás dentro de una app.
+func _draw_phone_nav() -> void:
+	var c := _phone_nav.size * 0.5
+	_phone_nav.draw_circle(c, 29.0, Color(0.0, 0.0, 0.0, 0.42))
+	if _phone_screen == "home":
+		var red := Color("ff6b5e")
+		_phone_nav.draw_arc(c, 13.0, -PI * 0.5 + 0.62, PI * 1.5 - 0.62, 28, red, 4.2, true)
+		_phone_nav.draw_line(c + Vector2(0.0, -17.0), c + Vector2(0.0, -3.0), red, 4.2, true)
+	else:
+		_phone_nav.draw_polyline(PackedVector2Array([c + Vector2(0.0, -12.0), c + Vector2(-12.0, 0.0), c + Vector2(0.0, 12.0)]), Color.WHITE, 4.2, true)
+		_phone_nav.draw_line(c + Vector2(-11.0, 0.0), c + Vector2(14.0, 0.0), Color.WHITE, 4.2, true)
+
+
+func _on_phone_nav() -> void:
+	Sfx.play("click_soft")
+	if _phone_screen == "home":
+		open_phone(false)
+	else:
+		_open_phone_app("home")
+
+
+func _open_phone_app(screen: String) -> void:
+	_phone_screen = screen
+	_phone_status_msg = ""
+	_refresh_phone_header()
+	_fill_phone()
+
+
+## Icono de app: baldosa redondeada con su nombre. zoom > 1 amplía el dibujo del icono.
+func _phone_app(label_txt: String, tex: Texture2D, bg: Color, action: Callable, zoom := 1.0, margin := 14.0) -> Button:
+	var b := Button.new()
+	b.flat = true
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(98, 128)
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var vb := VBoxContainer.new()
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	vb.add_theme_constant_override("separation", 5)
+	b.add_child(vb)
+	vb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var tile := Panel.new()
+	tile.custom_minimum_size = Vector2(88, 88)
+	tile.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	tile.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tile.clip_contents = true
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.set_corner_radius_all(22)
+	tile.add_theme_stylebox_override("panel", sb)
+	vb.add_child(tile)
+	var ic := TextureRect.new()
+	ic.texture = tex
+	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var side := (88.0 - margin * 2.0) * zoom
+	ic.size = Vector2(side, side)
+	ic.position = Vector2.ONE * (88.0 - side) * 0.5
+	tile.add_child(ic)
+	var l := Label.new()
+	l.text = label_txt
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.clip_text = true
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	l.add_theme_font_size_override("font_size", 17)
+	l.add_theme_color_override("font_color", Color.WHITE)
+	l.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.6))
+	vb.add_child(l)
+	b.pressed.connect(func() -> void:
+		Sfx.play("click_soft")
+		action.call())
+	return b
+
+
+## App del celular que abre un panel del juego.
+func _phone_shortcut(opener: Callable) -> Callable:
+	return func() -> void:
+		open_phone(false)
+		opener.call(true)
 
 
 func set_phone_unlocked(on: bool) -> void:
@@ -2285,10 +2413,8 @@ func open_phone(on: bool) -> void:
 		open_gestures(false)
 		open_quests(false)
 		settings_panel.visible = false
-		_phone_screen = "home"
-		_phone_status_msg = ""
-		_refresh_phone_header()
-		_fill_phone()
+		_open_phone_app("home")
+		_fit_phone()
 		Sfx.play("click_soft")
 
 
@@ -2320,113 +2446,46 @@ func _fill_phone() -> void:
 	if _phone_body == null:
 		return
 	UiKit.clear(_phone_body)
-	if _phone_screen == "comidaya":
-		_fill_phone_comidaya()
-	elif _phone_screen == "health":
-		_fill_phone_health()
-	else:
+	var home := _phone_screen not in ["comidaya", "health"]
+	if home:
+		_phone_screen = "home"
+	_phone_wall.visible = home
+	_phone_dock.visible = home
+	_phone_coins_lbl.visible = _phone_screen == "comidaya"
+	_phone_signal.queue_redraw()
+	_phone_nav.queue_redraw()
+	if home:
 		_fill_phone_home()
+	elif _phone_screen == "comidaya":
+		_fill_phone_comidaya()
+	else:
+		_fill_phone_health()
 
 
 func _fill_phone_home() -> void:
-	var welcome := Label.new()
-	welcome.text = "Pulse OS · Inicio"
-	welcome.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	welcome.add_theme_font_size_override("font_size", 22)
-	welcome.add_theme_color_override("font_color", Color("e2e8f0"))
-	_phone_body.add_child(welcome)
 	if _outage_on:
 		var ob := Label.new()
-		ob.text = "⚡ Corte breve de energía / señal"
+		ob.text = "Corte breve de energía / señal"
 		ob.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		ob.add_theme_font_size_override("font_size", 15)
+		ob.add_theme_font_size_override("font_size", 17)
 		ob.add_theme_color_override("font_color", Color("fde047"))
 		_phone_body.add_child(ob)
-
-	var delivery_ok: bool = CountriesConfig.app_enabled(_country_id, "phone_comidaya")
-	var card := PanelContainer.new()
-	var csb := StyleBoxFlat.new()
-	csb.bg_color = Color("ea580c") if delivery_ok else Color("334155")
-	csb.border_color = Color("fed7aa") if delivery_ok else Color("64748b")
-	csb.set_border_width_all(3)
-	csb.set_corner_radius_all(24)
-	csb.set_content_margin_all(18)
-	card.add_theme_stylebox_override("panel", csb)
-	var vb := VBoxContainer.new()
-	vb.alignment = BoxContainer.ALIGNMENT_CENTER
-	vb.add_theme_constant_override("separation", 6)
-	var ic := TextureRect.new()
-	ic.texture = Catalog.icon("pizza")
-	ic.custom_minimum_size = Vector2(76, 76)
-	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	ic.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	ic.modulate.a = 1.0 if delivery_ok else 0.45
-	vb.add_child(ic)
-	var app_lbl := Label.new()
-	app_lbl.text = "ComidaYa"
-	app_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	app_lbl.add_theme_font_size_override("font_size", 26)
-	app_lbl.add_theme_color_override("font_color", Color.WHITE)
-	vb.add_child(app_lbl)
-	var sub := Label.new()
-	sub.text = "Entrega instantánea a domicilio" if delivery_ok else "No disponible en esta zona"
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub.add_theme_font_size_override("font_size", 16)
-	sub.add_theme_color_override("font_color", Color("ffedd5") if delivery_ok else Color("cbd5e1"))
-	vb.add_child(sub)
-	var open_b := UiKit.chip("Abrir ComidaYa" if delivery_ok else "Sin cobertura", delivery_ok, func() -> void:
-		if not delivery_ok:
-			return
-		Sfx.play("click_soft")
-		_phone_screen = "comidaya"
-		_phone_status_msg = ""
-		_fill_phone(), Color("16a34a"))
-	open_b.disabled = not delivery_ok
-	open_b.add_theme_font_size_override("font_size", 20)
-	vb.add_child(open_b)
-	card.add_child(vb)
-	_phone_body.add_child(card)
-
-	var hcard := PanelContainer.new()
-	var hsb := StyleBoxFlat.new()
-	hsb.bg_color = Color("0f766e")
-	hsb.border_color = Color("99f6e4")
-	hsb.set_border_width_all(3)
-	hsb.set_corner_radius_all(24)
-	hsb.set_content_margin_all(18)
-	hcard.add_theme_stylebox_override("panel", hsb)
-	var hvb := VBoxContainer.new()
-	hvb.alignment = BoxContainer.ALIGNMENT_CENTER
-	hvb.add_theme_constant_override("separation", 6)
-	var hic := TextureRect.new()
-	hic.texture = Catalog.icon("stats")
-	hic.custom_minimum_size = Vector2(72, 72)
-	hic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	hic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	hic.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	hvb.add_child(hic)
-	var happ_lbl := Label.new()
-	happ_lbl.text = "Salud & Gym"
-	happ_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	happ_lbl.add_theme_font_size_override("font_size", 26)
-	happ_lbl.add_theme_color_override("font_color", Color.WHITE)
-	hvb.add_child(happ_lbl)
-	var hsub := Label.new()
-	hsub.text = "Peso, IMC, salud y reps de gym"
-	hsub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hsub.add_theme_font_size_override("font_size", 16)
-	hsub.add_theme_color_override("font_color", Color("ccfbf1"))
-	hvb.add_child(hsub)
-	var hopen_b := UiKit.chip("Abrir Salud & Gym", true, func() -> void:
-		Sfx.play("click_soft")
-		_phone_screen = "health"
-		_phone_status_msg = ""
-		_fill_phone(), Color("0284c7"))
-	hopen_b.add_theme_font_size_override("font_size", 20)
-	hvb.add_child(hopen_b)
-	hcard.add_child(hvb)
-	_phone_body.add_child(hcard)
+	var gr := UiKit.grid(4)
+	# Como en el PC: una app sin servicio en la zona no aparece.
+	if CountriesConfig.app_enabled(_country_id, "phone_comidaya"):
+		gr.add_child(_phone_app("ComidaYa", load("res://assets/ui/icons/comidaya.png"), Color.TRANSPARENT,
+			func() -> void: _open_phone_app("comidaya"), 1.0, 0.0))
+	gr.add_child(_phone_app("Salud", load("res://assets/ui/xp_icons/health.png"), Color("fff5f5"),
+		func() -> void: _open_phone_app("health"), 1.5, 0.0))
+	gr.add_child(_phone_app("Objetivos", Catalog.icon("star"), Color("6d4bd8"), _phone_shortcut(open_quests)))
+	gr.add_child(_phone_app("Clima", Catalog.icon("sun"), Color("3d8bf2"), _phone_shortcut(open_weather)))
+	_phone_body.add_child(gr)
+	UiKit.clear(_phone_dock)
+	var dock := HBoxContainer.new()
+	dock.add_child(_phone_app("Estados", Catalog.icon("stats"), Color("ffffff"), _phone_shortcut(open_stats)))
+	dock.add_child(_phone_app("Gestos", Catalog.icon("ball"), Color("35c06a"), _phone_shortcut(open_gestures)))
+	dock.add_child(_phone_app("Ajustes", Catalog.icon("gear"), Color("c9ced6"), _phone_shortcut(open_settings)))
+	_phone_dock.add_child(dock)
 
 
 func _fill_phone_health() -> void:
@@ -2611,12 +2670,12 @@ func _phone_bar(norm_val: float, fill_col: Color) -> ProgressBar:
 func _fill_phone_comidaya() -> void:
 	var head := PanelContainer.new()
 	var hsb := StyleBoxFlat.new()
-	hsb.bg_color = Color("ea580c")
+	hsb.bg_color = Color("fa0050")
 	hsb.set_corner_radius_all(14)
 	hsb.set_content_margin_all(10)
 	head.add_theme_stylebox_override("panel", hsb)
 	var ht := Label.new()
-	ht.text = "🍔  ComidaYa · Express"
+	ht.text = "ComidaYa · Express"
 	ht.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	ht.add_theme_font_size_override("font_size", 23)
 	ht.add_theme_color_override("font_color", Color.WHITE)
@@ -2668,6 +2727,13 @@ func _fill_phone_comidaya() -> void:
 		var vb := VBoxContainer.new()
 		vb.add_theme_constant_override("separation", 4)
 		var top_line := HBoxContainer.new()
+		top_line.add_theme_constant_override("separation", 12)
+		var pic := TextureRect.new()
+		pic.texture = Catalog.icon(str(item["icon"]))
+		pic.custom_minimum_size = Vector2(76, 76)
+		pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		top_line.add_child(pic)
 		var nl := Label.new()
 		nl.text = fname
 		nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
