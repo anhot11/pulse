@@ -683,6 +683,13 @@ func _check_patio_and_living() -> void:
 		_fail("la barra superior de stats del gym no es visible")
 	main.hud.flash_gym_miss()
 	await _shot("03b2_patio_gym")
+	# Ejercicios con equipo: barra a la espalda, dominadas, mancuernas y saco.
+	for style: String in ["squat", "pullup", "curl", "bag"]:
+		main.set_gym_style(style)
+		await _wait(1.6)
+		if main.human.is_clip_playing():
+			_fail("el ejercicio %s usa un clip genérico en vez del equipo" % style)
+		await _shot("03b2_gym_%s" % style)
 	main.close_immersive()
 	main.open_stargaze()
 	main.house.trigger_sky_event("rocket")

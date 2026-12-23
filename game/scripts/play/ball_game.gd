@@ -55,6 +55,7 @@ void fragment() {
 }
 """
 
+var _x_limit := X_LIMIT  # pared invisible: nunca más allá del borde visible
 var active := false
 var waiting := true
 var score := 0
@@ -141,11 +142,12 @@ func _process(delta: float) -> void:
 		return
 	var dt := minf(delta, 0.05)
 	_t += dt
+	_fit_limit()
 	if active and waiting:
 		pos.y = START_Y + sin(_t * 3.0) * 0.05
 	elif active:
 		_integrate(dt)
-		if absf(pos.x) > X_LIMIT:
+		if absf(pos.x) > _x_limit:
 			_bounce_wall()
 		if pos.y > CEILING and vel.y > 0.0:
 			pos.y = CEILING
@@ -170,7 +172,7 @@ func _process(delta: float) -> void:
 		# Tras fallar, la pelota sigue botando un poco en el suelo.
 		vel.y -= GRAVITY * dt
 		pos += vel * dt
-		if absf(pos.x) > X_LIMIT:
+		if absf(pos.x) > _x_limit:
 			_bounce_wall()
 		if pos.y < RADIUS:
 			pos.y = RADIUS
@@ -189,6 +191,20 @@ func _process(delta: float) -> void:
 	_sync()
 
 
+## En vertical la pantalla enseña menos patio: la pared se acerca para no perder la pelota.
+func _fit_limit() -> void:
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	var depth := cam.global_position.z - (global_position.z + Z)
+	if depth <= 0.1:
+		return
+	var size := get_viewport().get_visible_rect().size
+	var right := cam.project_position(Vector2(size.x, size.y * 0.5), depth).x - global_position.x
+	var left := cam.project_position(Vector2(0.0, size.y * 0.5), depth).x - global_position.x
+	_x_limit = clampf(minf(right, -left) - RADIUS, 0.3, X_LIMIT)
+
+
 ## Gravedad, rozamiento del aire y efecto Magnus (el giro curva la trayectoria).
 func _integrate(dt: float) -> void:
 	vel.y -= GRAVITY * dt
@@ -201,7 +217,7 @@ func _integrate(dt: float) -> void:
 ## y el roce convierte parte de la velocidad vertical en giro.
 func _bounce_wall() -> void:
 	var side := signf(pos.x)
-	pos.x = side * X_LIMIT
+	pos.x = side * _x_limit
 	var impact := absf(vel.x)
 	if vel.x * side > 0.0:
 		vel.x = -vel.x * WALL_RESTITUTION

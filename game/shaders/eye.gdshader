@@ -84,20 +84,20 @@ void fragment() {
 	vec3 h1 = vv + k1;
 	h1 *= inversesqrt(max(dot(h1, h1), 1e-8));
 	float nh1 = clamp(dot(vn, h1), 0.0, 1.0);
-	float g_soft = pow(max(nh1, 1e-5), 32.0);
-	float glint1 = (smoothstep(0.968, 0.990, nh1) * 0.72 + g_soft * 0.28) * cornea * (1.0 - lid * 0.38);
+	float g_soft = pow(max(nh1, 1e-5), 96.0);
+	float glint1 = (smoothstep(0.988, 0.996, nh1) * 0.88 + g_soft * 0.12) * cornea * (1.0 - lid * 0.38);
 
 	vec3 k2 = vec3(0.42, -0.34, 0.84);
 	k2 *= inversesqrt(max(dot(k2, k2), 1e-8));
 	vec3 h2 = vv + k2;
 	h2 *= inversesqrt(max(dot(h2, h2), 1e-8));
 	float nh2 = clamp(dot(vn, h2), 0.0, 1.0);
-	float glint2 = smoothstep(0.991, 0.9965, nh2) * cornea;
+	float glint2 = smoothstep(0.9960, 0.9985, nh2) * cornea;
 
 	vec3 glint_col = vec3(0.98, 0.97, 0.95);
 	c += glint_col * (glint1 * 0.22 + glint2 * 0.16);
 	ALBEDO = clamp(c, vec3(0.0), vec3(0.95));
-	EMISSION = clamp(glint_col * (glint1 * 0.38 + glint2 * 0.50), vec3(0.0), vec3(0.75));
+	EMISSION = clamp(glint_col * (glint1 * 0.20 + glint2 * 0.14), vec3(0.0), vec3(0.3));
 	ROUGHNESS = mix(0.26, 0.05, cornea);
 	SPECULAR = mix(0.44, 0.78, cornea);
 }

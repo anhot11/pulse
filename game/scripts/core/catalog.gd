@@ -60,10 +60,10 @@ const SHOP_ITEMS := [
 	{"id": "tel_pulse_pro", "name": "Pulse Phone Pro", "category": "telefono", "price": 85, "desc": "Cámara de retrato y acabado metálico."},
 	{"id": "celular_pulse", "name": "Celular Pulse", "category": "telefono", "price": 35, "desc": "Activa tu celular en el HUD con la app ComidaYa."},
 	{"id": "gym_pass", "name": "Pase Gym Patio", "category": "mueble", "price": 40, "desc": "Desbloquea el Gym exterior en el patio."},
-	{"id": "mueble_sillon", "name": "Sillón lounge", "category": "mueble", "price": 60, "desc": "Cojín mullido para ver la tele."},
-	{"id": "mueble_estante", "name": "Estantería nórdica", "category": "mueble", "price": 40, "desc": "Madera clara con tres baldas."},
+	{"id": "mueble_sillon", "name": "Sillón lounge", "category": "mueble", "price": 60, "desc": "Cojín mullido para el rincón de la cocina."},
+	{"id": "mueble_estante", "name": "Estantería nórdica", "category": "mueble", "price": 40, "desc": "Madera clara con tres baldas, sobre el escritorio."},
 	{"id": "deco_lampara", "name": "Lámpara cálida", "category": "deco", "price": 20, "desc": "Luz acogedora para el escritorio."},
-	{"id": "deco_cuadro", "name": "Cuadro botánico", "category": "deco", "price": 18, "desc": "Ilustración minimalista en verde."},
+	{"id": "deco_cuadro", "name": "Cuadro botánico", "category": "deco", "price": 18, "desc": "Ilustración minimalista en verde para la Sala."},
 ]
 
 ## Menú de entrega rápida de la app ComidaYa (Celular Pulse).
@@ -111,6 +111,12 @@ const PLANT_HARVEST := {"daisy": 12, "herb": 15, "tulip": 18}
 const PLANT_RIPE_STAGE := 3
 ## Segundos reales para avanzar una etapa tras regar la planta.
 const PLANT_STAGE_SECONDS := 35.0
+## Segundos que ahorra cada nivel de Jardinería por encima del 1.
+const PLANT_SECONDS_PER_LEVEL := 3.0
+
+
+static func plant_stage_seconds(gardening_level: int) -> float:
+	return PLANT_STAGE_SECONDS - PLANT_SECONDS_PER_LEVEL * float(clampi(gardening_level, 1, Biosim.SKILL_MAX_LEVEL) - 1)
 
 
 ## Decoración opcional movida al catálogo para mantener la casa despejada por defecto.
@@ -147,6 +153,21 @@ const SKILL_INFO: Dictionary = {
 	"fitness": {"label": "Físico", "icon": "bolt", "color": Color("3fb8f5")},
 	"gardening": {"label": "Jardinería", "icon": "drop", "color": Color("6fd078")},
 }
+
+
+## Ventaja concreta de una habilidad a un nivel dado, con las mismas cifras que aplica el juego.
+static func skill_perk_text(skill_id: String, level: int) -> String:
+	var v: float = Biosim.skill_perk_at(skill_id, level)
+	match skill_id:
+		"work":
+			return "+%d%% de monedas en la PC" % roundi(v * 100.0)
+		"cooking":
+			return "+%d%% de saciedad y diversión al comer en casa" % roundi(v * 100.0)
+		"fitness":
+			return "-%d%% de cansancio por repetición y al bailar" % roundi(v * 100.0)
+		"gardening":
+			return "+$%d por cosecha y brotes en %d s" % [roundi(v), roundi(plant_stage_seconds(level))]
+	return ""
 
 
 static func decor_by_id(id: String) -> Dictionary:
@@ -208,14 +229,65 @@ static func comidaya_item(id: String) -> Dictionary:
 	return {}
 
 
-## Misiones del día: se reinician solas al cambiar la fecha del dispositivo y la recompensa
-## se cobra automáticamente al completarlas (ver main.quest_progress).
+## Misiones del día: se reinician solas al llegar una fecha nueva y la recompensa se cobra
+## automáticamente al completarlas (ver main.quest_progress). Cada día hay DAILY_COUNT:
+## primero las fijas que se pueden hacer en el país (`needs`) y el resto rotan (`rotate`).
+const DAILY_COUNT := 5
 const DAILY_QUESTS := [
 	{"id": "ball_5", "name": "5 toques de pelota", "goal": 5, "reward": 10, "icon": "ball"},
 	{"id": "harvest_1", "name": "Cosecha 1 planta", "goal": 1, "reward": 15, "icon": "drop"},
-	{"id": "gym_3", "name": "3 reps en el Gym", "goal": 3, "reward": 10, "icon": "bolt"},
-	{"id": "slot_win", "name": "Gana en Tragaperras", "goal": 1, "reward": 20, "icon": "coin"},
+	{"id": "gym_3", "name": "3 reps en el Gym", "goal": 3, "reward": 10, "icon": "bolt", "needs": "gym"},
+	{"id": "slot_win", "name": "Gana en Tragaperras", "goal": 1, "reward": 20, "icon": "coin", "needs": "slots"},
+	{"id": "cook_1", "name": "Come algo en la cocina", "goal": 1, "reward": 8, "icon": "apple", "rotate": true},
+	{"id": "dance_3", "name": "Baila 24 segundos", "goal": 3, "reward": 10, "icon": "star", "rotate": true},
+	{"id": "water_2", "name": "Riega 2 veces", "goal": 2, "reward": 8, "icon": "drop", "rotate": true},
+	{"id": "tv_1", "name": "Ve la tele en la Sala", "goal": 1, "reward": 5, "icon": "moon", "rotate": true},
+	{"id": "pc_2", "name": "2 premios en juegos de la PC", "goal": 2, "reward": 10, "icon": "bolt", "rotate": true},
+	{"id": "mirror_1", "name": "Arréglate en el espejo", "goal": 1, "reward": 5, "icon": "glasses", "rotate": true},
 ]
+
+
+## ¿Se puede cumplir en ese país lo que pide `needs`? ("" = siempre).
+static func need_available(needs: String, country_id: String, gym_unlocked: bool) -> bool:
+	match needs:
+		"slots":
+			return CountriesConfig.app_enabled(country_id, "slots")
+		"shop":
+			return CountriesConfig.app_enabled(country_id, "shop")
+		"gym":
+			return gym_unlocked or (CountriesConfig.app_enabled(country_id, "shop") and CountriesConfig.shop_allowed(country_id, "gym_pass"))
+	return true
+
+
+## Misiones de la fecha `day` (AAAA-MM-DD) en ese país: siempre las mismas para el mismo día.
+static func daily_quests_for(country_id: String, gym_unlocked: bool, day: String) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var rotating: Array[Dictionary] = []
+	for q: Dictionary in DAILY_QUESTS:
+		if bool(q.get("rotate", false)):
+			rotating.append(q)
+		elif need_available(str(q.get("needs", "")), country_id, gym_unlocked):
+			out.append(q)
+	var first: int = int(Time.get_unix_time_from_datetime_string(day + "T00:00:00") / 86400) if is_day(day) else 0
+	var left: int = clampi(DAILY_COUNT - out.size(), 0, rotating.size())
+	for i in left:
+		out.append(rotating[posmod(first * left + i, rotating.size())])
+	return out
+
+
+static func is_day(day: String) -> bool:
+	return day.length() == 10 and day[4] == "-" and day[7] == "-" \
+			and day.substr(0, 4).is_valid_int() and day.substr(5, 2).is_valid_int() and day.substr(8, 2).is_valid_int()
+
+
+## Estado de misiones {day, progress, claimed} para la fecha `today`. Solo empieza de cero con
+## una fecha POSTERIOR a la última vista: atrasar el reloj (o adelantarlo y volver) no permite
+## cobrar dos veces el mismo día.
+static func quest_state_for(saved: Dictionary, today: String) -> Dictionary:
+	var day: String = str(saved.get("day", ""))
+	if is_day(day) and today <= day and saved.get("progress", null) is Dictionary and saved.get("claimed", null) is Dictionary:
+		return saved
+	return {"day": today, "progress": {}, "claimed": {}}
 
 
 static func quest(id: String) -> Dictionary:

@@ -19,8 +19,10 @@ func _init(p_icon: Texture2D, p_color: Color, p_label: String) -> void:
 
 
 func _process(delta: float) -> void:
+	if not is_visible_in_tree():
+		return  # con el panel de Estados cerrado no cuesta nada
 	_t += delta
-	_shown = lerpf(_shown, value, clampf(delta * 6.0, 0.0, 1.0))
+	_shown = lerpf(_shown, value, 1.0 - exp(-delta * 6.0))
 	queue_redraw()
 
 

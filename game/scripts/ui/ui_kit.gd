@@ -10,7 +10,15 @@ const CORAL := Color("ff7a59")
 const MUTED := Color("8a7670")
 const CHIP_OFF := Color("f3e6dc")
 
+## Lienzo base del proyecto; en horizontal se gira para que todo conserve su tamaño real
+## (con la base vertical un móvil tumbado reduce la interfaz a algo más de la mitad).
+const CANVAS := Vector2i(720, 1280)
+## Tamaño táctil mínimo recomendado en Android, en dp.
+const TOUCH_DP := 48.0
+
 static var _font: FontVariation
+## Lado mínimo de un botón, en unidades del lienzo (lo calcula el HUD para cada pantalla).
+static var touch_min := 48.0
 
 
 ## Nunito con peso 800 (la misma en toda la interfaz).
@@ -21,6 +29,33 @@ static func font() -> FontVariation:
 		var ts := TextServerManager.get_primary_interface()
 		_font.variation_opentype = {ts.name_to_tag("wght"): 800}
 	return _font
+
+
+## Ajusta el lienzo a la orientación de la ventana. keep_base: conserva la base vertical (PC,
+## TV, tragaperras y hospital están maquetados para ella).
+static func sync_canvas(w: Window, keep_base := false) -> void:
+	if w == null:
+		return
+	var base := CANVAS
+	if w.size.x > w.size.y and not keep_base:
+		base = Vector2i(CANVAS.y, CANVAS.x)
+	if w.content_scale_size != base:
+		w.content_scale_size = base
+
+
+## Unidades de lienzo que ocupan 48 dp en esta pantalla. En escritorio se supone un móvil de
+## 360 dp de ancho, el caso más exigente.
+static func touch_size(w: Window) -> float:
+	if w == null or w.size.x <= 0 or w.size.y <= 0:
+		return TOUCH_DP * 2.0
+	var short_px := float(mini(w.size.x, w.size.y))
+	var short_dp := 360.0
+	if OS.has_feature("mobile"):
+		var dpi := DisplayServer.screen_get_dpi()
+		if dpi > 0:
+			short_dp = clampf(short_px * 160.0 / float(dpi), 320.0, 1000.0)
+	var px_per_unit := minf(short_px / float(CANVAS.x), float(maxi(w.size.x, w.size.y)) / float(CANVAS.y))
+	return ceilf(clampf(TOUCH_DP * short_px / short_dp / px_per_unit, 48.0, 112.0))
 
 
 ## Tarjeta translúcida (paneles flotantes sobre la escena).
@@ -86,12 +121,13 @@ static func grid(cols := 4) -> GridContainer:
 	return g
 
 
-## Botón redondo con icono. on: resaltado (pestaña o panel abierto).
+## Botón redondo con icono, nunca menor que touch_min. on: resaltado (pestaña o panel abierto).
 static func icon_button(tex: Texture2D, sz: int, on := false) -> Button:
 	var b := Button.new()
 	b.icon = tex
 	b.expand_icon = true
-	b.custom_minimum_size = Vector2(sz, sz)
+	var side := maxf(float(sz), touch_min)
+	b.custom_minimum_size = Vector2(side, side)
 	b.focus_mode = Control.FOCUS_NONE
 	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	set_icon_button_on(b, on)

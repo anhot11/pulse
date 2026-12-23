@@ -4,15 +4,11 @@
 // Human._update_secondary. Piel y ropa evalúan la misma función sobre coordenadas
 // normalizadas del cuerpo en reposo (ver BodyMap), así la tela acompaña a la piel y no
 // la atraviesa.
-uniform vec3 jig_chest = vec3(0.0);
-uniform vec3 jig_glute = vec3(0.0);
-uniform vec3 jig_chest_l = vec3(0.0);
-uniform vec3 jig_chest_r = vec3(0.0);
-uniform vec3 jig_glute_l = vec3(0.0);
-uniform vec3 jig_glute_r = vec3(0.0);
-// Squash & stretch por lado: (sxy_l, sz_l, sxy_r, sz_r).
-uniform vec4 jig_chest_scale = vec4(1.0);
-uniform vec4 jig_glute_scale = vec4(1.0);
+// Por lado: xyz = desplazamiento (espacio de malla), w = estiramiento lateral sx = sy.
+uniform vec4 jig_chest_l = vec4(0.0, 0.0, 0.0, 1.0);
+uniform vec4 jig_chest_r = vec4(0.0, 0.0, 0.0, 1.0);
+uniform vec4 jig_glute_l = vec4(0.0, 0.0, 0.0, 1.0);
+uniform vec4 jig_glute_r = vec4(0.0, 0.0, 0.0, 1.0);
 // Factor de conversión de coordenadas normalizadas a espacio de malla (m / unidad norm.).
 uniform float jig_body_scale = 0.5;
 // Centro (x, u, z) y radio normalizados del busto y del glúteo.
@@ -32,6 +28,11 @@ uniform vec3 leg_mark_pos = vec3(0.0);
 uniform float leg_mark_time = 10.0;
 uniform float leg_mark_strength = 0.0;
 
+// Escala menos uno a partir de sx = sy: sz = 1 / sx², así el volumen (sx·sy·sz) es siempre 1.
+vec3 jig_squash(float sxy) {
+	return vec3(sxy - 1.0, sxy - 1.0, 1.0 / max(sxy * sxy, 0.01) - 1.0);
+}
+
 vec3 body_jiggle(vec3 p, float part) {
 	// Los brazos (parte 1) no se mueven con el tronco.
 	if (part > 0.5 && part < 1.5) {
@@ -50,10 +51,10 @@ vec3 body_jiggle(vec3 p, float part) {
 		float mc_norm = max(mc_l + mc_r, 1.0);
 		mc_l /= mc_norm;
 		mc_r /= mc_norm;
-		vec3 sc_l = vec3(jig_chest_scale.x - 1.0, jig_chest_scale.x - 1.0, jig_chest_scale.y - 1.0);
-		vec3 sc_r = vec3(jig_chest_scale.z - 1.0, jig_chest_scale.z - 1.0, jig_chest_scale.w - 1.0);
-		d += (jig_chest_l + (p - cc_l) * sc_l * jig_body_scale) * mc_l;
-		d += (jig_chest_r + (p - cc_r) * sc_r * jig_body_scale) * mc_r;
+		vec3 sc_l = jig_squash(jig_chest_l.w);
+		vec3 sc_r = jig_squash(jig_chest_r.w);
+		d += (jig_chest_l.xyz + (p - cc_l) * sc_l * jig_body_scale) * mc_l;
+		d += (jig_chest_r.xyz + (p - cc_r) * sc_r * jig_body_scale) * mc_r;
 	}
 	float gw = max(jig_seat.w, 1e-4);
 	vec3 gc_l = vec3(jig_seat.x, jig_seat.y, jig_seat.z);
@@ -66,24 +67,28 @@ vec3 body_jiggle(vec3 p, float part) {
 	float mg_norm = max(mg_l + mg_r, 1.0);
 	mg_l /= mg_norm;
 	mg_r /= mg_norm;
-	vec3 sg_l = vec3(jig_glute_scale.x - 1.0, jig_glute_scale.x - 1.0, jig_glute_scale.y - 1.0);
-	vec3 sg_r = vec3(jig_glute_scale.z - 1.0, jig_glute_scale.z - 1.0, jig_glute_scale.w - 1.0);
-	d += (jig_glute_l + (p - gc_l) * sg_l * jig_body_scale) * mg_l;
-	d += (jig_glute_r + (p - gc_r) * sg_r * jig_body_scale) * mg_r;
+	vec3 sg_l = jig_squash(jig_glute_l.w);
+	vec3 sg_r = jig_squash(jig_glute_r.w);
+	d += (jig_glute_l.xyz + (p - gc_l) * sg_l * jig_body_scale) * mg_l;
+	d += (jig_glute_r.xyz + (p - gc_r) * sg_r * jig_body_scale) * mg_r;
 	return d;
+}
+
+// Onda radial amortiguada (hacia fuera desde c). Arranca en cero y crece en unas centésimas
+// para que la superficie no salte en el fotograma del golpe.
+float impact_ring(vec3 p, vec3 c, float time, float strength) {
+	float t = max(time, 0.0);
+	float d = distance(p, c);
+	return (1.0 - exp(-t * 40.0)) * exp(-t * 6.5 - d * d / 0.008) * sin(d * 55.0 - t * 28.0) * strength * 0.008;
 }
 
 float impact_wave_at(vec3 p) {
 	float w = 0.0;
 	if (impact_time < 1.2 && impact_strength > 0.01) {
-		float t = max(impact_time, 0.0);
-		float d = distance(p, impact_pos_local);
-		w += exp(-t * 6.5) * exp(-(d * d) / 0.008) * sin(d * 55.0 - t * 28.0) * impact_strength * 0.008;
+		w += impact_ring(p, impact_pos_local, impact_time, impact_strength);
 	}
 	if (leg_mark_time < 1.2 && leg_mark_strength > 0.01) {
-		float t_l = max(leg_mark_time, 0.0);
-		float d_l = distance(p, leg_mark_pos);
-		w += exp(-t_l * 6.5) * exp(-(d_l * d_l) / 0.008) * sin(d_l * 55.0 - t_l * 28.0) * leg_mark_strength * 0.008;
+		w += impact_ring(p, leg_mark_pos, leg_mark_time, leg_mark_strength);
 	}
 	return w;
 }

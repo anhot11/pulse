@@ -67,6 +67,9 @@ var _flash := 0.0  # destello del relámpago, se apaga en décimas de segundo
 var _weather := "clear"
 ## Relámpagos vistos (lo comprueba el autotest).
 var flash_count := 0
+## Fotosensibilidad: como mucho 2 destellos por segundo, pida lo que pida el juego.
+const FLASH_MIN_GAP_MS := 500
+var _flash_ms := -FLASH_MIN_GAP_MS
 var _window_lights: Array[SpotLight3D] = []
 var _tv_mat: StandardMaterial3D
 var _pc_mat: StandardMaterial3D
@@ -84,11 +87,31 @@ var _mirror_mat: StandardMaterial3D
 var _gym_root: Node3D
 var _gym_unlocked := false
 var _bag_pivot: Node3D
-var _bag_angle := 0.0
-var _bag_vel := 0.0
-var _puddles: Array[Dictionary] = []
-var _puddle_mat: StandardMaterial3D
+## Saco: inclinación (rad) hacia +X y +Z, y su velocidad angular.
+var _bag_swing := Vector2.ZERO
+var _bag_vel := Vector2.ZERO
+const BAG_RADIUS := 0.14
+## Péndulo de un saco de 1,25 m (periodo ~2 s) que se frena en unos 3,5 s.
+const BAG_OMEGA := 3.28
+const BAG_DAMPING := 0.30
+const BAG_KICK := 0.95
+## Barra olímpica suelta (rack, suelo o espalda del personaje) y mancuernas del soporte.
+var _gym_bar: Node3D
+var _gym_rack_db: Node3D
+## Posiciones del gym relativas a su centro: barra fija, saco y barra olímpica en su soporte.
+const GYM_X := 1.56
+const GYM_HANG := Vector3(0.0, 2.06, 0.05)
+const GYM_BAG := Vector3(0.98, 2.06, 0.66)
+const GYM_BAR_RACK := Vector3(0.0, 1.24, 0.105)
+const GYM_BAR_FLOOR := Vector3(0.0, 0.215, 0.42)
+## Huellas mojadas: una sola malla múltiple con MAX_PUDDLES plazas que se reutilizan.
+var _puddles: MultiMeshInstance3D
+var _puddle_k: PackedFloat32Array = []  # agua que le queda a cada plaza (0 = libre)
+var _puddle_next := 0
+var _puddle_n := 0
 const MAX_PUDDLES := 18
+const PUDDLE_TAU := 4.0  # s: secado e^(-t/τ) de cada huella
+const PUDDLE_MIN := 0.04  # por debajo ya no se distingue: plaza libre
 var _stars_root: Node3D
 enum CatState { IDLE_STAND, SIT_REST, WALK, AWAY, FLEE_RAIN }
 var _cat_pet: Node3D
@@ -167,6 +190,7 @@ var _switch_hit_pos: Dictionary = {}
 var _decor_nodes: Dictionary = {}
 var _placed_decor: Array[String] = []
 var _firepit_placed := false
+var _shop_nodes: Dictionary = {}  # artículo de la tienda -> piezas en casa
 var _ao_mat: StandardMaterial3D
 
 
@@ -181,6 +205,7 @@ func _ready() -> void:
 	_build_living(CENTER["living"])
 	_build_kitchen(CENTER["kitchen"])
 	_build_patio(CENTER["patio"])
+	_build_shop_furniture()
 	_build_contact_ao()
 	_build_room_lights()
 	_build_wall_switches()
@@ -3152,33 +3177,63 @@ func _build_patio_gym(gx: float) -> void:
 		_box(Vector3(0.14, 0.04, 0.78), rubber, Vector3(gx + sx, 0.03, -0.25), _gym_root)
 	_cyl(0.022, 0.022, 1.02, chrome, Vector3(gx, 2.06, 0.05), _gym_root).rotation.z = PI * 0.5
 	_cyl(0.02, 0.02, 1.02, steel, Vector3(gx, 2.06, -0.55), _gym_root).rotation.z = PI * 0.5
-	# Barra olímpica cargada con discos de color.
-	_cyl(0.016, 0.016, 1.42, chrome, Vector3(gx, 1.24, 0.08), _gym_root).rotation.z = PI * 0.5
-	for sx: float in [-0.56, 0.56]:
-		_cyl(0.19, 0.19, 0.04, rubber, Vector3(gx + sx, 1.24, 0.08), _gym_root).rotation.z = PI * 0.5
-		_cyl(0.14, 0.14, 0.035, accent, Vector3(gx + sx * 1.08, 1.24, 0.08), _gym_root).rotation.z = PI * 0.5
+	# Barra olímpica cargada con discos de color: nodo aparte (en la sentadilla va a la espalda)
+	# apoyado en ganchos por delante de los postes.
+	_gym_bar = Node3D.new()
+	_gym_bar.name = "GymBarbell"
+	_gym_bar.position = Vector3(gx, 0.0, 0.0) + GYM_BAR_RACK
+	_gym_root.add_child(_gym_bar)
+	var side_on := Vector3(0.0, 0.0, PI * 0.5)
+	_cyl(0.016, 0.016, 1.42, chrome, Vector3.ZERO, _gym_bar).rotation = side_on
+	var discs := m_new()
+	var discs_color := m_new()
+	var iron := m_new()
+	for sx: float in [-1.0, 1.0]:
+		m_cyl(discs, 0.19, 0.19, 0.04, Vector3(sx * 0.56, 0.0, 0.0), side_on, 20)
+		m_cyl(discs_color, 0.14, 0.14, 0.035, Vector3(sx * 0.605, 0.0, 0.0), side_on, 20)
+		m_box(iron, Vector3(0.05, 0.02, 0.06), Vector3(gx + sx * 0.48, 1.214, 0.11))
+		m_box(iron, Vector3(0.05, 0.05, 0.012), Vector3(gx + sx * 0.48, 1.23, 0.134))
+	_merged(discs, rubber, _gym_bar)
+	_merged(discs_color, accent, _gym_bar)
 	# Banco de press desplazado a un lado para no atravesar al personaje al entrenar.
 	var bench := _pbr_mat(Color("2f3240"), "wall", 0.6, 0.25, 1.4)
 	_box(Vector3(0.32, 0.065, 0.78), bench, Vector3(gx - 0.48, 0.44, -0.05), _gym_root)
 	_box(Vector3(0.32, 0.065, 0.42), bench, Vector3(gx - 0.48, 0.58, -0.42), _gym_root).rotation.x = 0.65
 	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.48, 0.21, -0.28), _gym_root)
 	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.48, 0.21, 0.22), _gym_root)
-	# Saco de boxeo colgante a un lado del rack (pivote oscilante en el soporte).
-	_box(Vector3(0.34, 0.05, 0.06), steel, Vector3(gx + 0.46, 2.02, -0.25), _gym_root)
+	# Saco de boxeo en su propia horca, unida al rack y despejada: oscila hacia el césped sin
+	# tocar los postes ni los discos de la barra.
+	m_box(iron, Vector3(0.07, 2.12, 0.07), Vector3(gx + GYM_BAG.x, 1.06, 0.05))
+	m_box(iron, Vector3(0.06, 0.06, 0.70), Vector3(gx + GYM_BAG.x, GYM_BAG.y + 0.03, 0.36))
+	m_box(iron, Vector3(0.47, 0.05, 0.05), Vector3(gx + 0.745, 2.06, 0.05))
+	_merged(iron, steel, _gym_root)
+	var pad := m_new()
+	m_box(pad, Vector3(0.34, 0.035, 0.34), Vector3(gx + GYM_BAG.x, 0.017, 0.05))
+	m_box(pad, Vector3(0.62, 0.025, 0.95), Vector3(gx + 1.055, 0.012, GYM_BAG.z))
+	_merged(pad, rubber, _gym_root)
+	_bag_swing = Vector2.ZERO
+	_bag_vel = Vector2.ZERO
 	_bag_pivot = Node3D.new()
 	_bag_pivot.name = "PunchingBagPivot"
-	_bag_pivot.position = Vector3(gx + 0.58, 2.02, -0.25)
+	_bag_pivot.position = Vector3(gx, 0.0, 0.0) + GYM_BAG
 	_gym_root.add_child(_bag_pivot)
 	_cyl(0.012, 0.012, 0.45, chrome, Vector3(0.0, -0.22, 0.0), _bag_pivot)
-	_cyl(0.14, 0.14, 0.82, _pbr_mat(Color("b83834"), "wall", 0.55, 0.3, 1.5), Vector3(0.0, -0.84, 0.0), _bag_pivot)
+	_cyl(BAG_RADIUS, BAG_RADIUS, 0.82, _pbr_mat(Color("b83834"), "wall", 0.55, 0.3, 1.5), Vector3(0.0, -0.84, 0.0), _bag_pivot)
 	# Rack compacto con par de mancuernas.
 	_box(Vector3(0.46, 0.04, 0.26), steel, Vector3(gx - 0.44, 0.28, 1.04), _gym_root)
 	for sx: float in [-0.2, 0.2]:
 		_box(Vector3(0.04, 0.28, 0.22), steel, Vector3(gx - 0.44 + sx, 0.14, 1.04), _gym_root)
+	_gym_rack_db = Node3D.new()
+	_gym_rack_db.name = "GymRackDumbbells"
+	_gym_root.add_child(_gym_rack_db)
+	var db_bars := m_new()
+	var db_discs := m_new()
 	for ox: float in [-0.12, 0.12]:
-		_cyl(0.014, 0.014, 0.2, chrome, Vector3(gx - 0.44 + ox, 0.34, 1.04), _gym_root).rotation.x = PI * 0.5
+		m_cyl(db_bars, 0.014, 0.014, 0.2, Vector3(gx - 0.44 + ox, 0.34, 1.04), Vector3(PI * 0.5, 0.0, 0.0), 12)
 		for ez: float in [-0.09, 0.09]:
-			_cyl(0.05, 0.05, 0.045, accent, Vector3(gx - 0.44 + ox, 0.34, 1.04 + ez), _gym_root).rotation.x = PI * 0.5
+			m_cyl(db_discs, 0.05, 0.05, 0.045, Vector3(gx - 0.44 + ox, 0.34, 1.04 + ez), Vector3(PI * 0.5, 0.0, 0.0), 20)
+	_merged(db_bars, chrome, _gym_rack_db)
+	_merged(db_discs, accent, _gym_rack_db)
 	_gym_root.visible = _gym_unlocked
 
 
@@ -3189,29 +3244,65 @@ func set_gym_unlocked(on: bool) -> void:
 		_gym_root.visible = on
 
 
-## Impulso angular sobre el saco de boxeo colgante del gimnasio del patio.
-func hit_punching_bag(impulse := 1.0) -> void:
-	_bag_vel = clampf(_bag_vel + clampf(impulse, -6.0, 6.0) * 2.6, -7.5, 7.5)
+## Prepara el equipo para un ejercicio: la barra vuelve a su soporte (o al suelo para dejar
+## sitio al colgarse en las dominadas) y las mancuernas dejan el soporte si van en las manos.
+func set_gym_equipment(style_id: String) -> void:
+	if _gym_bar:
+		var at := GYM_BAR_FLOOR if style_id == "pullup" else GYM_BAR_RACK
+		_gym_bar.transform = Transform3D(Basis.IDENTITY, Vector3(room_x("patio") + GYM_X, 0.0, 0.0) + at)
+	if _gym_rack_db:
+		_gym_rack_db.visible = not (style_id in ["curl", "press"])
+
+
+func gym_bar_node() -> Node3D:
+	return _gym_bar
+
+
+## Punto (global) del gym a partir de su posición relativa (GYM_HANG, GYM_BAG…).
+func gym_point(rel: Vector3) -> Vector3:
+	return to_global(Vector3(room_x("patio") + GYM_X, 0.0, 0.0) + rel)
+
+
+## Impulso angular sobre el saco de boxeo colgante del gimnasio del patio, hacia `dir`
+## (global, solo cuenta la parte horizontal). Si el saco volvía hacia el puño, el golpe lo
+## frena antes de lanzarlo: nunca atraviesa la mano.
+func hit_punching_bag(impulse := 1.0, dir := Vector3.RIGHT) -> void:
+	var d := Vector2(dir.x, dir.z)
+	d = d.normalized() if d.length_squared() > 1e-6 else Vector2.RIGHT
+	var along := _bag_vel.dot(d)
+	_bag_vel -= d * along * (0.6 if along > 0.0 else 0.75)
+	_bag_vel = (_bag_vel + d * clampf(impulse, -3.0, 3.0) * BAG_KICK).limit_length(3.0)
 
 
 ## Ángulo actual (rad) del péndulo del saco de boxeo.
 func get_punching_bag_angle() -> float:
-	return _bag_angle
+	return _bag_swing.length()
+
+
+## Punto (global) de la superficie del saco, tal como cuelga ahora, que mira a `from` a su altura.
+func punching_bag_surface(from: Vector3) -> Vector3:
+	if _bag_pivot == null:
+		return from
+	var top := _bag_pivot.global_position
+	var down := -_bag_pivot.global_basis.y
+	var axis := top + down * ((from.y - top.y) / minf(down.y, -0.5))
+	var out := Vector3(from.x - axis.x, 0.0, from.z - axis.z)
+	if out.length_squared() < 1e-6:
+		return axis
+	return axis + out.normalized() * BAG_RADIUS
 
 
 func _update_punching_bag(delta: float) -> void:
-	if _bag_pivot == null or (absf(_bag_angle) <= 0.0005 and absf(_bag_vel) <= 0.0005):
+	if _bag_pivot == null or (_bag_swing == Vector2.ZERO and _bag_vel == Vector2.ZERO):
 		return
-	var omega := 4.2
-	var damping := 0.24
 	var dt := minf(delta, 0.033)
-	var accel := -omega * omega * _bag_angle - 2.0 * damping * omega * _bag_vel
-	_bag_vel += accel * dt
-	_bag_angle = clampf(_bag_angle + _bag_vel * dt, -0.78, 0.78)
-	if absf(_bag_angle) < 0.0008 and absf(_bag_vel) < 0.002:
-		_bag_angle = 0.0
-		_bag_vel = 0.0
-	_bag_pivot.rotation.z = _bag_angle
+	_bag_vel += (_bag_swing * (-BAG_OMEGA * BAG_OMEGA) - _bag_vel * (2.0 * BAG_DAMPING * BAG_OMEGA)) * dt
+	_bag_swing = (_bag_swing + _bag_vel * dt).limit_length(0.45)
+	if _bag_swing.length() < 0.0008 and _bag_vel.length() < 0.002:
+		_bag_swing = Vector2.ZERO
+		_bag_vel = Vector2.ZERO
+	# La base del saco (colgado hacia -Y) se desplaza hacia +X girando sobre +Z y hacia +Z sobre -X.
+	_bag_pivot.rotation = Vector3(-_bag_swing.y, 0.0, _bag_swing.x)
 
 
 func _build_patio_stargaze(bx: float) -> void:
@@ -3462,6 +3553,7 @@ func trigger_sky_event(kind: String) -> void:
 
 
 func _update_sky_events(delta: float) -> void:
+	_update_precip_fx()
 	var now := Time.get_ticks_msec() * 0.001
 	if _cat_pet:
 		_update_cat(delta, now)
@@ -3479,7 +3571,7 @@ func _update_sky_events(delta: float) -> void:
 		else:
 			_patrol_x += delta * 2.8
 			_patrol_car.position.x = _patrol_x
-			var flash_on := fmod(now * 5.0, 1.0) < 0.5
+			var flash_on := fmod(now * 2.5, 1.0) < 0.5
 			# Solo alumbra si se ve el patio, y nunca las dos sirenas a la vez.
 			var siren_k := _view_weight("patio")
 			var use_siren := int(Graphics.q()["shadow"]) > 0 and siren_k > 0.01
@@ -3676,12 +3768,15 @@ func _cat_random_spot(cx: float) -> Vector3:
 
 func _build_precip_fx(cx: float, is_hail: bool) -> CPUParticles3D:
 	var p := CPUParticles3D.new()
-	p.position = Vector3(cx, 3.8, 0.1)
-	p.amount = 200 if not is_hail else 75
-	p.lifetime = 0.58 if not is_hail else 0.55
+	# Caja de cx - 2.15 (cara exterior de la fachada) a cx + 3.9 (borde del encuadre horizontal).
+	# Las gotas derivan siempre hacia +X (5,7° de viento ± 3°), como la lluvia del cielo: nunca
+	# entran en la cocina. La vida es la justa para tocar el suelo desde lo más alto.
+	p.position = Vector3(cx + 0.875, 3.8, 0.1)
+	p.amount = 176 if not is_hail else 62
+	p.lifetime = 0.52 if not is_hail else 0.47
 	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	p.emission_box_extents = Vector3(2.4, 0.2, 2.2)
-	p.direction = Vector3(-0.1, -1.0, 0.0).normalized()
+	p.emission_box_extents = Vector3(3.025, 0.2, 1.8)
+	p.direction = Vector3(0.1, -1.0, 0.0).normalized()
 	p.spread = 3.0
 	p.initial_velocity_min = 7.2 if not is_hail else 8.0
 	p.initial_velocity_max = 9.0 if not is_hail else 9.8
@@ -3710,8 +3805,38 @@ func _build_precip_fx(cx: float, is_hail: bool) -> CPUParticles3D:
 		sm.material = mat
 		p.mesh = sm
 	p.emitting = false
+	p.visible = false
 	add_child(p)
 	return p
+
+
+## Lluvia y granizo físicos al ritmo del cielo: crecen y escampan poco a poco. Ocultos (y por
+## tanto sin simular) si no llueve o la cámara no llega al patio.
+const PRECIP_VIEW_DIST := 4.3
+
+
+func _update_precip_fx() -> void:
+	var seen := _rain > 0.0 and absf(_view_x - room_x("patio")) < PRECIP_VIEW_DIST
+	_fade_precip(_rain_fx, _rain * (1.0 - _hail) if seen else 0.0, lerpf(0.48, 0.6, _storm))
+	_fade_precip(_hail_fx, _rain * _hail if seen else 0.0, 0.9)
+
+
+func _fade_precip(p: CPUParticles3D, k: float, alpha: float) -> void:
+	if p == null:
+		return
+	var on := k > 0.002
+	if p.visible != on:
+		p.visible = on
+	if not on:
+		return
+	# _apply_light() corta la emisión en cuanto cambia el clima; aquí sigue hasta escampar.
+	if not p.emitting:
+		p.emitting = true
+	# Raíz: las primeras gotas ya se ven cuando el personaje empieza a mojarse.
+	var a := alpha * sqrt(k)
+	var mat := (p.mesh as PrimitiveMesh).material as StandardMaterial3D
+	if not is_equal_approx(mat.albedo_color.a, a):
+		mat.albedo_color.a = a
 
 
 ## Pelota de playa colorida apoyada en el césped del patio (textura de gajos, sin luces extra).
@@ -3824,7 +3949,7 @@ func gym_hit(origin: Vector3, dir: Vector3) -> bool:
 	if _gym_root == null or not _gym_root.visible or dir.length_squared() < 1e-8:
 		return false
 	var gx := room_x("patio") + 1.56
-	var box := AABB(Vector3(gx - 0.72, 0.0, -0.62), Vector3(1.50, 2.12, 1.87))
+	var box := AABB(Vector3(gx - 0.72, 0.0, -0.62), Vector3(1.90, 2.12, 1.87))
 	return box.intersects_ray(origin, dir) != null
 
 
@@ -3934,48 +4059,98 @@ func set_plants(plants: Array) -> void:
 			tw.tween_property(halo, "scale", Vector3.ONE, 0.9).set_trans(Tween.TRANS_SINE)
 
 
-## Deja una pequeña marca/charco de agua suave en el suelo interior al entrar mojado.
-func spawn_puddle(pos: Vector3) -> void:
-	if _puddle_mat == null:
-		_puddle_mat = StandardMaterial3D.new()
-		_puddle_mat.albedo_color = Color(0.7, 0.86, 0.96, 0.42)
-		_puddle_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_puddle_mat.roughness = 0.08
-		_puddle_mat.metallic_specular = 0.9
-	while _puddles.size() >= MAX_PUDDLES:
-		var old: Dictionary = _puddles.pop_front()
-		if is_instance_valid(old["node"]):
-			(old["node"] as Node).queue_free()
-	var mi := MeshInstance3D.new()
-	var c := CylinderMesh.new()
-	c.top_radius = randf_range(0.09, 0.14)
-	c.bottom_radius = c.top_radius
-	c.height = 0.004
-	c.radial_segments = 16
-	mi.mesh = c
-	var mat := _puddle_mat.duplicate() as StandardMaterial3D
-	mi.material_override = mat
-	mi.position = Vector3(pos.x, 0.012, pos.z)
-	mi.scale = Vector3(randf_range(0.9, 1.3), 1.0, randf_range(0.8, 1.1))
-	add_child(mi)
-	_puddles.append({"node": mi, "mat": mat, "life": 10.0, "max_life": 10.0})
+## Deja una huella mojada en el suelo interior. `yaw`: hacia dónde apunta la punta;
+## `strength` (0 … 1): agua que quedaba en la suela. Reutiliza la plaza más antigua.
+func spawn_puddle(pos: Vector3, yaw := 0.0, side := "l", strength := 1.0) -> void:
+	if _puddles == null:
+		_build_puddles()
+	var i := _puddle_next
+	_puddle_next = (i + 1) % MAX_PUDDLES
+	if _puddle_k[i] <= 0.0:
+		_puddle_n += 1
+	_puddle_k[i] = clampf(strength, PUDDLE_MIN, 1.0)
+	# La malla es un pie izquierdo; el derecho es su reflejo.
+	var mirror := Basis.from_scale(Vector3(1.0 if side == "l" else -1.0, 1.0, 1.0))
+	var mm := _puddles.multimesh
+	mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, yaw) * mirror, Vector3(pos.x, 0.012, pos.z)))
+	mm.set_instance_color(i, Color(1.0, 1.0, 1.0, _puddle_k[i]))
+	_puddles.visible = true
 
 
 func puddle_count() -> int:
-	return _puddles.size()
+	return _puddle_n
 
 
 func _update_puddles(delta: float) -> void:
-	for i in range(_puddles.size() - 1, -1, -1):
-		var d: Dictionary = _puddles[i]
-		d["life"] = float(d["life"]) - delta
-		var k := clampf(float(d["life"]) / float(d["max_life"]), 0.0, 1.0)
-		if k <= 0.0 or not is_instance_valid(d["node"]):
-			if is_instance_valid(d["node"]):
-				(d["node"] as Node).queue_free()
-			_puddles.remove_at(i)
-		else:
-			(d["mat"] as StandardMaterial3D).albedo_color.a = 0.42 * k
+	if _puddle_n == 0:
+		return
+	var f := exp(-delta / PUDDLE_TAU)
+	var mm := _puddles.multimesh
+	for i in MAX_PUDDLES:
+		if _puddle_k[i] <= 0.0:
+			continue
+		var k := _puddle_k[i] * f
+		if k < PUDDLE_MIN:
+			k = 0.0
+			_puddle_n -= 1
+		_puddle_k[i] = k
+		mm.set_instance_color(i, Color(1.0, 1.0, 1.0, k))
+	_puddles.visible = _puddle_n > 0
+
+
+## Una sola vez, con la primera huella: un único nodo y una única llamada de dibujo.
+func _build_puddles() -> void:
+	_puddle_k.resize(MAX_PUDDLES)
+	_puddle_k.fill(0.0)
+	var mat := StandardMaterial3D.new()
+	# Película de agua: oscurece y enfría un poco el suelo, con brillo.
+	mat.albedo_color = Color(0.34, 0.43, 0.5, 0.42)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.vertex_color_use_as_albedo = true
+	mat.roughness = 0.08
+	mat.metallic_specular = 0.9
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = _footprint_mesh()
+	mm.instance_count = MAX_PUDDLES
+	for i in MAX_PUDDLES:
+		mm.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3.ZERO), Vector3.ZERO))
+		mm.set_instance_color(i, Color(1.0, 1.0, 1.0, 0.0))
+	_puddles = MultiMeshInstance3D.new()
+	_puddles.multimesh = mm
+	_puddles.material_override = mat
+	_puddles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Caja fija de toda la casa: no hay que recalcularla en cada paso.
+	_puddles.custom_aabb = AABB(Vector3(-11.5, 0.0, BACK_Z), Vector3(18.5, 0.05, 5.0))
+	add_child(_puddles)
+
+
+## Filas de la planta del pie izquierdo, del talón a la punta: z, borde interior (-X), borde
+## exterior (+X) y cuánta agua deja (el puente apoya menos).
+const PRINT_ROWS: Array[Vector4] = [
+	Vector4(-0.125, -0.012, 0.014, 0.0), Vector4(-0.105, -0.03, 0.032, 1.0), Vector4(-0.07, -0.032, 0.034, 1.0),
+	Vector4(-0.03, -0.012, 0.034, 0.7), Vector4(0.01, -0.014, 0.04, 0.75), Vector4(0.045, -0.042, 0.044, 1.0),
+	Vector4(0.08, -0.044, 0.036, 1.0), Vector4(0.105, -0.036, 0.02, 0.9), Vector4(0.125, -0.024, 0.004, 0.0)]
+
+
+## Planta del pie con el contorno difuminado por alfa de vértice. Lleva las dos caras: la
+## reflejada (pie derecho) invierte los triángulos y así conserva la normal hacia arriba.
+static func _footprint_mesh() -> ArrayMesh:
+	var st := m_new()
+	for r: Vector4 in PRINT_ROWS:
+		var rim := (r.z - r.y) * 0.24
+		var xs := Vector4(r.y, r.y + rim, r.z - rim, r.z)
+		for c in 4:
+			st.set_color(Color(1.0, 1.0, 1.0, r.w if c == 1 or c == 2 else 0.0))
+			st.set_normal(Vector3.UP)
+			st.add_vertex(Vector3(xs[c], 0.0, r.x))
+	for j in PRINT_ROWS.size() - 1:
+		for c in 3:
+			var a := j * 4 + c
+			for idx: int in [a, a + 1, a + 4, a + 1, a + 5, a + 4, a, a + 4, a + 1, a + 1, a + 4, a + 5]:
+				st.add_index(idx)
+	return st.commit()
 
 
 # --- Día / noche -------------------------------------------------------------------------
@@ -4053,7 +4228,7 @@ func _tag_shadow_casters() -> void:
 func _set_key_shadow(on: bool) -> void:
 	key_light.shadow_enabled = on
 	if contact_shadow:
-		(contact_shadow.material_override as ShaderMaterial).set_shader_parameter("strength", 0.55 if on else 0.8)
+		(contact_shadow.material_override as ShaderMaterial).set_shader_parameter("strength", 0.55 if _shadow_ok else 0.8)
 		contact_shadow.scale = Vector3.ONE if on else Vector3(1.15, 1.0, 1.15)
 
 
@@ -4294,6 +4469,91 @@ func set_placed_decor(ids: Array) -> void:
 	_apply_fire_light_visibility()
 
 
+# --- Muebles de la tienda de la PC -----------------------------------------------------
+
+## Sillón, estantería, lámpara y cuadro de la tienda. Ocultos (sin coste de dibujo) hasta
+## comprarlos; en rincones libres: no tapan nada ni invaden el pasillo ni las puertas.
+func _build_shop_furniture() -> void:
+	var living := room_x("living")
+	var kitchen := room_x("kitchen")
+	var light_wood := _wood_mat(Color("c79a68"), 0.55)
+	# Sillón lounge: rincón izquierdo de la cocina, entre el tabique y los muebles bajos
+	# (la hoja abierta de la puerta queda por delante, a z ≥ -0.80).
+	var from := get_child_count()
+	var chair := Node3D.new()
+	chair.position = Vector3(kitchen - 1.86, 0.0, BACK_Z + 0.42)
+	add_child(chair)
+	var frame := m_new()
+	for part: Array in [[Vector3(0.58, 0.14, 0.62), Vector3(0, 0.23, 0)], [Vector3(0.58, 0.56, 0.14), Vector3(0, 0.55, -0.25)],
+			[Vector3(0.11, 0.3, 0.6), Vector3(-0.235, 0.41, 0.01)], [Vector3(0.11, 0.3, 0.6), Vector3(0.235, 0.41, 0.01)]]:
+		frame.append_from(_rounded_box(part[0] as Vector3, 0.05), 0, Transform3D(Basis.IDENTITY, part[1] as Vector3))
+	_merged(frame, _pbr_mat(Color("5f7f76"), "fabric", 0.92, 0.35), chair)
+	var pads := m_new()
+	pads.append_from(_rounded_box(Vector3(0.37, 0.15, 0.48), 0.05), 0, Transform3D(Basis.IDENTITY, Vector3(0, 0.36, 0.05)))
+	pads.append_from(_rounded_box(Vector3(0.37, 0.36, 0.13), 0.05), 0, Transform3D(Basis(Vector3.RIGHT, -0.14), Vector3(0, 0.6, -0.15)))
+	_merged(pads, _pbr_mat(Color("7d9c92"), "fabric", 0.92, 0.35), chair)
+	var feet := m_new()
+	for sx: float in [-0.23, 0.23]:
+		for sz: float in [-0.24, 0.24]:
+			m_cyl(feet, 0.022, 0.013, 0.17, Vector3(sx, 0.085, sz))
+	_merged(feet, light_wood, chair)
+	var shade := PlaneMesh.new()
+	shade.size = Vector2(0.66, 0.84)
+	_add(shade, _shader_mat(SHADOW_SHADER), Vector3(0, 0.011, 0), chair).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_register_shop_since("mueble_sillon", from)
+	# Estantería nórdica de tres baldas colgada sobre el escritorio, a la izquierda.
+	from = get_child_count()
+	var at := Vector3(living + 1.3, 1.78, BACK_Z + 0.1)
+	for sx: float in [-0.24, 0.24]:
+		_box(Vector3(0.022, 0.78, 0.18), light_wood, at + Vector3(sx, 0, 0))
+	for sy: float in [-0.34, 0.0, 0.34]:
+		_wood_box(Vector3(0.458, 0.022, 0.18), light_wood, at + Vector3(0, sy, 0))
+	var books: Array[Array] = [[Color("4f6d8a"), -0.19, -0.34, 0.19], [Color("e9dcc0"), -0.145, -0.34, 0.22], [Color("7f9f86"), -0.1, -0.34, 0.17],
+		[Color("a34a3c"), 0.1, 0.0, 0.2], [Color("c8902f"), 0.145, 0.0, 0.16], [Color("5f7f6a"), 0.19, 0.0, 0.21]]
+	for bk in books:
+		var bh: float = bk[3]
+		_box(Vector3(0.036, bh, 0.13), _mat(bk[0] as Color, 0.8), at + Vector3(float(bk[1]), float(bk[2]) + 0.011 + bh * 0.5, 0))
+	_cyl(0.045, 0.035, 0.1, _mat(Color("efe4d2"), 0.6), at + Vector3(-0.1, 0.061, 0), null, 14)
+	_register_shop_since("mueble_estante", from)
+	# Lámpara de escritorio: pantalla emisiva y charco de luz falso, sin luz dinámica.
+	from = get_child_count()
+	var base := Vector3(living + 1.88, 0.7625, BACK_Z + 0.17)
+	var metal := m_new()
+	m_cyl(metal, 0.05, 0.055, 0.016, base + Vector3(0, 0.008, 0), Vector3.ZERO, 18)
+	m_cyl(metal, 0.007, 0.007, 0.3, base + Vector3(0, 0.166, 0), Vector3.ZERO, 8)
+	_merged(metal, _mat(Color("c9a64a"), 0.3, 0.85))
+	_cyl(0.045, 0.08, 0.11, _glow_mat(Color("ffe9c9"), Color("ffb870"), 0.35, 1.7, 0.12, "living"), base + Vector3(0, 0.35, 0), null, 20) \
+			.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_halo(Vector3(living + 1.88, 1.12, BACK_Z + 0.005), Vector2(0.7, 0.7), Color("ffc27a"), 0.05, 0.34, "living")
+	_register_shop_since("deco_lampara", from)
+	# Cuadro botánico, también sobre el escritorio, a la derecha de la estantería.
+	from = get_child_count()
+	_wall_art(_art_tex("botanic"), Vector3(living + 1.87, 1.85, BACK_Z), Vector2(0.28, 0.35), light_wood)
+	_register_shop_since("deco_cuadro", from)
+
+
+func _register_shop_since(item_id: String, first: int) -> void:
+	var list: Array[Node3D] = []
+	for i in range(first, get_child_count()):
+		var n := get_child(i) as Node3D
+		n.visible = false
+		list.append(n)
+	_shop_nodes[item_id] = list
+
+
+func has_shop_furniture(item_id: String) -> bool:
+	return _shop_nodes.has(item_id)
+
+
+## Muestra los muebles comprados y oculta el resto.
+func set_shop_furniture(owned: Array) -> void:
+	for item_id: String in _shop_nodes:
+		var on: bool = item_id in owned
+		var list: Array = _shop_nodes[item_id]
+		for n: Node3D in list:
+			n.visible = on
+
+
 ## Oclusión de contacto falsa (sin luz, una sola llamada de dibujo): penumbra en los
 ## encuentros de suelo y pared y bajo cada mueble fijo, más oscura pegada a la pieza.
 func _build_contact_ao() -> void:
@@ -4477,6 +4737,10 @@ func remove_sky(m: ShaderMaterial) -> void:
 
 ## Relámpago: destello en las ventanas y en la luz natural, sincronizados.
 func flash(strength := 1.0) -> void:
+	var now := Time.get_ticks_msec()
+	if now - _flash_ms < FLASH_MIN_GAP_MS:
+		return
+	_flash_ms = now
 	_flash = maxf(_flash, clampf(strength, 0.0, 1.0))
 	flash_count += 1
 	_apply_light()
@@ -4600,10 +4864,6 @@ func _apply_light() -> void:
 	if _fireflies:
 		_fireflies.emitting = _night > 0.35 and wet < 0.3
 	# Lluvia y granizo físicos: solo en el patio exterior.
-	if _rain_fx:
-		_rain_fx.emitting = _weather in ["rain", "storm"]
-	if _hail_fx:
-		_hail_fx.emitting = _weather == "hail"
 
 
 func get_night() -> float:

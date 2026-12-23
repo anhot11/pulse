@@ -5,7 +5,9 @@ extends RefCounted
 
 const IDS := ["florida", "cuba", "ethiopia"]
 const DEFAULT_ID := "florida"
-const MAX_OFFLINE_SEC := 72.0 * 3600.0
+## Tope de tiempo cobrable por ausencia (una jornada). Las necesidades siguen simulando hasta
+## Biosim.MAX_OFFLINE_HOURS; esto solo limita monedas y raciones, y lo que da adelantar el reloj.
+const MAX_OFFLINE_SEC := 8.0 * 3600.0
 
 ## Artículos básicos permitidos bajo catálogo regulado (Cuba).
 const REGULATED_ALLOWED := [
@@ -26,8 +28,8 @@ const DATA := {
 		"subtitle": "Hospital moderno · Acceso total",
 		"summary": "Ingresos periódicos altos, todas las apps y tiendas disponibles, precios más elevados y tormentas tropicales por la tarde.",
 		"birth_scene": "modern",
-		"map_uv": Vector2(0.2736, 0.3768),
-		"marker_offset": Vector2(-0.012, -0.024),
+		# Centro de la "X" sobre la textura: norte de la península, lejos del dedo que va a Cuba.
+		"map_uv": Vector2(0.2720, 0.3643),
 		"periodic_stipend": {"amount": 18, "interval_sec": 300.0, "label": "Ingreso laboral"},
 		"free_rations": {"enabled": false, "amount": 0, "interval_sec": 0.0, "food_id": "", "label": ""},
 		"enabled_apps": {
@@ -64,10 +66,9 @@ const DATA := {
 		"subtitle": "Hospital clásico · Economía planificada",
 		"summary": "Ración estatal gratuita periódica, salario modesto fijo, precios básicos regulados, catálogo limitado y boletines oficiales en TV.",
 		"birth_scene": "classic",
-		"map_uv": Vector2(0.2792, 0.4239),
-		"marker_offset": Vector2(0.014, 0.024),
+		"map_uv": Vector2(0.2866, 0.4307),  # oriente de la isla
 		"periodic_stipend": {"amount": 6, "interval_sec": 300.0, "label": "Salario estatal"},
-		"free_rations": {"enabled": true, "amount": 1, "interval_sec": 240.0, "food_id": "rice_beans", "label": "Ración básica"},
+		"free_rations": {"enabled": true, "amount": 1, "interval_sec": 1800.0, "food_id": "rice_beans", "label": "Ración básica"},
 		"enabled_apps": {
 			"shop": true,
 			"slots": false,
@@ -103,8 +104,7 @@ const DATA := {
 		"summary": "Nacimiento en entorno rural natural sin hospital cercano, apps limitadas, cortes breves de luz/señal y mayor rendimiento en huerta y cocina.",
 		"birth_scene": "rural",
 		"map_uv": Vector2(0.6097, 0.5145),
-		"marker_offset": Vector2(0.0, 0.0),
-		"periodic_stipend": {"amount": 3, "interval_sec": 360.0, "label": "Ayuda rural"},
+		"periodic_stipend": {"amount": 11, "interval_sec": 600.0, "label": "Ayuda rural"},
 		"free_rations": {"enabled": false, "amount": 0, "interval_sec": 0.0, "food_id": "", "label": ""},
 		"enabled_apps": {
 			"shop": false,
@@ -211,7 +211,18 @@ static func shop_allowed(id: String, item_id: String) -> bool:
 	return true
 
 
-static func calc_offline_payout(id: String, elapsed_sec: float) -> Dictionary:
+## Segundos cobrables entre dos marcas de tiempo Unix. `paid_until` es lo último ya liquidado:
+## con el reloj atrasado da 0 y volver a adelantarlo no paga dos veces el mismo tramo.
+static func offline_seconds(from_ts: float, now_ts: float, paid_until: float) -> float:
+	if not is_finite(from_ts) or not is_finite(now_ts) or from_ts <= 0.0:
+		return 0.0
+	var start: float = maxf(from_ts, paid_until if is_finite(paid_until) else 0.0)
+	return clampf(now_ts - start, 0.0, MAX_OFFLINE_SEC)
+
+
+## Paga los ciclos completos de `elapsed_sec` más lo ya acumulado (`*_carry`, en segundos) y
+## devuelve en `*_left` el resto, para que partir una ausencia en trozos pague lo mismo.
+static func calc_offline_payout(id: String, elapsed_sec: float, stipend_carry := 0.0, ration_carry := 0.0) -> Dictionary:
 	var country: Dictionary = get_country(id)
 	var stipend: Dictionary = country.get("periodic_stipend", {})
 	var rations_cfg: Dictionary = country.get("free_rations", {})
@@ -219,24 +230,32 @@ static func calc_offline_payout(id: String, elapsed_sec: float) -> Dictionary:
 	var ration_label: String = str(rations_cfg.get("label", ""))
 	var coins: int = 0
 	var rations: int = 0
+	var stipend_left: float = stipend_carry
+	var ration_left: float = ration_carry
 	if is_finite(elapsed_sec) and elapsed_sec > 0.0:
 		var capped: float = clampf(elapsed_sec, 0.0, MAX_OFFLINE_SEC)
 		var s_amount: int = maxi(0, int(stipend.get("amount", 0)))
 		var s_interval_raw: Variant = stipend.get("interval_sec", 0.0)
 		var s_interval: float = float(s_interval_raw) if (s_interval_raw is float or s_interval_raw is int) else 0.0
 		if s_amount > 0 and is_finite(s_interval) and s_interval > 0.0:
-			var s_cycles: int = int(floor(capped / s_interval))
+			var s_total: float = stipend_carry + capped
+			var s_cycles: int = int(floor(s_total / s_interval))
+			stipend_left = s_total - float(s_cycles) * s_interval
 			coins = s_cycles * s_amount
 		var r_enabled: bool = bool(rations_cfg.get("enabled", false))
 		var r_amount: int = maxi(0, int(rations_cfg.get("amount", 0)))
 		var r_interval_raw: Variant = rations_cfg.get("interval_sec", 0.0)
 		var r_interval: float = float(r_interval_raw) if (r_interval_raw is float or r_interval_raw is int) else 0.0
 		if r_enabled and r_amount > 0 and is_finite(r_interval) and r_interval > 0.0:
-			var r_cycles: int = int(floor(capped / r_interval))
+			var r_total: float = ration_carry + capped
+			var r_cycles: int = int(floor(r_total / r_interval))
+			ration_left = r_total - float(r_cycles) * r_interval
 			rations = r_cycles * r_amount
 	return {
 		"coins": coins,
 		"rations": rations,
 		"stipend_label": stipend_label,
 		"ration_label": ration_label,
+		"stipend_left": stipend_left,
+		"ration_left": ration_left,
 	}

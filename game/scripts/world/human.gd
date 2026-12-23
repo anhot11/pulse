@@ -14,6 +14,8 @@ signal food_grabbed
 signal eat_finished
 signal arrived
 signal footstep(side: String)
+## El puño toca el saco del gym (mismo fotograma en que debe recibir el impulso).
+signal gym_bag_contact(point: Vector3, dir: Vector3, power: float)
 
 const SKIN_SHADER := preload("res://shaders/skin.gdshader")
 const SKIN_LITE_SHADER := preload("res://shaders/skin_lite.gdshader")
@@ -31,16 +33,18 @@ const JIGGLE := {
 ## signo hacia dentro (compresión en Z multiplica k.z *= 2.2) y ganancia de inercia.
 const JIGGLE_OSC := {
 	"chest_l": {"omega": Vector3(13.0, 11.0, 16.0), "damping": Vector3(0.28, 0.26, 0.35),
-		"max_disp": Vector3(0.016, 0.024, 0.014), "inward_z": -1.0, "gain": 0.45, "pair": "chest_r"},
+		"max_disp": Vector3(0.0135, 0.020, 0.012), "inward_z": -1.0, "gain": 0.27, "pair": "chest_r"},
 	"chest_r": {"omega": Vector3(13.0, 11.0, 16.0), "damping": Vector3(0.28, 0.26, 0.35),
-		"max_disp": Vector3(0.016, 0.024, 0.014), "inward_z": -1.0, "gain": 0.45, "pair": "chest_l"},
+		"max_disp": Vector3(0.0135, 0.020, 0.012), "inward_z": -1.0, "gain": 0.27, "pair": "chest_l"},
 	"glute_l": {"omega": Vector3(19.0, 17.0, 22.0), "damping": Vector3(0.36, 0.34, 0.42),
-		"max_disp": Vector3(0.012, 0.014, 0.016), "inward_z": 1.0, "gain": 0.55, "pair": "glute_r"},
+		"max_disp": Vector3(0.0076, 0.0088, 0.0099), "inward_z": 1.0, "gain": 0.33, "pair": "glute_r"},
 	"glute_r": {"omega": Vector3(19.0, 17.0, 22.0), "damping": Vector3(0.36, 0.34, 0.42),
-		"max_disp": Vector3(0.012, 0.014, 0.016), "inward_z": 1.0, "gain": 0.55, "pair": "glute_l"},
+		"max_disp": Vector3(0.0076, 0.0088, 0.0099), "inward_z": 1.0, "gain": 0.33, "pair": "glute_l"},
 }
 const JIGGLE_CROSS_COUPLE := 0.20
 const SPANK_CROSS_IMPULSE := 0.22
+## Sin physics_full (Ultra Bajo, 30 Hz) la inercia pesa menos: ese perfil se mueve aún menos.
+const JIGGLE_LITE_GAIN := 0.6
 const HAIR_SHADER := preload("res://shaders/hair.gdshader")
 const BROW_SHADER := preload("res://shaders/brow.gdshader")
 const EYE_SHADER := preload("res://shaders/eye.gdshader")
@@ -48,10 +52,32 @@ const FACE_MESHES := ["Body", "Eyebrows", "Eyelashes"]
 const SPRING_BONES := ["spine_01", "spine_02", "spine_03", "neck_01", "head",
 	"upperarm_l", "lowerarm_l", "upperarm_r", "lowerarm_r"]
 const ARM_SPRINGS := ["upperarm_l", "lowerarm_l", "upperarm_r", "lowerarm_r"]
+## Muelle PD de cada hueso: (rigidez k, amortiguamiento zeta, ángulo máximo en rad). Entre las
+## tres vértebras el tronco no pasa de 0,9 rad por muchos empujones seguidos que reciba.
+const SPRING_CFG := {
+	"spine_01": Vector3(70.0, 0.32, 0.30), "spine_02": Vector3(70.0, 0.32, 0.30),
+	"spine_03": Vector3(70.0, 0.32, 0.30), "neck_01": Vector3(48.0, 0.32, 0.34),
+	"head": Vector3(48.0, 0.32, 0.38),
+	"upperarm_l": Vector3(38.0, 0.42, 0.55), "lowerarm_l": Vector3(38.0, 0.42, 0.55),
+	"upperarm_r": Vector3(38.0, 0.42, 0.55), "lowerarm_r": Vector3(38.0, 0.42, 0.55),
+}
+## Velocidades máximas que deja un empujón: giro de un hueso (rad/s) y muñeca (m/s).
+const PUSH_SPIN_MAX := 7.0
+const PUSH_WRIST_MAX := 3.5
 const WALK_SPEED := 1.25
 const RUN_SPEED := 2.40
-const STRIDE := 0.56
-const RUN_STRIDE := 0.82
+## Paso (m entre apoyos) a WALK_SPEED; el real sale de velocidad / cadencia (ver _gait_step).
+const STRIDE := 0.60
+## Aceleraciones de la marcha (m/s²) y distancia que se recorre de lado sin darse la vuelta.
+const WALK_ACCEL := 2.6
+const RUN_ACCEL := 3.4
+const WALK_DECEL := 3.5
+const SIDESTEP_DIST := 0.35
+## Fracción del ciclo con el pie apoyado (andar: doble apoyo; correr: fase de vuelo).
+const WALK_DUTY := 0.60
+const RUN_DUTY := 0.36
+## Giro máximo del pie apoyado respecto a la pelvis antes de pivotar sobre la bola (rad).
+const FOOT_TWIST_MAX := 0.8
 
 enum Pose { IDLE, EAT, HAPPY, BATH, PLAY, SLEEP }
 
@@ -144,25 +170,41 @@ var _spank_turn := 1.6  # giro total (rad) hacia el jugador, repartido entre tro
 var arm_clip := 0.0
 var update_us := 0  # coste del último fotograma de animación (autotest)
 
-# Muelles (Euphoria Lite).
+# Muelles (Euphoria Lite). _spr_th es el ángulo que se dibuja, interpolado entre los dos
+# últimos pasos de física (_spr_prev y _spr_cur).
 var _spr_th := {}
 var _spr_w := {}
+var _spr_cur := {}
+var _spr_prev := {}
 var _spr_acc := 0.0
+var _spr_pending := 0.0  # tiempo real desde la última muestra de velocidad
 var _last_vel := Vector3.ZERO
 ## Física secundaria (desplazamientos en el espacio de la malla, ver jiggle.gdshaderinc):
 ## posición y velocidad de los 4 osciladores viscoelásticos (pecho L/R, glúteo L/R), falda y pelo.
 var jiggle := {"chest": Vector3.ZERO, "glute": Vector3.ZERO, "drape": Vector3.ZERO, "hair": Vector3.ZERO}
 var _jig_v := {"chest": Vector3.ZERO, "glute": Vector3.ZERO, "drape": Vector3.ZERO, "hair": Vector3.ZERO}
 var _osc_pos := {"chest_l": Vector3.ZERO, "chest_r": Vector3.ZERO, "glute_l": Vector3.ZERO, "glute_r": Vector3.ZERO}
+var _osc_prev := {"chest_l": Vector3.ZERO, "chest_r": Vector3.ZERO, "glute_l": Vector3.ZERO, "glute_r": Vector3.ZERO}
 var _osc_vel := {"chest_l": Vector3.ZERO, "chest_r": Vector3.ZERO, "glute_l": Vector3.ZERO, "glute_r": Vector3.ZERO}
 var _osc_clamped := {"chest_l": Vector3.ZERO, "chest_r": Vector3.ZERO, "glute_l": Vector3.ZERO, "glute_r": Vector3.ZERO}
 var _osc_scale := {"chest_l": Vector2.ONE, "chest_r": Vector2.ONE, "glute_l": Vector2.ONE, "glute_r": Vector2.ONE}
 var _jig_last := {}
 var _jig_vel := {}
 var _jig_acc := 0.0
-var _jig_skip_frame := false
 var _jig_pending_dt := 0.0
+# Falda y pelo: estado del muelle en los dos últimos pasos (jiggle lleva el valor dibujado).
+var _jig_x := {"drape": Vector3.ZERO, "hair": Vector3.ZERO}
+var _jig_x_prev := {"drape": Vector3.ZERO, "hair": Vector3.ZERO}
 var _jig_sent := {}
+# Últimos valores enviados a los shaders (para no repetir llamadas).
+var _sent_chest_l := Vector3.ZERO
+var _sent_chest_r := Vector3.ZERO
+var _sent_glute_l := Vector3.ZERO
+var _sent_glute_r := Vector3.ZERO
+var _sent_drape := Vector3.ZERO
+var _sent_hair := Vector3.ZERO
+var _sent_inv_s := 0.0
+var _sec_mats: Array[ShaderMaterial] = []
 ## Onda superficial de impacto y marca roja persistente en espacio normalizado v_p.
 var _impact_pos_local := Vector3.ZERO
 var _impact_time := 10.0
@@ -172,6 +214,7 @@ var _leg_mark_pos := Vector3.ZERO
 var _leg_mark_time := 10.0
 var _leg_mark_strength := 0.0
 var _impact_dirty := true
+var _impact_send_t := 0.0
 var _leg_slapped := false
 ## Mayor desplazamiento alcanzado por cada muelle (lo comprueba el autotest).
 var jiggle_peak := {"chest": 0.0, "glute": 0.0, "drape": 0.0, "hair": 0.0}
@@ -184,10 +227,9 @@ var _run_goal := false
 var _mood_energy := 0.8
 var _mood_hunger := 0.8
 var _walk_hand_w := {"l": 0.0, "r": 0.0}
-var _walk_from := Vector3.ZERO
 var _walk_to := Vector3.ZERO
-var _walk_t := -1.0
-var _walk_dur := 1.0
+var _walk_vel := Vector3.ZERO  # velocidad real (espacio del padre): continua al frenar y girar
+var _walk_last := Vector3.ZERO  # posición tras el último paso propio (detecta recolocaciones)
 var _walk_phase := 0.0
 var _step_idx := 0  # último apoyo de talón contado (par = izquierdo)
 ## Fuerza de la última pisada en dB (se fija justo antes de emitir `footstep`).
@@ -196,7 +238,31 @@ var _walk_amount := 0.0
 var _yaw := 0.0
 var _yaw_goal := 0.0
 var _end_yaw := 0.0
-var _walk_stage := 0  # 0 parado, 1 girando, 2 andando, 3 girando de vuelta
+var _yaw_vel := 0.0
+var _yaw_turn := 0.0  # giro pendiente con signo (rad)
+var _walk_stage := 0  # 0 parado, 2 andando (gira mientras arranca), 3 girando de vuelta
+# Pies (0 = izquierdo, 1 = derecho): durante el apoyo quedan clavados en el suelo (espacio del
+# padre) y en el vuelo van al siguiente punto de apoyo; la IK usa el desvío en espacio del nodo.
+var _feet_settled := true  # quietos bajo la cadera
+var _cadence := 1.5  # apoyos por segundo
+var _gait_k := 0.0  # amplitud del rodamiento del pie según la velocidad
+var _gait_dt := 0.0
+var _stance_half := 0.0  # semiseparación de los tobillos (m)
+var _leg_drop := 0.0  # descenso de pelvis para que la pierna de apoyo alcance el suelo
+var _foot_swing := PackedFloat32Array([-1.0, -1.0])  # -1 apoyo, -2 apoyo sin paso, 0..1 vuelo
+var _foot_f0 := PackedFloat32Array([0.0, 0.0])
+var _foot_pos := PackedVector3Array([Vector3.ZERO, Vector3.ZERO])
+var _foot_yaw := PackedFloat32Array([0.0, 0.0])
+var _foot_from := PackedVector3Array([Vector3.ZERO, Vector3.ZERO])
+var _foot_from_yaw := PackedFloat32Array([0.0, 0.0])
+var _foot_to := PackedVector3Array([Vector3.ZERO, Vector3.ZERO])
+var _foot_to_yaw := PackedFloat32Array([0.0, 0.0])
+var _foot_off := PackedVector3Array([Vector3.ZERO, Vector3.ZERO])
+var _foot_twist := PackedFloat32Array([0.0, 0.0])
+var _foot_lift := PackedFloat32Array([0.0, 0.0])
+var _foot_roll := PackedFloat32Array([0.0, 0.0])
+var _foot_toe := PackedFloat32Array([0.0, 0.0])
+var _foot_heel := PackedFloat32Array([0.0, 0.0])  # 1 si el apoyo empezó con un contacto de talón
 
 # Comer.
 var _eat_t := -1.0
@@ -215,7 +281,10 @@ var _food_model: FoodModel
 var _hand_rest := Basis()
 var _hand_goal := Quaternion.IDENTITY
 var _hand_w := 0.0
+var _hand_real := Quaternion.IDENTITY  # giro con el que quedó la mano (ya con los límites)
 var _wrist_deg := 0.0
+var _grab := Vector3.ZERO  # punto de la comida, aún en el plato, que coge la mano
+var _eat_lean_w := 0.0  # 0 … 1: inclinación del tronco hacia el plato
 # Giro de la comida respecto a la mano en reposo: con la mano en el marco del bocado, la
 # pieza queda derecha y con su +X hacia la boca.
 var _hold_q := Quaternion.IDENTITY
@@ -797,6 +866,35 @@ var dance_t := 0.0
 var gym_style := "workout"
 var _gym_prop := ""
 var _dumbbells: Array[Node3D] = []
+## Ejercicios que usan el equipo físico del patio (el resto son clips o la rutina libre).
+const GYM_EQUIPMENT: Array[String] = ["curl", "press", "squat", "pullup", "bag"]
+## Fase del ejercicio: el esfuerzo máximo cae en cada múltiplo de PI (la pone main con el ritmo).
+var gym_phase := 0.0
+## Barra olímpica que se lleva a la espalda en la sentadilla (nodo del rack).
+var gym_bar: Node3D
+## Centro (global) de la barra fija de dominadas.
+var gym_hang := Vector3.ZERO
+## Callable(desde: Vector3) -> Vector3: punto de la superficie del saco que mira a `desde`.
+var gym_bag_surface := Callable()
+const GYM_WRIST_MAX := 1.31  # 75°
+const PUNCH_OUT := 0.13  # s del toque al contacto
+const PUNCH_HOLD := 0.05
+const PUNCH_BACK := 0.24
+var _gym_w := 0.0  # 0 → 1: entrada suave al agarre
+var _gym_lift := 0.0
+var _gym_f := Vector3.ZERO  # hacia dónde apuntan los dedos
+var _gym_n := Vector3.ZERO  # hacia dónde mira la palma (cero: la mano sigue al antebrazo)
+var _gym_hand := {}  # lado -> [muñeca→nudillo, palma, rotación inversa del marco] en reposo
+var _gym_bar_rest := Vector3.ZERO
+var _punch_t := -1.0
+var _punch_side := "r"
+var _punch_power := 1.0
+var _punch_hit := false
+var _punch_emit := false
+var _punch_at := Vector3.ZERO
+var _punch_dir := Vector3.ZERO
+var _punch_lunge := 0.0
+var _fingers := ""
 var _grooming := false
 var _active_clip_path := ""
 var _clip_active := false
@@ -816,18 +914,25 @@ func set_action(a: String) -> void:
 		gym_style = "workout"
 		if _gym_prop != "":
 			set_gym_prop("")
+		_set_fingers("")
 
 
 func set_gym_style(style_id: String) -> void:
-	var s := style_id if style_id in ["curl", "squat", "pullup", "bag", "workout"] else "workout"
+	var s := style_id if style_id in GYM_EQUIPMENT else "workout"
 	gym_style = s
+	_gym_w = 0.0
+	_punch_t = -1.0
+	_punch_emit = false
+	if s in GYM_EQUIPMENT:
+		_gym_setup()
+	_set_fingers("" if s == "workout" else ("fist" if s == "bag" else "grip"))
 	_grooming = false
 	_active_clip_path = ""
 	_clip_active = false
 	_gesture_left = 0.0
 	action = "workout"
 	dance_t = 0.0
-	set_gym_prop("dumbbells" if s == "curl" else "")
+	set_gym_prop("dumbbells" if s in ["curl", "press"] else "")
 
 
 func set_gym_prop(prop: String) -> void:
@@ -838,6 +943,110 @@ func set_gym_prop(prop: String) -> void:
 	for n: Node3D in _dumbbells:
 		if is_instance_valid(n):
 			n.visible = show_db
+
+
+## Escala de las posturas del gym según la estatura (1 = 1,60 m).
+func _gym_k() -> float:
+	return clampf(height() / 1.6, 0.8, 1.25)
+
+
+## Esfuerzo 0..1 del ejercicio con derivada continua; vale 1 justo en el pulso del ritmo.
+func gym_effort() -> float:
+	return smoothstep(0.0, 1.0, 0.5 + 0.5 * cos(2.0 * gym_phase))
+
+
+## Distancia (m) del personaje a la cara del saco para golpear con el brazo casi extendido.
+func gym_bag_distance() -> float:
+	_gym_setup()
+	var hd: Array = _gym_hand.get("r", [])
+	var knuckle: float = (hd[0] as Vector3).length() if not hd.is_empty() else 0.09
+	return _arm_len * 1.01 + knuckle + 0.07 * _gym_k()
+
+
+## Cuánto cuelga el cuerpo por detrás de la barra de dominadas (la cara pasa a 4 cm).
+func gym_hang_back() -> float:
+	return 0.19 * _gym_k()
+
+
+## Lanza un puñetazo al saco (alternando manos). False si aún hay otro en camino.
+func gym_punch(power := 1.0) -> bool:
+	if gym_style != "bag" or (_punch_t >= 0.0 and _punch_t < PUNCH_OUT + PUNCH_HOLD):
+		return false
+	_punch_side = "l" if _punch_side == "r" else "r"
+	_punch_t = 0.0
+	_punch_power = power
+	_punch_hit = false
+	return true
+
+
+## Extensión 0..1 del puñetazo: acelera hasta el contacto, empuja un instante y vuelve.
+func _punch_ext() -> float:
+	if _punch_t < 0.0:
+		return 0.0
+	if _punch_t < PUNCH_OUT:
+		var u := _punch_t / PUNCH_OUT
+		return u * u
+	return 1.0 - smoothstep(0.0, 1.0, (_punch_t - PUNCH_OUT - PUNCH_HOLD) / PUNCH_BACK)
+
+
+## Datos de reposo de las manos y punto del trapecio donde apoya la barra (una sola vez).
+func _gym_setup() -> void:
+	if skeleton == null or not _gym_hand.is_empty():
+		return
+	for side: String in ["l", "r"]:
+		if not (_has("hand_" + side) and _has("middle_01_" + side) and _has("index_01_" + side) and _has("pinky_01_" + side)):
+			continue
+		var d := _ro("middle_01_" + side) - _ro("hand_" + side)
+		var palm := _palm_rest(side)
+		_gym_hand[side] = [d, palm, _gym_frame(d, palm).inverse()]
+	if _has("spine_03") and _has("upperarm_l"):
+		var y := _ro("upperarm_l").y + 0.045 * _gym_k()
+		var p := Vector3(0.0, y, _ro("spine_03").z - 0.03)
+		if map != null and map.ok:
+			p += map.skel_to_mesh.basis.inverse() * map.torso_push(map.skel_to_mesh * p, 0.022)
+		_gym_bar_rest = p
+
+
+## Normal de la palma en reposo (hacia donde cierran los dedos). El producto meñique→índice
+## × dedos sale hacia la palma en la derecha y hacia el dorso en la izquierda.
+func _palm_rest(side: String) -> Vector3:
+	var d := _ro("middle_01_" + side) - _ro("hand_" + side)
+	var across := _ro("index_01_" + side) - _ro("pinky_01_" + side)
+	var palm := across.cross(d).normalized()
+	return palm if side == "r" else -palm
+
+
+## Rotación que lleva X a los dedos e Y a la palma.
+static func _gym_frame(f: Vector3, n: Vector3) -> Quaternion:
+	var x := f.normalized()
+	var y := n.slide(x).normalized()
+	return Basis(x, y, x.cross(y)).get_rotation_quaternion()
+
+
+## Cierra los dedos ("grip": alrededor de una barra; "fist": puño) o los deja en reposo ("").
+## Los dedos no los toca nadie más por fotograma, así que basta con fijarlos al cambiar.
+func _set_fingers(kind: String) -> void:
+	if kind == _fingers or skeleton == null:
+		return
+	_fingers = kind
+	var ang := Vector3.ZERO
+	if kind == "grip":
+		ang = Vector3(0.5, 1.5, 1.0)
+	elif kind == "fist":
+		ang = Vector3(1.35, 1.6, 1.0)
+	for side: String in ["l", "r"]:
+		if not (_has("index_01_" + side) and _has("pinky_01_" + side)):
+			continue
+		var axis := (_ro("index_01_" + side) - _ro("pinky_01_" + side)).normalized() * (1.0 if side == "r" else -1.0)
+		for f: String in ["index", "middle", "ring", "pinky"]:
+			for k in 3:
+				var bn := "%s_0%d_%s" % [f, k + 1, side]
+				if not _has(bn):
+					continue
+				var idx: int = _bones[bn]
+				var g := _rest_q[idx]
+				var q := Quaternion(axis, ang[k])
+				skeleton.set_bone_pose_rotation(idx, (_rest_lq[idx] * (g.inverse() * q * g)).normalized())
 
 
 func set_grooming(on: bool) -> void:
@@ -866,7 +1075,7 @@ func play_gesture(id: String) -> float:
 
 
 func set_dance_style(id: String) -> void:
-	if id in ["curl", "squat", "pullup", "bag"]:
+	if id in GYM_EQUIPMENT:
 		set_gym_style(id)
 		return
 	var d := DanceLibrary.find(id)
@@ -877,6 +1086,7 @@ func set_dance_style(id: String) -> void:
 		gym_style = "workout"
 		if _gym_prop != "":
 			set_gym_prop("")
+		_set_fingers("")
 	_active_clip_path = str(d.get("path", "")) if str(d.get("kind", "proc")) == "clip" else ""
 	_clip_active = _active_clip_path != ""
 
@@ -911,7 +1121,7 @@ func reach(point_global: Vector3, duration := 0.35) -> void:
 
 ## Impulso físico en un punto del cuerpo (global): Euphoria Lite reparte r × F.
 func push(point_global: Vector3, impulse_global: Vector3) -> void:
-	if skeleton == null:
+	if skeleton == null or not (point_global.is_finite() and impulse_global.is_finite()):
 		return
 	var inv := skeleton.global_transform.affine_inverse()
 	var p := inv * point_global
@@ -922,7 +1132,8 @@ func push(point_global: Vector3, impulse_global: Vector3) -> void:
 		if _wrist.has(side) and _has("lowerarm_" + side):
 			var dd := minf(p.distance_to(_P[_bones["lowerarm_" + side]]), p.distance_to(_wrist[side]))
 			if dd < 0.15:
-				_wrist_vel[side] = (_wrist_vel.get(side, Vector3.ZERO) as Vector3) + f * 0.9 * (1.0 - dd / 0.15)
+				var wv := (_wrist_vel.get(side, Vector3.ZERO) as Vector3) + f * 0.9 * (1.0 - dd / 0.15)
+				_wrist_vel[side] = wv.limit_length(PUSH_WRIST_MAX)
 	for b: String in SPRING_BONES:
 		if not _has(b):
 			continue
@@ -934,7 +1145,7 @@ func push(point_global: Vector3, impulse_global: Vector3) -> void:
 		var w := 1.0 / (1.0 + dist * dist * 40.0)
 		if b in ARM_SPRINGS:
 			w *= 1.6
-		_spr_w[b] = (_spr_w[b] as Vector3) + r.cross(f) * w * 9.0
+		_spr_w[b] = ((_spr_w[b] as Vector3) + r.cross(f) * w * 9.0).limit_length(PUSH_SPIN_MAX)
 
 
 ## Reacción al tacto en una zona del cuerpo (ver hit_zone). En el baño (bath = true) las
@@ -1207,28 +1418,53 @@ static func _ray_capsule(o: Vector3, d: Vector3, a: Vector3, b: Vector3, r: floa
 	return best
 
 
-## Caminar hasta un punto (espacio del padre): se gira, anda y vuelve a mirar al frente.
+## Caminar hasta un punto (espacio del padre): se gira mientras arranca, anda y vuelve a mirar
+## a `end_yaw`. Se puede llamar en marcha: conserva la velocidad y corrige el rumbo.
 func walk_to(target: Vector3, end_yaw := 0.0) -> void:
-	_walk_from = position
 	_walk_to = Vector3(target.x, position.y, target.z)
-	var dist := _walk_from.distance_to(_walk_to)
 	_end_yaw = end_yaw
-	if dist < 0.05:
+	var to := _walk_to - position
+	var dist := to.length()
+	if dist < 0.004 and _walk_vel.length() < 0.05:
 		_walk_stage = 3
 		_yaw_goal = end_yaw
 		return
-	_walk_dur = clampf(dist / WALK_SPEED, 0.9, 4.0)
-	var dir := (_walk_to - _walk_from).normalized()
-	_yaw_goal = atan2(dir.x, dir.z)
-	_walk_stage = 1
-	_walk_t = 0.0
+	_walk_stage = 2
+	# Un ajuste corto se hace con un paso lateral, sin darse la vuelta.
+	_yaw_goal = atan2(to.x, to.z) if dist > SIDESTEP_DIST else end_yaw
+
+
+## Punto donde se detendría frenando con naturalidad desde ahora.
+func stop_point() -> Vector3:
+	return position + _walk_vel * (_walk_vel.length() / (2.0 * WALK_DECEL))
+
+
+## Corta la marcha en seco: alguien ha recolocado al personaje (posición o giro impuestos).
+func _halt_walk() -> void:
+	_walk_stage = 0
+	_walk_vel = Vector3.ZERO
+	_yaw_vel = 0.0
+	_yaw_turn = 0.0
+	_yaw_goal = _yaw
+	_walk_last = position
+	_feet_settled = true
+	_leg_drop = 0.0
+	for i in 2:
+		_foot_swing[i] = -1.0
+		_foot_off[i] = Vector3.ZERO
+		_foot_twist[i] = 0.0
+		_foot_lift[i] = 0.0
+		_foot_roll[i] = 0.0
+		_foot_toe[i] = 0.0
+		_foot_heel[i] = 0.0
 
 
 func is_walking() -> bool:
 	return _walk_stage != 0
 
 
-## Activa o desactiva el modo correr (mezcla suave entre walk y run).
+## Activa o desactiva el modo correr. La pose (run_amount) sigue a la velocidad real, así que
+## parado nunca corre.
 func set_running(on: bool) -> void:
 	_run_goal = on
 
@@ -1272,6 +1508,9 @@ func has_shoes_equipped() -> bool:
 ## a `take_next_bite()`.
 func start_eating(plate_global: Vector3, bites: int, food: FoodModel = null, manual := true) -> void:
 	_plate = skeleton.global_transform.affine_inverse() * plate_global if skeleton else plate_global
+	_grab = _plate
+	if skeleton and food:
+		_grab = skeleton.global_transform.affine_inverse() * food.grip_global()
 	_eat_bites = maxi(1, bites)
 	_eat_bite = 0
 	_eat_t = 0.0
@@ -1367,6 +1606,11 @@ func food_grip() -> Node3D:
 	return _food_grip
 
 
+## Agarre en la mano: avance hacia los nudillos y separación de la palma (partes de su largo).
+const GRIP_ALONG := 0.8
+const GRIP_PALM := 0.35
+
+
 ## Construye el par de mancuernas físicas (barra cromada + discos mate oscuros/coral)
 ## ancladas a ambas manos; permanecen ocultas fuera de ejercicios con mancuernas.
 func _build_dumbbells() -> void:
@@ -1416,12 +1660,13 @@ func _build_dumbbells() -> void:
 		if across.length_squared() < 1e-6:
 			across = _fwd
 		var axis := across.normalized()
-		var palm := axis.cross(d)
+		var palm := axis.cross(d) * (1.0 if side == "r" else -1.0)
 		if palm.length_squared() < 1e-6:
-			palm = _left if side == "r" else -_left
+			palm = -_left if side == "l" else _left
 		else:
 			palm = palm.normalized()
-		var grip_rest := hand_origin + d * 0.65 + palm * 0.018
+		# Mismo punto de agarre que la barra: en el hueco de los dedos cerrados, sin entrar en la palma.
+		var grip_rest := hand_origin + d * GRIP_ALONG + palm * (d.length() * GRIP_PALM + 0.013)
 		var inv := hb.basis.inverse().orthonormalized()
 		var local_y := (inv * axis).normalized()
 		var ref := (inv * d).normalized()
@@ -1603,66 +1848,266 @@ func _process_body(delta: float) -> void:
 
 
 func _update_walk(delta: float) -> void:
-	var fatigue := _fatigue_amount()
-	var mood_mult := _mood_speed_mult()
-	var run_target := 1.0 if _run_goal else 0.0
-	run_amount = move_toward(run_amount, run_target, delta * (3.6 if run_target > run_amount else 3.1))
-	var turn_speed := lerpf(5.5, 7.2, run_amount) * lerpf(1.0, 0.82, fatigue)
-	var move_mult := lerpf(1.0, RUN_SPEED / WALK_SPEED, run_amount) * mood_mult
-	match _walk_stage:
-		1:
-			_yaw = lerp_angle(_yaw, _yaw_goal, clampf(delta * turn_speed, 0.0, 1.0))
-			_walk_amount = move_toward(_walk_amount, 0.35, delta * lerpf(2.0, 3.0, run_amount))
-			if absf(angle_difference(_yaw, _yaw_goal)) < 0.12:
-				_walk_stage = 2
-				_walk_t = 0.0
-		2:
-			_walk_t += delta * move_mult
-			var k := clampf(_walk_t / _walk_dur, 0.0, 1.0)
-			# Arranque y frenada suaves.
-			var e := k * k * (3.0 - 2.0 * k)
-			position = _walk_from.lerp(_walk_to, e)
-			_walk_amount = move_toward(_walk_amount, 1.0 if k < 0.85 else 0.3, delta * lerpf(3.0, 4.4, run_amount))
-			_yaw = lerp_angle(_yaw, _yaw_goal, clampf(delta * turn_speed, 0.0, 1.0))
-			if k >= 1.0:
-				_walk_stage = 3
-				_yaw_goal = _end_yaw
-		3:
-			_yaw = lerp_angle(_yaw, _yaw_goal, clampf(delta * turn_speed, 0.0, 1.0))
-			_walk_amount = move_toward(_walk_amount, 0.0, delta * lerpf(2.0, 2.8, run_amount))
-			if absf(angle_difference(_yaw, _yaw_goal)) < 0.03:
-				_yaw = _yaw_goal
-				_walk_stage = 0
-				arrived.emit()
-		_:
-			_walk_amount = move_toward(_walk_amount, 0.0, delta * lerpf(2.0, 2.8, run_amount))
+	if position.distance_squared_to(_walk_last) > 0.09:
+		_halt_walk()
+	_gait_dt = minf(delta, 0.1)
+	# Subpasos: misma velocidad y mismos apoyos aunque el móvil vaya a pocos FPS.
+	var left := minf(delta, 0.5)
+	while left > 1e-5:
+		var h := minf(left, 0.034)
+		_move_step(h)
+		_gait_step(h)
+		left -= h
+	_walk_last = position
 	if not lying:
 		rotation = Vector3(0, _yaw, 0)
 	_apply_ground_offset()
-	var cadence_mult := lerpf(1.0, 1.62, run_amount) * mood_mult
-	var speed := WALK_SPEED * (1.0 if _walk_stage == 2 else 0.45) * cadence_mult
-	# Solo pisa andando o girando sobre sí mismo; el umbral descarta el roce al recoger los pies.
-	var can_step := _walk_stage != 0 and not lying and pose != Pose.SLEEP and sit < 0.25 and _walk_amount > 0.2
-	if _walk_amount > 0.01:
-		_walk_phase += delta * PI * speed / STRIDE * (0.6 + 0.4 * _walk_amount)
-		# ph_l = _walk_phase (contacto en múltiplos pares de PI),
-		# ph_r = _walk_phase + PI (contacto en múltiplos impares de PI).
-		# Al correr, run_sin baja el pie 0,18 rad antes (ver la IK de piernas).
-		var step_idx := floori((_walk_phase + 0.18 * run_amount) / PI)
-		if step_idx > _step_idx:
-			_step_idx = step_idx
-			if can_step:
-				# Pasitos de giro y frenada más flojos; al correr se pisa más fuerte.
-				step_gain_db = lerpf(-8.0, 0.0, clampf((_walk_amount - 0.2) / 0.5, 0.0, 1.0)) + 2.5 * run_amount
-				footstep.emit("l" if step_idx % 2 == 0 else "r")
-				if footstep.get_connections().is_empty():
-					Sfx.step()
 
 
+## Avance y giro del cuerpo: velocidad con aceleración limitada (sin saltos al arrancar, frenar,
+## cambiar de destino o dar media vuelta) y giro con muelle crítico resuelto de forma exacta.
+func _move_step(h: float) -> void:
+	var fatigue := _fatigue_amount()
+	var mood_mult := _mood_speed_mult()
+	var sp := _walk_vel.length()
+	var run_target := clampf((sp / mood_mult - WALK_SPEED - 0.05) / (RUN_SPEED - WALK_SPEED - 0.1), 0.0, 1.0)
+	run_amount = move_toward(run_amount, run_target, h * 4.0)
+	var d := angle_difference(_yaw, _yaw_goal)
+	if absf(d) > PI - 0.2 and absf(_yaw_vel) < 1.0:
+		# Media vuelta: siempre de cara a la cámara (pasando por giro 0).
+		d = -absf(d) if wrapf(_yaw, -PI, PI) > 0.0 else absf(d)
+	_yaw_turn = d
+	var om := lerpf(8.0, 9.5, run_amount) * lerpf(1.0, 0.82, fatigue)
+	var c := _yaw_vel - om * d
+	var x := (-d + c * h) * exp(-om * h)
+	_yaw_vel = clampf(c * exp(-om * h) - om * x, -7.0, 7.0)
+	_yaw += clampf(x + d, -7.0 * h, 7.0 * h)
+	match _walk_stage:
+		2:
+			var to := _walk_to - position
+			to.y = 0.0
+			var rem := to.length()
+			if rem < 0.0015 and sp < 0.3:
+				position = Vector3(_walk_to.x, position.y, _walk_to.z)
+				_walk_vel = Vector3.ZERO
+				_walk_stage = 3
+				_yaw_goal = _end_yaw
+				return
+			var dir := to / maxf(rem, 1e-6)
+			# Arranca según se orienta y llega con deceleración constante.
+			var align := 1.0
+			if rem > SIDESTEP_DIST:
+				align = smoothstep(-0.1, 0.75, sin(_yaw) * dir.x + cos(_yaw) * dir.z)
+			var hd := 0.5 * WALK_DECEL * h
+			var want := minf((RUN_SPEED if _run_goal else WALK_SPEED) * mood_mult * align,
+				sqrt(hd * hd + 2.0 * WALK_DECEL * rem) - hd)
+			if rem < SIDESTEP_DIST and sp < 0.6:
+				want = minf(want, 0.7)
+			var rate := 6.0 if want < sp else lerpf(WALK_ACCEL, RUN_ACCEL, run_amount)
+			_walk_vel = _walk_vel.move_toward(dir * want, rate * h)
+			position += _walk_vel * h
+			if rem < 0.22 and _walk_vel.dot(dir) > 0.0:
+				_yaw_goal = _end_yaw  # el último paso ya se abre hacia el frente
+		3:
+			var left_turn := angle_difference(_yaw, _yaw_goal)
+			if absf(left_turn) < 0.015 and absf(_yaw_vel) < 0.25:
+				_yaw += left_turn
+				_yaw_vel = 0.0
+				_walk_stage = 0
+				arrived.emit()
+
+
+## Ciclo de paso: fase, cadencia, apoyo en el suelo y vuelo de cada pie. La fase avanza con la
+## velocidad real (paso = velocidad / cadencia) y el pie apoyado no se mueve del suelo.
+func _gait_step(h: float) -> void:
+	var r := run_amount
+	var sp := _walk_vel.length()
+	var was_w := _walk_amount
+	var w_goal := clampf(sp / 0.9, 0.0, 1.0)
+	if _walk_stage != 0:
+		w_goal = maxf(w_goal, minf(0.3, absf(_yaw_vel) * 0.12))
+	_walk_amount = move_toward(_walk_amount, w_goal, h * lerpf(3.0, 4.4, r))
+	_gait_k = move_toward(_gait_k, clampf(sp / WALK_SPEED, 0.0, 1.0), h * 4.0)
+	_update_stance(h)
+	var can_step := not lying and pose != Pose.SLEEP and sit < 0.25 and not (action in ["dance", "workout"])
+	var go := can_step and _walk_stage != 0 and (sp > 0.03 or absf(_yaw_vel) > 0.25)
+	if not can_step:
+		_feet_settled = true
+	if _feet_settled:
+		if not go:
+			var q := 1.0 - exp(-6.0 * h)
+			for i in 2:
+				_foot_swing[i] = -1.0
+				_foot_off[i] = _foot_off[i].lerp(Vector3.ZERO, q)
+				_foot_twist[i] = lerpf(_foot_twist[i], 0.0, q)
+				_foot_lift[i] = lerpf(_foot_lift[i], 0.0, q)
+				_foot_roll[i] = lerpf(_foot_roll[i], 0.0, q)
+				_foot_toe[i] = lerpf(_foot_toe[i], 0.0, q)
+				_foot_heel[i] = 0.0
+			_leg_drop = lerpf(_leg_drop, 0.0, q)
+			return
+		_feet_settled = false
+		for i in 2:
+			_foot_pos[i] = _foot_home(i, position, _yaw) + Basis(Vector3.UP, _yaw) * _foot_off[i]
+			_foot_yaw[i] = _yaw + _foot_twist[i]
+		if was_w < 0.06:
+			# Sale con el pie del lado hacia el que gira, que despega de inmediato.
+			var base := TAU * WALK_DUTY - (0.0 if _yaw_vel >= 0.0 else PI)
+			_walk_phase = base + TAU * ceilf((_walk_phase - base) / TAU)
+			_step_idx = floori(_walk_phase / PI)
+	var cad := lerpf(1.45 + 0.52 * sp, 1.55 + 0.58 * sp, r)
+	cad = maxf(cad, minf(2.9, 1.5 + absf(_yaw_vel) * 0.5))
+	if sp < 0.25:
+		cad = maxf(cad, 2.6)
+	_cadence = move_toward(_cadence, cad, h * 9.0)
+	_walk_phase += h * PI * _cadence
+	var duty := lerpf(WALK_DUTY, RUN_DUTY, r)
+	var dir := _walk_vel / sp if sp > 1e-4 else Vector3.ZERO
+	var heel := lerpf(0.26, 0.10, r) * _gait_k * lerpf(1.0, 0.72, _fatigue_amount())
+	var push := 0.80 * _gait_k * lerpf(1.0, 0.85, _fatigue_amount())
+	var home_ok := true
+	for i in 2:
+		# Fase propia: 0 = contacto de talón; el derecho va medio ciclo después.
+		var f := fposmod(_walk_phase / TAU + 0.5 * i, 1.0)
+		_pivot_foot(i)
+		var off := _foot_pos[i] - _foot_home(i, position, _yaw)
+		var twist := absf(_foot_yaw[i] - _yaw)
+		var placed := off.length() < 0.03 and twist < 0.08
+		if _foot_swing[i] == -1.0:
+			if f >= duty:
+				if go or not placed:
+					_lift_foot(i, f)
+				else:
+					_foot_swing[i] = -2.0
+			elif f > 0.3 and _foot_swing[1 - i] < 0.0 and -off.dot(dir) > 0.54 * _leg_len():
+				_lift_foot(i, f)  # la pierna de atrás ya no da más de sí
+		elif _foot_swing[i] == -2.0 and go and f >= duty and f < 0.85:
+			_lift_foot(i, f)  # vuelve a andar antes de completar el paso omitido
+		if _foot_swing[i] >= 0.0 and f >= _foot_f0[i]:
+			var u := (f - _foot_f0[i]) / maxf(1.0 - _foot_f0[i], 0.05)
+			_foot_swing[i] = u
+			var reach := _swing_foot(i, u, (1.0 - f) * 2.0 / _cadence, duty, h)
+			var bell := sin(PI * u)
+			_foot_lift[i] = bell * bell * lerpf(0.045, 0.13, r) * clampf(reach / 0.5, 0.35, 1.0)
+			_foot_roll[i] = push * (1.0 - smoothstep(0.0, 0.6, u)) - heel * smoothstep(0.5, 0.95, u)
+			_foot_toe[i] = maxf(0.0, _foot_roll[i]) * (1.0 - smoothstep(0.0, 0.4, u))
+		else:
+			if _foot_swing[i] >= 0.0:
+				_swing_foot(i, 1.0, 0.0, duty, h)
+				_foot_swing[i] = -1.0
+				_foot_heel[i] = 1.0
+			elif _foot_swing[i] == -2.0 and f < duty:
+				_foot_swing[i] = -1.0
+				_foot_heel[i] = 0.0
+			_foot_lift[i] = 0.0
+			if _foot_swing[i] == -2.0:
+				_foot_roll[i] = lerpf(_foot_roll[i], 0.0, 1.0 - exp(-15.0 * h))
+			else:
+				# Talón -> planta -> punta: contacto con la punta arriba, pie plano e impulso.
+				var st := minf(f / duty, 1.0)
+				_foot_roll[i] = push * smoothstep(lerpf(0.5, 0.35, r), 1.0, st) \
+					- heel * _foot_heel[i] * (1.0 - smoothstep(0.0, 0.25, st))
+			_foot_toe[i] = maxf(0.0, _foot_roll[i])
+		if _foot_swing[i] >= 0.0 or not placed:
+			home_ok = false
+		off = _foot_pos[i] - _foot_home(i, position, _yaw)
+		# Tope de seguridad tras un tirón del render: el pie nunca queda fuera de alcance.
+		_foot_off[i] = Basis(Vector3.UP, -_yaw) * off.limit_length(0.62)
+		_foot_twist[i] = clampf(_foot_yaw[i] - _yaw, -FOOT_TWIST_MAX, FOOT_TWIST_MAX)
+	if not go and home_ok and _gait_k < 0.02:
+		_feet_settled = true
+	# Pisada justo en el contacto: izquierdo en múltiplos pares de PI, derecho en impares.
+	var step_idx := floori(_walk_phase / PI)
+	if step_idx > _step_idx:
+		_step_idx = step_idx
+		# Solo suena andando o girando sobre sí mismo; el umbral descarta el roce al recoger los pies.
+		if can_step and _walk_stage != 0 and _walk_amount > 0.2:
+			# Pasitos de giro y frenada más flojos; al correr se pisa más fuerte.
+			step_gain_db = lerpf(-8.0, 0.0, clampf((_walk_amount - 0.2) / 0.5, 0.0, 1.0)) + 2.5 * run_amount
+			footstep.emit("l" if step_idx % 2 == 0 else "r")
+			if footstep.get_connections().is_empty():
+				Sfx.step()
+
+
+## Separación de los pies: algo menor que en reposo (el rig viene con las piernas abiertas) y
+## más cerrada al andar y al correr. Sentada, tumbada o en el gimnasio, la del rig.
+func _update_stance(h: float) -> void:
+	if not _has("foot_l"):
+		return
+	var fem := 1.0 if gender == "f" else 0.0
+	var rest := absf(_ro("foot_l").x) + lerpf(0.018, 0.006, fem)
+	if _stance_half <= 0.0:
+		_stance_half = rest
+	if lying or sit > 0.0 or pose == Pose.SLEEP or action == "workout":
+		_stance_half = move_toward(_stance_half, rest, h * 0.06)
+		return
+	var moving := lerpf(lerpf(0.095, 0.085, fem), lerpf(0.07, 0.06, fem), run_amount)
+	_stance_half = move_toward(_stance_half, lerpf(lerpf(0.155, 0.13, fem), moving, _walk_amount), h * 0.25)
+
+
+func _leg_len() -> float:
+	if not _has("foot_l"):
+		return 0.75
+	return _ro("thigh_l").distance_to(_ro("calf_l")) + _ro("calf_l").distance_to(_ro("foot_l"))
+
+
+## Punto del suelo bajo la cadera donde descansa el pie i para una posición y un giro del cuerpo.
+func _foot_home(i: int, pos: Vector3, yaw: float) -> Vector3:
+	var z := _ro("foot_l").z if _has("foot_l") else 0.0
+	return Vector3(pos.x, 0.0, pos.z) + Basis(Vector3.UP, yaw) * Vector3(_stance_half * (1.0 - 2.0 * i), 0.0, z)
+
+
+func _lift_foot(i: int, f: float) -> void:
+	_foot_swing[i] = 0.0
+	_foot_f0[i] = f
+	_foot_from[i] = _foot_pos[i]
+	_foot_from_yaw[i] = _foot_yaw[i]
+	_foot_to_yaw[i] = INF  # destino sin calcular
+
+
+## Si el cuerpo gira más de lo que permite la cadera, el pie apoyado pivota sobre la bola.
+func _pivot_foot(i: int) -> void:
+	var from := _foot_yaw[i]
+	var to := clampf(from, _yaw - FOOT_TWIST_MAX, _yaw + FOOT_TWIST_MAX)
+	if to == from or _foot_swing[i] >= 0.0:
+		return
+	var ball := _ro("ball_l").z - _ro("foot_l").z if _has("ball_l") and _has("foot_l") else 0.1
+	_foot_pos[i] += Vector3(sin(from) - sin(to), 0.0, cos(from) - cos(to)) * ball
+	_foot_yaw[i] = to
+
+
+## Lleva el pie en vuelo hacia su próximo apoyo, previsto para dentro de `left` segundos según la
+## velocidad y lo que falta de camino (el último paso cae justo bajo la cadera). Devuelve el
+## largo de la zancada.
+func _swing_foot(i: int, u: float, left: float, duty: float, h: float) -> float:
+	var sp := _walk_vel.length()
+	var ahead := Vector3.ZERO
+	if _walk_stage == 2 and sp > 1e-4:
+		var rem := Vector2(_walk_to.x - position.x, _walk_to.z - position.z).length()
+		var adv := minf(sp * left, rem)
+		var lead := maxf(0.0, sp * duty / _cadence - 0.075 * minf(1.0, sp / WALK_SPEED))
+		ahead = _walk_vel / sp * (adv + minf(lead, rem - adv))
+	var yaw := _yaw + _yaw_turn * clampf(left * 5.0, 0.0, 1.0)
+	var home := _foot_home(i, position + ahead, yaw)
+	if is_inf(_foot_to_yaw[i]):
+		_foot_to[i] = home
+		_foot_to_yaw[i] = yaw
+	else:
+		# Un cambio de destino a mitad de paso se corrige sin tirones.
+		var q := 1.0 - exp(-18.0 * h)
+		_foot_to[i] = _foot_to[i].lerp(home, q)
+		_foot_to_yaw[i] = lerpf(_foot_to_yaw[i], yaw, q)
+	var k := smoothstep(0.0, 1.0, u)
+	_foot_pos[i] = _foot_from[i].lerp(_foot_to[i], k)
+	_foot_yaw[i] = clampf(lerpf(_foot_from_yaw[i], _foot_to_yaw[i], k), _yaw - FOOT_TWIST_MAX, _yaw + FOOT_TWIST_MAX)
+	return _foot_from[i].distance_to(_foot_to[i])
+
+
+## Coloca al personaje mirando a `y` de inmediato (corta la marcha en curso).
 func set_yaw(y: float) -> void:
 	_yaw = y
-	_yaw_goal = y
 	rotation = Vector3(0, y, 0)
+	_halt_walk()
 
 
 ## Parpadeo orgánico: cierre rápido (0,06 s, acelerando), breve contacto y apertura suave
@@ -2022,7 +2467,8 @@ func _update_skeleton(delta: float) -> void:
 			_update_secondary(delta)
 			_apply_clip_pose(clip_res, delta)
 			return
-	_begin_pose_mode("proc")
+	# Al dormirse o despertar cambia toda la postura: se funde en vez de saltar.
+	_begin_pose_mode("sleep" if sleeping else "proc")
 	_spank_el += delta
 	# Respiración: onda asimétrica con periodo que deriva lentamente (no metronómica).
 	# Dormido: profunda y pausada, 0,22 Hz (4,55 s por ciclo).
@@ -2042,36 +2488,37 @@ func _update_skeleton(delta: float) -> void:
 		# que no parezca un péndulo, y rodillas sueltas.
 		var shift_raw := 0.72 * sin(_t * TAU / 9.0) + 0.28 * sin(_t * TAU / 4.1 + 1.3)
 		var shift := shift_raw * (1.0 - w) * (0.0 if lying else 1.0 - sit)
-		var sw := sin(ph) * w  # > 0: apoyo en la pierna izquierda al andar/correr
+		var sw := sin(ph - lerpf(0.06, -0.38, r)) * w  # > 0: apoyo en la pierna izquierda al andar/correr
 		var cph := cos(ph) * w  # > 0: pierna izquierda adelantada
 		_pelvis_off += _left * shift * 0.022 - _up * (0.012 + absf(shift) * 0.006)
-		# Rebote vertical (walk: péndulo invertido; run: mayor vuelo y descenso al amortiguar).
-		var bob_walk := absf(sin(ph)) * 0.024 - 0.012
-		var bob_run := absf(sin(ph - 0.35)) * 0.052 - 0.024
-		_pelvis_off += _up * lerpf(bob_walk, bob_run, r) * (1.0 - 0.22 * fatigue) * w
+		# Altura de la pelvis, dos veces por ciclo y sin esquinas: al andar, lo más bajo en el doble
+		# apoyo y lo más alto sobre la pierna de apoyo; al correr, bajo al amortiguar y alto en el vuelo.
+		var c2 := cos(2.0 * (ph - lerpf(0.10, 0.36, r) * PI))
+		_pelvis_off -= _up * (lerpf(0.012, 0.034, r) + c2 * lerpf(0.0095, 0.026, r) * (1.0 - 0.22 * fatigue)) * w
 		# Desplazamiento lateral de peso sobre la pierna de apoyo (sutilmente mayor en silueta femenina).
-		var lat_amp := lerpf(lerpf(0.016, 0.028, fem), lerpf(0.012, 0.018, fem), r) * (1.0 - 0.15 * fatigue)
-		_pelvis_off += _left * sw * lat_amp
+		var lat_amp := lerpf(lerpf(0.018, 0.022, fem), lerpf(0.010, 0.013, fem), r) * (1.0 - 0.15 * fatigue)
+		_pelvis_off += _left * sin(ph - lerpf(0.31, -0.38, r)) * w * lat_amp
 		_pelvis_off += _fwd * cos(2.0 * ph) * lerpf(0.004, 0.012, r) * w
 		# Pelvic list (inclinación vertical) + pelvic yaw (rotación axial sincronizada con el paso:
 		# cuando la pierna izquierda adelanta, cph > 0, la cadera izquierda gira hacia delante: -cph).
-		var list_amp := lerpf(lerpf(0.038, 0.072, fem), lerpf(0.034, 0.058, fem), r) * (1.0 - 0.18 * fatigue)
+		var list_amp := lerpf(lerpf(0.050, 0.072, fem), lerpf(0.045, 0.058, fem), r) * (1.0 - 0.18 * fatigue)
 		var p_roll := shift * 0.045 + sw * list_amp
-		var p_yaw_amp := lerpf(lerpf(0.075, 0.115, fem), lerpf(0.115, 0.14, fem), r) * (1.0 - 0.2 * fatigue)
+		var p_yaw_amp := lerpf(lerpf(0.075, 0.105, fem), lerpf(0.115, 0.14, fem), r) * (1.0 - 0.2 * fatigue)
 		var p_yaw := -cph * p_yaw_amp
-		var p_pitch := lerpf(0.012, 0.05, r) * w
+		var p_pitch := (lerpf(0.03, 0.07, r) + c2 * lerpf(0.018, 0.03, r)) * w
 		_add(own, "pelvis", Quaternion(_fwd, p_roll) * Quaternion(_up, p_yaw) * Quaternion(_left, p_pitch))
-		# Contrarrotación natural de columna y hombros opuesta a la pelvis.
-		var chest_yaw_amp := lerpf(lerpf(0.095, 0.088, fem), lerpf(0.15, 0.135, fem), r) * (1.0 - 0.2 * fatigue)
+		# Contrarrotación de columna y hombros: deshace el giro de la pelvis y lo supera, de modo que
+		# el tórax gira de verdad al lado contrario (±3° al andar, ±5° al correr).
+		var chest_yaw_amp := p_yaw_amp + lerpf(0.055, 0.09, r) * (1.0 - 0.2 * fatigue)
 		var counter_yaw := cph * chest_yaw_amp
 		var s1_roll := -(shift * 0.03 + sw * list_amp * lerpf(0.55, 0.65, fem))
 		var s2_roll := -(shift * 0.012 + sw * list_amp * lerpf(0.25, 0.28, fem))
 		var s3_roll := -sw * list_amp * 0.12
 		# Ligero peralte lateral al girar en marcha.
-		var bank := -clampf(angle_difference(_yaw, _yaw_goal), -0.9, 0.9) * lerpf(0.035, 0.085, r) * w
+		var bank := -clampf(_yaw_vel * 0.2, -0.9, 0.9) * lerpf(0.035, 0.085, r) * w
 		var gait_lean := lerpf(0.045, 0.145, r) * w
 		var fatigue_lean := 0.085 * fatigue * (0.0 if lying else (1.0 - sit))
-		_add(own, "spine_01", Quaternion(_fwd, s1_roll + bank * 0.45) * Quaternion(_up, counter_yaw * 0.25))
+		_add(own, "spine_01", Quaternion(_left, -p_pitch * 0.8) * Quaternion(_fwd, s1_roll + bank * 0.45) * Quaternion(_up, counter_yaw * 0.25))
 		_add(own, "spine_02", Quaternion(_left, -breath * 0.012 - lerpf(0.015, 0.024, r) * w) * Quaternion(_fwd, s2_roll + bank * 0.35) * Quaternion(_up, counter_yaw * 0.38))
 		_add(own, "spine_03", Quaternion(_fwd, s3_roll + bank * 0.2) * Quaternion(_up, counter_yaw * 0.37))
 		# Cuello: estabiliza inclinación y giro residuales para mantener la mirada firme.
@@ -2084,10 +2531,11 @@ func _update_skeleton(delta: float) -> void:
 			var clav_drop := -0.065 * fatigue * (0.0 if lying else (1.0 - sit))
 			_add(own, "clavicle_" + cs, Quaternion(_fwd, cs_s * (breath * 0.011 + clav_drop)) * Quaternion(_up, cs_s * breath * 0.006 + counter_yaw * 0.28))
 		var lean := gait_lean + fatigue_lean
-		if _eat_t >= 0.0 and _eat_stage() == "reach":
-			lean = 0.26
-		elif pose == Pose.PLAY:
+		if pose == Pose.PLAY:
 			lean = 0.05
+		# Se inclina hacia el plato para coger la comida y se endereza, sin tirones.
+		_eat_lean_w = move_toward(_eat_lean_w, 1.0 if _eat_t >= 0.0 and _eat_stage() == "reach" else 0.0, delta * 2.0)
+		lean += 0.26 * smoothstep(0.0, 1.0, _eat_lean_w)
 		lean += 0.1 * sit  # sentada, el torso se inclina un poco hacia las rodillas
 		var re := _react_env()
 		var rs := 1.0 if _react_side == "l" else -1.0
@@ -2153,44 +2601,45 @@ func _update_skeleton(delta: float) -> void:
 	elif action == "workout":
 		dance_t += delta
 		if not _clip_active:
+			_gym_w = move_toward(_gym_w, 1.0, delta * 2.4)
+			var gw := smoothstep(0.0, 1.0, _gym_w)
+			var eff := gym_effort() * gw
 			match gym_style:
 				"curl":
-					var curl_ph := _t * 3.2
-					_pelvis_off -= _up * 0.025
-					_add(own, "spine_02", Quaternion(_left, -0.04 + absf(sin(curl_ph)) * 0.03))
-					_add(own, "spine_03", Quaternion(_up, sin(curl_ph) * 0.03))
+					_pelvis_off -= _up * 0.012 * gw
+					_add(own, "spine_02", Quaternion(_left, -0.03 * gw))
+					_add(own, "spine_03", Quaternion(_up, cos(gym_phase) * 0.03 * gw))
+				"press":
+					_pelvis_off -= _up * (0.018 * (1.0 - eff)) * gw
+					_add(own, "spine_02", Quaternion(_left, -0.04 * eff))
 				"squat":
-					var sq_raw := 0.5 - 0.5 * cos(_t * 2.1)
-					var sq_depth := sq_raw * sq_raw * (3.0 - 2.0 * sq_raw)
-					_pelvis_off += -_up * (sq_depth * 0.30) - _fwd * (sq_depth * 0.14)
-					_add(own, "pelvis", Quaternion(_left, sq_depth * 0.18))
-					_add(own, "spine_01", Quaternion(_left, sq_depth * 0.14))
-					_add(own, "spine_02", Quaternion(_left, sq_depth * 0.08))
-					_add(own, "spine_03", Quaternion(_left, -sq_depth * 0.06))
+					# Cadera atrás y torso inclinado lo justo: la barra queda sobre el medio pie.
+					var sk := _gym_k()
+					_pelvis_off += -_up * (eff * 0.32 * sk) - _fwd * (eff * 0.12 * sk)
+					_add(own, "pelvis", Quaternion(_left, 0.06 * gw + eff * 0.24))
+					_add(own, "spine_01", Quaternion(_left, 0.05 * gw + eff * 0.10))
+					_add(own, "spine_02", Quaternion(_left, 0.03 * gw + eff * 0.06))
 				"pullup":
-					var pu_raw := 0.5 - 0.5 * cos(_t * 2.2)
-					var pu_pull := pu_raw * pu_raw * (3.0 - 2.0 * pu_raw)
-					_pelvis_off += _up * (0.04 + pu_pull * 0.34)
-					_add(own, "spine_01", Quaternion(_left, -0.06 * pu_pull))
-					_add(own, "spine_03", Quaternion(_left, -0.08 * pu_pull))
+					_gym_lift = _gym_hang_lift(eff) * gw
+					_pelvis_off += _up * _gym_lift
+					_add(own, "spine_01", Quaternion(_left, -0.05 * eff))
+					_add(own, "spine_03", Quaternion(_left, -0.07 * eff))
 					for cs: String in ["l", "r"]:
 						var cs_s := 1.0 if cs == "l" else -1.0
-						_add(own, "clavicle_" + cs, Quaternion(_fwd, cs_s * (0.14 - 0.10 * pu_pull)))
+						_add(own, "clavicle_" + cs, Quaternion(_fwd, cs_s * (0.12 * gw - 0.10 * eff)))
 				"bag":
-					var bx_ph := _t * 5.2
-					var punch_l := pow(maxf(0.0, sin(bx_ph)), 2.4)
-					var punch_r := pow(maxf(0.0, sin(bx_ph + PI)), 2.4)
-					var twist := (punch_r - punch_l) * 0.26
-					var bob := absf(sin(bx_ph * 0.5)) * 0.032
-					_pelvis_off += -_up * (0.035 + bob) + _fwd * ((punch_l + punch_r) * 0.025)
-					_add(own, "pelvis", Quaternion(_up, -0.22 + twist * 0.45))
-					_add(own, "spine_01", Quaternion(_left, 0.08) * Quaternion(_up, twist * 0.35))
-					_add(own, "spine_03", Quaternion(_left, 0.08) * Quaternion(_up, twist * 0.65))
+					_advance_punch(delta)
+					var ext := _punch_ext()
+					var twist := ext * (0.26 if _punch_side == "r" else -0.26)
+					var bob := (0.5 + 0.5 * cos(gym_phase)) * 0.02
+					_pelvis_off += -_up * ((0.025 + bob) * gw) + _fwd * (ext * (0.025 + _punch_lunge))
+					_add(own, "pelvis", Quaternion(_up, -0.22 * gw + twist * 0.45))
+					_add(own, "spine_01", Quaternion(_left, 0.08 * gw) * Quaternion(_up, twist * 0.35))
+					_add(own, "spine_03", Quaternion(_left, 0.08 * gw) * Quaternion(_up, twist * 0.65))
 				_:
-					# Sentadilla rítmica y ligera inclinación de pecho al ejercitar.
-					var sq := absf(sin(_t * 2.8))
-					_pelvis_off -= _up * (sq * 0.08)
-					_add(own, "spine_03", Quaternion(_left, sq * 0.08))
+					# Rutina libre sin equipo: media sentadilla rítmica.
+					_pelvis_off -= _up * ((1.0 - eff) * 0.08)
+					_add(own, "spine_03", Quaternion(_left, (1.0 - eff) * 0.08))
 	elif action == "gesture":
 		dance_t += delta
 		_gesture_left -= delta
@@ -2404,7 +2853,7 @@ func _subtree(root: int) -> PackedInt32Array:
 
 
 static func _soft_limit(x: float, lim: float) -> float:
-	return lim * tanh(x / lim)
+	return lim * tanh(x / maxf(lim, 1e-5))
 
 
 ## Aplica un fotograma retargeteado de ClipPlayer (marco anatómico -> MakeHuman A-pose).
@@ -2545,55 +2994,64 @@ func _qv(v: Vector3) -> Quaternion:
 
 # --- Euphoria Lite: muelle-amortiguador por hueso ---------------------------------------
 
+## Controlador PD con paso fijo (30 o 60 Hz) y Euler implícito: el muelle y el amortiguador se
+## evalúan al final del paso, así que ningún dt lo desestabiliza y la energía solo decrece.
 func _physics(delta: float) -> void:
-	var hz := float(Graphics.q()["physics_hz"])
-	var full := bool(Graphics.q()["physics_full"])
-	var step := 1.0 / hz
-	# Inercia: al acelerar el cuerpo, el torso y la cabeza se quedan atrás.
-	var gp := skeleton.global_position
-	var vel := (gp - _last_pos) / maxf(delta, 1e-4)
-	if _last_pos == Vector3.ZERO:
-		vel = Vector3.ZERO
-	var acc := (vel - _last_vel) / maxf(delta, 1e-4)
-	_last_pos = gp
-	_last_vel = vel
-	var acc_l := skeleton.global_transform.basis.inverse() * acc
-	acc_l = acc_l.limit_length(6.0)
-	_spr_acc = minf(_spr_acc + delta, step * 4.0)
-	while _spr_acc >= step:
-		_spr_acc -= step
+	var gq: Dictionary = Graphics.q()
+	var full := bool(gq["physics_full"])
+	var step := 1.0 / float(gq["physics_hz"])
+	_spr_pending += delta
+	_spr_acc = minf(_spr_acc + delta, step * 4.5)
+	var n := int(_spr_acc / step)
+	if n > 0:
+		# Inercia: al acelerar el cuerpo, el torso y la cabeza se quedan atrás. Se mide entre
+		# pasos (no entre fotogramas) para no perder impulso cuando un fotograma no simula.
+		var gp := skeleton.global_position
+		var vel := (gp - _last_pos) / maxf(_spr_pending, 1e-4)
+		if _last_pos == Vector3.ZERO:
+			vel = Vector3.ZERO
+		var acc := (vel - _last_vel) / maxf(_spr_pending, step * n)
+		_last_pos = gp
+		_last_vel = vel
+		_spr_pending = 0.0
+		_spr_acc -= step * n
+		var acc_l := (skeleton.global_transform.basis.inverse() * acc).limit_length(6.0)
+		var drive := _up.cross(-acc_l)
 		for b: String in SPRING_BONES:
-			if not full and b in ARM_SPRINGS:
-				_spr_th[b] = Vector3.ZERO
+			var arm := b in ARM_SPRINGS
+			if arm and not full:
+				_spr_cur[b] = Vector3.ZERO
+				_spr_prev[b] = Vector3.ZERO
 				_spr_w[b] = Vector3.ZERO
 				continue
-			var arm := b in ARM_SPRINGS
-			var k := 38.0 if arm else (70.0 if b.begins_with("spine") else 48.0)
-			var zeta := 0.42 if arm else 0.32
-			var c := 2.0 * sqrt(k) * zeta
-			var th: Vector3 = _spr_th[b]
+			var cfg: Vector3 = SPRING_CFG[b]
+			var hc := 2.0 * sqrt(cfg.x) * cfg.y * step
+			var den := 1.0 + hc + cfg.x * step * step
+			var push_th := drive * ((0.05 if arm else 0.035) * step * step)
+			var th: Vector3 = _spr_cur.get(b, Vector3.ZERO)
+			var prev := th
 			var om: Vector3 = _spr_w[b]
-			var drive := _up.cross(-acc_l) * (0.05 if arm else 0.035)
-			om += (-th * k - om * c + drive) * step
-			th += om * step
-			th = th.limit_length(0.55)
-			_spr_th[b] = th
+			for i in n:
+				prev = th
+				th = ((prev * (1.0 + hc) + om * step + push_th) / den).limit_length(cfg.z)
+				# La velocidad sale del giro ya limitado: el tope no guarda energía.
+				om = (th - prev) / step
+			_spr_prev[b] = prev
+			_spr_cur[b] = th
 			_spr_w[b] = om
+	var f := clampf(_spr_acc / step, 0.0, 1.0)
+	for b: String in SPRING_BONES:
+		_spr_th[b] = (_spr_prev.get(b, Vector3.ZERO) as Vector3).lerp(_spr_cur.get(b, Vector3.ZERO) as Vector3, f)
 
 
 # --- Física secundaria: pecho, glúteos, falda y pelo -----------------------------------
 
-static func _tanh_safe(x: float) -> float:
-	var c := clampf(x, -10.0, 10.0)
-	var e2 := exp(2.0 * c)
-	return (e2 - 1.0) / (e2 + 1.0)
-
-
+## Compresión suave por eje: x = L * tanh(x / L).
 static func _tanh_vec(v: Vector3, mx: Vector3) -> Vector3:
 	return Vector3(
-		mx.x * _tanh_safe(v.x / maxf(mx.x, 1e-5)),
-		mx.y * _tanh_safe(v.y / maxf(mx.y, 1e-5)),
-		mx.z * _tanh_safe(v.z / maxf(mx.z, 1e-5))
+		mx.x * tanh(v.x / maxf(mx.x, 1e-5)),
+		mx.y * tanh(v.y / maxf(mx.y, 1e-5)),
+		mx.z * tanh(v.z / maxf(mx.z, 1e-5))
 	)
 
 
@@ -2611,152 +3069,191 @@ func _jig_anchor(n: String) -> Vector3:
 	return global_position
 
 
+## Aceleración de una zona en ejes de la malla, medida entre pasos de física (span = tiempo
+## simulado). Un salto de posición (cambio de escena) no cuenta.
+func _jig_accel(n: String, span: float, to_mesh: Basis) -> Vector3:
+	var gp := _jig_anchor(n)
+	if not gp.is_finite():
+		return Vector3.ZERO
+	var v := Vector3.ZERO
+	if _jig_last.has(n):
+		v = (gp - (_jig_last[n] as Vector3)) / maxf(_jig_pending_dt, 1e-4)
+	var prev: Vector3 = _jig_vel.get(n, v)
+	_jig_last[n] = gp
+	if v.length_squared() > 64.0:
+		_jig_vel[n] = Vector3.ZERO
+		return Vector3.ZERO
+	_jig_vel[n] = v
+	return (to_mesh * ((v - prev) / span)).limit_length(40.0)
+
+
+## Avanza en tiempo real la onda de impacto y las marcas. La onda (1,2 s) se envía en cada
+## fotograma; después solo queda el enrojecimiento, que cambia despacio: 10 envíos por segundo.
+func _advance_impact(delta: float) -> void:
+	var ended := false
+	var active := false
+	if _impact_strength > 0.01:
+		active = true
+		_impact_time += delta
+		if _impact_time >= 35.0:
+			_impact_strength = 0.0
+			ended = true
+	if _leg_mark_strength > 0.01:
+		active = true
+		_leg_mark_time += delta
+		if _leg_mark_time >= 35.0:
+			_leg_mark_strength = 0.0
+			ended = true
+	if ended:
+		_send_impact(true)
+	elif active:
+		_impact_send_t += delta
+		if _impact_send_t >= 0.1 or minf(_impact_time, _leg_mark_time) < 1.3:
+			_impact_send_t = 0.0
+			_impact_dirty = true
+			_send_impact(false)
+
+
 ## Cuatro osciladores viscoelásticos anisotrópicos (pecho L/R, glúteo L/R) con rigidez
 ## asimétrica en compresión, acoplamiento cruzado, límite suave tanh() y conservación de
-## volumen (squash & stretch), más muelles de falda y pelo. En Ultra Low: 1 frame sí / 1 no.
+## volumen (squash & stretch), más muelles de falda y pelo. Paso fijo de physics_hz (30 Hz en
+## Ultra Bajo) e interpolación entre pasos: mismo movimiento a cualquier tasa de fotogramas.
 func _update_secondary(delta: float) -> void:
 	if body == null or map == null or not map.ok:
 		return
-	# Los temporizadores de onda y enrojecimiento avanzan en tiempo real en todos los perfiles.
-	var prev_imp := _impact_time
-	var prev_leg := _leg_mark_time
-	if _impact_strength > 0.01 and _impact_time < 35.0:
-		_impact_time += delta
-		_impact_dirty = true
-	elif _impact_strength > 0.01 and _impact_time >= 35.0:
-		_impact_strength = 0.0
-		_impact_dirty = true
-	if _leg_mark_strength > 0.01 and _leg_mark_time < 35.0:
-		_leg_mark_time += delta
-		_impact_dirty = true
-	elif _leg_mark_strength > 0.01 and _leg_mark_time >= 35.0:
-		_leg_mark_strength = 0.0
-		_impact_dirty = true
-	if prev_imp != _impact_time or prev_leg != _leg_mark_time:
-		_send_impact(false)
-
-	var is_ultra_low := Graphics.preset == Graphics.ULTRA_LOW
-	if is_ultra_low:
-		_jig_pending_dt += delta
-		_jig_skip_frame = not _jig_skip_frame
-		if _jig_skip_frame:
-			return
-		delta = _jig_pending_dt
-		_jig_pending_dt = 0.0
-	else:
+	_advance_impact(delta)
+	var gq: Dictionary = Graphics.q()
+	var full := bool(gq["physics_full"])
+	var step := 1.0 / float(gq["physics_hz"])
+	_jig_pending_dt += delta
+	_jig_acc = minf(_jig_acc + delta, step * 4.5)
+	var n := int(_jig_acc / step)
+	if n > 0:
+		_jig_acc -= step * n
+		_step_secondary(n, step, full)
 		_jig_pending_dt = 0.0
 
-	var full := bool(Graphics.q()["physics_full"])
-	var dt := minf(delta, 0.033)
-	# Ejes de la malla sin escala: los osciladores trabajan en metros.
-	var to_mesh := body.global_transform.basis.orthonormalized().inverse()
-	var accs := {}
-	for n: String in ["chest", "glute", "drape", "hair"]:
-		var gp := _jig_anchor(n)
-		var v := Vector3.ZERO
-		if _jig_last.has(n):
-			v = (gp - (_jig_last[n] as Vector3)) / maxf(delta, 1e-4)
-		var prev: Vector3 = _jig_vel.get(n, v)
-		var a := (v - prev) / maxf(delta, 1e-4)
-		var jumped := _jig_last.has(n) and v.length() > 8.0
-		_jig_last[n] = gp
-		_jig_vel[n] = Vector3.ZERO if jumped else v
-		# Sin teletransportes: un salto de posición (cambio de escena) no cuenta.
-		accs[n] = Vector3.ZERO if jumped else (to_mesh * a).limit_length(40.0)
-
-	# Foto del estado previo para acoplamiento cruzado simétrico entre lados L/R.
-	var prev_osc := {}
-	for k: String in JIGGLE_OSC:
-		prev_osc[k] = _osc_pos[k]
-
-	# Integración Euler semi-implícito de los 4 osciladores viscoelásticos anisotrópicos.
+	var f := clampf(_jig_acc / step, 0.0, 1.0)
 	for k: String in JIGGLE_OSC:
 		var cfg: Dictionary = JIGGLE_OSC[k]
-		var omega: Vector3 = cfg["omega"]
-		var damp: Vector3 = cfg["damping"]
 		var max_disp: Vector3 = cfg["max_disp"]
 		var inward_z: float = cfg["inward_z"]
-		var gain: float = cfg["gain"]
-		var pair_key: String = cfg["pair"]
-		var src_acc: Vector3 = accs["chest"] if k.begins_with("chest") else accs["glute"]
-		var pos: Vector3 = _osc_pos[k]
-		var vel: Vector3 = _osc_vel[k]
-		var opp_pos: Vector3 = prev_osc[pair_key]
-		var st := Vector3(omega.x * omega.x, omega.y * omega.y, omega.z * omega.z)
-		# Rigidez asimétrica: comprimir hacia dentro multiplica k.z por 2.2.
-		if pos.z * inward_z > 0.0:
-			st.z *= 2.2
-		var c := Vector3(2.0 * omega.x * damp.x, 2.0 * omega.y * damp.y, 2.0 * omega.z * damp.z)
-		var acc_x := -st.x * pos.x - c.x * vel.x + st.x * opp_pos.x * JIGGLE_CROSS_COUPLE - src_acc.x * gain
-		var acc_y := -st.y * pos.y - c.y * vel.y + st.y * opp_pos.y * JIGGLE_CROSS_COUPLE - src_acc.y * gain
-		var acc_z := -st.z * pos.z - c.z * vel.z + st.z * opp_pos.z * JIGGLE_CROSS_COUPLE - src_acc.z * gain
-		vel += Vector3(acc_x, acc_y, acc_z) * dt
-		pos += vel * dt
-		# Cota suave de seguridad ante golpes repetidos rápidos (no afecta el rango normal).
-		var cap := max_disp * 2.5
-		if absf(pos.x) > cap.x:
-			pos.x = clampf(pos.x, -cap.x, cap.x)
-			vel.x *= 0.5
-		if absf(pos.y) > cap.y:
-			pos.y = clampf(pos.y, -cap.y, cap.y)
-			vel.y *= 0.5
-		if absf(pos.z) > cap.z:
-			pos.z = clampf(pos.z, -cap.z, cap.z)
-			vel.z *= 0.5
-		var clamped := _tanh_vec(pos, max_disp)
-		# Conservación de volumen (squash & stretch).
+		var x := (_osc_prev[k] as Vector3).lerp(_osc_pos[k] as Vector3, f)
+		var clamped := _tanh_vec(x, max_disp)
+		# Conservación de volumen (squash & stretch): sx = sy = 1 / sqrt(sz).
 		var sz := clampf(1.0 - inward_z * clamped.z * 4.5, 0.84, 1.14)
-		var sxy := 1.0 / sqrt(maxf(sz, 0.01))
-		_osc_pos[k] = pos
-		_osc_vel[k] = vel
 		_osc_clamped[k] = clamped
-		_osc_scale[k] = Vector2(sxy, sz)
+		_osc_scale[k] = Vector2(1.0 / sqrt(sz), sz)
 
 	# Sincroniza los valores agregados para compatibilidad y autotest.
 	var cl: Vector3 = _osc_clamped["chest_l"]
 	var cr: Vector3 = _osc_clamped["chest_r"]
 	var gl: Vector3 = _osc_clamped["glute_l"]
 	var gr: Vector3 = _osc_clamped["glute_r"]
-	jiggle["chest"] = cl if cl.length_squared() >= cr.length_squared() else cr
-	jiggle["glute"] = gl if gl.length_squared() >= gr.length_squared() else gr
-	jiggle_peak["chest"] = maxf(jiggle_peak["chest"], (jiggle["chest"] as Vector3).length())
-	jiggle_peak["glute"] = maxf(jiggle_peak["glute"], (jiggle["glute"] as Vector3).length())
-
-	# Falda y pelo (se mantienen íntegros en perfiles con physics_full).
-	var step := 1.0 / float(Graphics.q()["physics_hz"])
-	_jig_acc = minf(_jig_acc + delta, step * 4.0)
-	while _jig_acc >= step:
-		_jig_acc -= step
-		for n: String in ["drape", "hair"]:
-			if not full:
-				jiggle[n] = Vector3.ZERO
-				_jig_v[n] = Vector3.ZERO
-				continue
-			var dcfg: Dictionary = JIGGLE[n]
-			var dk: float = dcfg["k"]
-			var dc := 2.0 * sqrt(dk) * float(dcfg["zeta"])
-			var dx: Vector3 = jiggle[n]
-			var dv: Vector3 = _jig_v[n]
-			var da: Vector3 = accs[n]
-			dv += (-dx * dk - dv * dc - da * float(dcfg["gain"]) * dk) * step
-			dx += dv * step
-			var mx: float = dcfg["max"]
-			if dx.length() > mx:
-				dx = dx.limit_length(mx)
-				dv *= 0.5
-			jiggle[n] = dx
-			_jig_v[n] = dv
-			jiggle_peak[n] = maxf(jiggle_peak[n], dx.length())
+	var chest := cl if cl.length_squared() >= cr.length_squared() else cr
+	var glute := gl if gl.length_squared() >= gr.length_squared() else gr
+	jiggle["chest"] = chest
+	jiggle["glute"] = glute
+	jiggle_peak["chest"] = maxf(float(jiggle_peak["chest"]), chest.length())
+	jiggle_peak["glute"] = maxf(float(jiggle_peak["glute"]), glute.length())
+	for k: String in _jig_x:
+		if not full:
+			jiggle[k] = Vector3.ZERO
+			continue
+		var y := (_jig_x_prev[k] as Vector3).lerp(_jig_x[k] as Vector3, f)
+		var mx: float = JIGGLE[k]["max"]
+		var l := y.length()
+		if l > 1e-6:
+			y *= mx * tanh(l / mx) / l
+		jiggle[k] = y
+		jiggle_peak[k] = maxf(float(jiggle_peak[k]), y.length())
 	_send_secondary()
 
 
+## n pasos de Euler implícito. En el pecho y los glúteos la rigidez depende del lado en Z
+## (comprimir cuesta 2,2 veces más); el signo final no depende de ella, así que se elige con el
+## numerador y el paso sigue siendo exacto.
+func _step_secondary(n: int, step: float, full: bool) -> void:
+	var span := maxf(_jig_pending_dt, step * n)
+	# Ejes de la malla sin escala: los osciladores trabajan en metros.
+	var to_mesh := body.global_transform.basis.orthonormalized().inverse()
+	var a_chest := _jig_accel("chest", span, to_mesh)
+	var a_glute := _jig_accel("glute", span, to_mesh)
+	var h2 := step * step
+	var lite := 1.0 if full else JIGGLE_LITE_GAIN
+	for i in n:
+		# Foto del estado previo: acoplamiento simétrico entre lados e interpolación.
+		for k: String in JIGGLE_OSC:
+			_osc_prev[k] = _osc_pos[k]
+		for k: String in JIGGLE_OSC:
+			var cfg: Dictionary = JIGGLE_OSC[k]
+			var omega: Vector3 = cfg["omega"]
+			var damp: Vector3 = cfg["damping"]
+			var max_disp: Vector3 = cfg["max_disp"]
+			var inward_z: float = cfg["inward_z"]
+			var gain: float = cfg["gain"]
+			var x0: Vector3 = _osc_prev[k]
+			var opp: Vector3 = _osc_prev[cfg["pair"]]
+			var src := a_chest if inward_z < 0.0 else a_glute
+			var st := omega * omega
+			var c1 := Vector3.ONE + omega * damp * (2.0 * step)
+			var num := x0 * c1 + (_osc_vel[k] as Vector3) * step + (st * opp * JIGGLE_CROSS_COUPLE - src * (gain * lite)) * h2
+			if num.z * inward_z > 0.0:
+				st.z *= 2.2
+			# Cota de seguridad ante golpes repetidos (no afecta al rango normal).
+			var cap := max_disp * 2.5
+			var pos := (num / (c1 + st * h2)).clamp(-cap, cap)
+			_osc_pos[k] = pos
+			_osc_vel[k] = (pos - x0) / step
+
+	# Falda y pelo: solo en perfiles con physics_full. La falda cuelga de la pelvis (a_glute).
+	if not full:
+		_jig_last.erase("hair")
+		for k: String in _jig_x:
+			_jig_x[k] = Vector3.ZERO
+			_jig_x_prev[k] = Vector3.ZERO
+			_jig_v[k] = Vector3.ZERO
+		return
+	var a_hair := _jig_accel("hair", span, to_mesh)
+	for k: String in _jig_x:
+		var dcfg: Dictionary = JIGGLE[k]
+		var dk: float = dcfg["k"]
+		var hc := 2.0 * sqrt(dk) * float(dcfg["zeta"]) * step
+		var lim := float(dcfg["max"]) * 2.5
+		var da := (a_hair if k == "hair" else a_glute) * (float(dcfg["gain"]) * dk * h2)
+		var y: Vector3 = _jig_x[k]
+		var y0 := y
+		var dv: Vector3 = _jig_v[k]
+		for i in n:
+			y0 = y
+			y = ((y0 * (1.0 + hc) + dv * step - da) / (1.0 + hc + dk * h2)).limit_length(lim)
+			dv = (y - y0) / step
+		_jig_x_prev[k] = y0
+		_jig_x[k] = y
+		_jig_v[k] = dv
+
+
+## Piel y prendas que comparten las máscaras. La lista se guarda y solo se rehace si cambian
+## los materiales; entonces se les vuelve a mandar todo.
 func _secondary_materials() -> Array[ShaderMaterial]:
+	var base := 1 if skin_material else 0
+	var worn := outfit.materials() if outfit else _sec_mats
+	var count := base + (worn.size() if outfit else 0)
+	var same := _sec_mats.size() == count
+	if same and base == 1:
+		same = _sec_mats[0] == skin_material
+	if same and count > base:
+		same = _sec_mats[count - 1] == worn[count - base - 1]
+	if same:
+		return _sec_mats
 	var mats: Array[ShaderMaterial] = []
 	if skin_material:
 		mats.append(skin_material)
 	if outfit:
-		mats.append_array(outfit.materials())
-	return mats
+		mats.append_array(worn)
+	_sec_mats = mats
+	_jig_sent.clear()
+	return _sec_mats
 
 
 func _send_impact(force: bool) -> void:
@@ -2767,59 +3264,66 @@ func _send_impact(force: bool) -> void:
 		return
 	_impact_dirty = false
 	for m in mats:
-		m.set_shader_parameter("impact_pos_local", _impact_pos_local)
-		m.set_shader_parameter("impact_time", _impact_time)
-		m.set_shader_parameter("impact_strength", _impact_strength)
-		m.set_shader_parameter("impact_radius", _impact_radius)
-		m.set_shader_parameter("leg_mark_pos", _leg_mark_pos)
-		m.set_shader_parameter("leg_mark_time", _leg_mark_time)
-		m.set_shader_parameter("leg_mark_strength", _leg_mark_strength)
+		m.set_shader_parameter(&"impact_time", _impact_time)
+		m.set_shader_parameter(&"leg_mark_time", _leg_mark_time)
+		if force:
+			m.set_shader_parameter(&"impact_pos_local", _impact_pos_local)
+			m.set_shader_parameter(&"impact_strength", _impact_strength)
+			m.set_shader_parameter(&"impact_radius", _impact_radius)
+			m.set_shader_parameter(&"leg_mark_pos", _leg_mark_pos)
+			m.set_shader_parameter(&"leg_mark_strength", _leg_mark_strength)
+
+
+## Desplazamiento (m -> malla) y, en w, el estiramiento lateral; el shader deduce sz = 1 / w².
+static func _osc_param(disp: Vector3, sxy: float, inv_s: float) -> Vector4:
+	return Vector4(disp.x * inv_s, disp.y * inv_s, disp.z * inv_s, sxy)
 
 
 func _send_secondary() -> void:
 	var mats := _secondary_materials()
-	if not _jig_sent.has("map"):
+	var inv_s := 1.0 / maxf(body.global_transform.basis.get_scale().x, 1e-4)
+	var all := not _jig_sent.has("map") or not is_equal_approx(inv_s, _sent_inv_s)
+	if all:
 		_jig_sent["map"] = true
+		_sent_inv_s = inv_s
 		var b := map.bust
 		var st := map.seat
 		for m in mats:
-			m.set_shader_parameter("jig_bust", Vector4(b.x, b.y, b.z, 0.14 if map.female else 0.11))
-			m.set_shader_parameter("jig_seat", Vector4(st.x, st.y, st.z, 0.17))
+			m.set_shader_parameter(&"jig_bust", Vector4(b.x, b.y, b.z, 0.14 if map.female else 0.11))
+			m.set_shader_parameter(&"jig_seat", Vector4(st.x, st.y, st.z, 0.17))
+			m.set_shader_parameter(&"jig_body_scale", map.scale * inv_s)
 		_send_impact(true)
+	# Cada zona se reenvía solo si se ha movido más de 0,08 mm (ahorra llamadas en reposo).
+	const EPS2 := 6.4e-9
 	var cl: Vector3 = _osc_clamped["chest_l"]
 	var cr: Vector3 = _osc_clamped["chest_r"]
+	if all or cl.distance_squared_to(_sent_chest_l) > EPS2 or cr.distance_squared_to(_sent_chest_r) > EPS2:
+		_sent_chest_l = cl
+		_sent_chest_r = cr
+		var pl := _osc_param(cl, (_osc_scale["chest_l"] as Vector2).x, inv_s)
+		var pr := _osc_param(cr, (_osc_scale["chest_r"] as Vector2).x, inv_s)
+		for m in mats:
+			m.set_shader_parameter(&"jig_chest_l", pl)
+			m.set_shader_parameter(&"jig_chest_r", pr)
 	var gl: Vector3 = _osc_clamped["glute_l"]
 	var gr: Vector3 = _osc_clamped["glute_r"]
-	var csl: Vector2 = _osc_scale["chest_l"]
-	var csr: Vector2 = _osc_scale["chest_r"]
-	var gsl: Vector2 = _osc_scale["glute_l"]
-	var gsr: Vector2 = _osc_scale["glute_r"]
-	# Solo se reenvía al cambiar de forma apreciable (ahorra llamadas en reposo).
-	var key := Vector4(
-		cl.length() + cr.length(),
-		gl.length() + gr.length(),
-		(jiggle["drape"] as Vector3).length(),
-		(jiggle["hair"] as Vector3).length()
-	)
-	var last: Vector4 = _jig_sent.get("key", Vector4(-1, -1, -1, -1))
-	if (key - last).length() < 0.00015 and _jig_sent.get("n", 0) == mats.size():
+	if all or gl.distance_squared_to(_sent_glute_l) > EPS2 or gr.distance_squared_to(_sent_glute_r) > EPS2:
+		_sent_glute_l = gl
+		_sent_glute_r = gr
+		var ql := _osc_param(gl, (_osc_scale["glute_l"] as Vector2).x, inv_s)
+		var qr := _osc_param(gr, (_osc_scale["glute_r"] as Vector2).x, inv_s)
+		for m in mats:
+			m.set_shader_parameter(&"jig_glute_l", ql)
+			m.set_shader_parameter(&"jig_glute_r", qr)
+	var drape: Vector3 = jiggle["drape"]
+	if all or drape.distance_squared_to(_sent_drape) > EPS2:
+		_sent_drape = drape
+		for m in mats:
+			m.set_shader_parameter(&"jig_drape", drape * inv_s)
+	var hair: Vector3 = jiggle["hair"]
+	if not all and hair.distance_squared_to(_sent_hair) <= EPS2:
 		return
-	_jig_sent["key"] = key
-	_jig_sent["n"] = mats.size()
-	var inv_s := 1.0 / maxf(body.global_transform.basis.get_scale().x, 1e-4)
-	var c_scale := Vector4(csl.x, csl.y, csr.x, csr.y)
-	var g_scale := Vector4(gsl.x, gsl.y, gsr.x, gsr.y)
-	for m in mats:
-		m.set_shader_parameter("jig_chest_l", cl * inv_s)
-		m.set_shader_parameter("jig_chest_r", cr * inv_s)
-		m.set_shader_parameter("jig_glute_l", gl * inv_s)
-		m.set_shader_parameter("jig_glute_r", gr * inv_s)
-		m.set_shader_parameter("jig_chest_scale", c_scale)
-		m.set_shader_parameter("jig_glute_scale", g_scale)
-		m.set_shader_parameter("jig_body_scale", map.scale * inv_s)
-		m.set_shader_parameter("jig_chest", (jiggle["chest"] as Vector3) * inv_s)
-		m.set_shader_parameter("jig_glute", (jiggle["glute"] as Vector3) * inv_s)
-		m.set_shader_parameter("jig_drape", (jiggle["drape"] as Vector3) * inv_s)
+	_sent_hair = hair
 	for k: String in _hair:
 		var mi: MeshInstance3D = _hair[k]
 		var hm: ShaderMaterial = _hair_mats.get(k)
@@ -2828,14 +3332,15 @@ func _send_secondary() -> void:
 		var inv := mi.global_transform.affine_inverse()
 		var hb := body.global_transform.basis.orthonormalized()
 		var up_w := (skeleton.global_transform.basis * _up).normalized()
-		hm.set_shader_parameter("hair_off", inv.basis * (hb * (jiggle["hair"] as Vector3)))
-		hm.set_shader_parameter("hair_pivot", inv * head_global_position())
-		hm.set_shader_parameter("hair_up", (inv.basis * up_w).normalized())
-		hm.set_shader_parameter("hair_len", (inv.basis * up_w * (0.32 * height() / 1.7)).length())
+		hm.set_shader_parameter(&"hair_off", inv.basis * (hb * hair))
+		hm.set_shader_parameter(&"hair_pivot", inv * head_global_position())
+		hm.set_shader_parameter(&"hair_up", (inv.basis * up_w).normalized())
+		hm.set_shader_parameter(&"hair_len", (inv.basis * up_w * (0.32 * height() / 1.7)).length())
 
 
 ## Al cambiar de ropa hay materiales nuevos: se les vuelven a mandar las máscaras.
 func reset_secondary_materials() -> void:
+	_sec_mats = []
 	_jig_sent.clear()
 	_impact_dirty = true
 	set_body_weight(body_weight)
@@ -2920,29 +3425,11 @@ func _wrist_goal(side: String) -> Vector3:
 		"workout":
 			if _clip_active:
 				return sh + _frame(side, Vector3(0.24, -0.82, 0.1) * L)
-			match gym_style:
-				"curl":
-					var ph_c := _t * 3.2 + (0.0 if side == "l" else PI)
-					var c_raw := 0.5 - 0.5 * cos(ph_c)
-					var c := c_raw * c_raw * (3.0 - 2.0 * c_raw)
-					return sh + _frame(side, Vector3(0.24 - c * 0.04, -0.62 + c * 0.58, 0.24 + sin(c * PI) * 0.24) * L)
-				"squat":
-					var sq_d := 0.5 - 0.5 * cos(_t * 2.1)
-					return sh + _frame(side, Vector3(0.46, 0.08 - sq_d * 0.04, 0.12 + sq_d * 0.08) * L)
-				"pullup":
-					var pu_raw := 0.5 - 0.5 * cos(_t * 2.2)
-					var pu := pu_raw * pu_raw * (3.0 - 2.0 * pu_raw)
-					return sh + _frame(side, Vector3(0.42 + pu * 0.06, 0.90 - pu * 0.64, 0.08 + pu * 0.08) * L)
-				"bag":
-					var bx_ph := _t * 5.2 + (0.0 if side == "l" else PI)
-					var punch := pow(maxf(0.0, sin(bx_ph)), 2.4)
-					var guard := Vector3(0.24, -0.02, 0.38)
-					var ext := Vector3(0.08, 0.06, 0.94)
-					return sh + _frame(side, guard.lerp(ext, punch) * L)
-				_:
-					# Press / curl alterno de brazos en el gym del patio.
-					var p := sin(_t * 4.4 + (0.0 if side == "l" else PI))
-					return sh + _frame(side, Vector3(0.3, 0.1 + p * 0.72, 0.34) * L)
+			if gym_style in GYM_EQUIPMENT:
+				return _gym_wrist(side, sh, L, s)
+			# Rutina libre: empuje alterno de brazos, uno arriba en cada pulso.
+			var p := cos(gym_phase) * s
+			return sh + _frame(side, Vector3(0.3, 0.1 + p * 0.72, 0.34) * L)
 		"gesture":
 			return sh + _frame(side, Vector3(0.24, -0.82, 0.1) * L)
 		"type":
@@ -2967,20 +3454,24 @@ func _wrist_goal(side: String) -> Vector3:
 	var r := run_amount
 	var fem := 1.0 if gender == "f" else 0.0
 	var fatigue := _fatigue_amount()
-	var opp_ph := _walk_phase + (PI if side == "l" else 0.0)
+	# El muelle de la muñeca retrasa y encoge el balanceo: se adelanta la fase y se compensa la
+	# amplitud para que el brazo acompañe a la pierna contraria con solo un leve retraso (~0,2 rad).
+	var lag_k := PI * _cadence / GAIT_ARM_OMEGA
+	var opp_ph := _walk_phase + (PI if side == "l" else 0.0) + 2.0 * atan(lag_k) - GAIT_ARM_LAG
+	var sw_gain := minf(1.0 + lag_k * lag_k, 1.45)
 	var arm_sw := cos(opp_ph)
 	var bw_pad := maxf(0.0, body_weight) * 0.055
 	var idle := sin(_t * TAU / 7.0 + (0.0 if side == "l" else PI)) * 0.02
-	var walk_sw := arm_sw * lerpf(0.32, 0.28, fem) * (1.0 - 0.25 * fatigue)
+	var walk_sw := arm_sw * lerpf(0.32, 0.28, fem) * (1.0 - 0.25 * fatigue) * sw_gain
 	var x_idle := lerpf(0.165, 0.15, fem) + bw_pad
 	var dir_idle := Vector3(x_idle, -0.96, 0.055 + idle).normalized()
 	var dir_walk := Vector3(lerpf(0.19, 0.165, fem) - 0.028 * maxf(0.0, arm_sw), -0.94, 0.07 + walk_sw).normalized()
 	var walk_flex := 0.30 + 0.07 * maxf(0.0, arm_sw) - 0.06 * maxf(0.0, -arm_sw)
 	var d_walk := minf(cos(walk_flex * 0.5), 0.984)
-	var run_sw := arm_sw * 0.56 * (1.0 - 0.15 * fatigue)
+	var run_sw := arm_sw * 0.56 * (1.0 - 0.15 * fatigue) * sw_gain
 	var run_flex := clampf(1.22 + 0.12 * arm_sw, 1.10, 1.35)
 	var d_run := cos(run_flex * 0.5)
-	var dir_run := Vector3(lerpf(0.195, 0.17, fem) - 0.055 * maxf(0.0, arm_sw), -0.46 + 0.34 * arm_sw, 0.58 + 0.44 * run_sw).normalized()
+	var dir_run := Vector3(lerpf(0.195, 0.17, fem) - 0.055 * maxf(0.0, arm_sw), -0.62 + 0.26 * arm_sw, 0.36 + 0.56 * run_sw).normalized()
 	var dir_move := dir_walk.lerp(dir_run, r).normalized()
 	var d_move := lerpf(d_walk, d_run, r)
 	var d_idle := 0.942
@@ -2995,6 +3486,132 @@ func _wrist_goal(side: String) -> Vector3:
 	return relaxed
 
 
+## Centro de la barra olímpica apoyada en el trapecio (espacio del esqueleto, pose actual).
+func _gym_bar_center() -> Vector3:
+	var b: int = _bones["spine_03"]
+	return _P[b] + _T[b] * (_gym_bar_rest - _rest_o[b])
+
+
+## Subida de la pelvis en la dominada: de colgar con el brazo casi estirado (0) a la barbilla
+## por encima de la barra (1), calculada con el brazo y la altura reales del personaje.
+func _gym_hang_lift(k: float) -> float:
+	if not (_has("upperarm_l") and _gym_hand.has("l")):
+		return 0.0
+	var bar := skeleton.global_transform.affine_inverse() * gym_hang
+	var hand := (_gym_hand["l"][0] as Vector3).length()
+	var sh := _ro("upperarm_l")
+	var dz := bar.z - (hand * GRIP_PALM + 0.022) - sh.z
+	var reach := _arm_len * 0.955
+	var low := bar.y - hand * GRIP_ALONG - sqrt(maxf(reach * reach - 0.01 - dz * dz, 0.01)) - sh.y
+	var high := bar.y + 0.02 - (_ro("head").y - 0.055 * _gym_k())
+	return maxf(0.0, lerpf(low, maxf(low, high), k))
+
+
+## Avanza el puñetazo; el fotograma del contacto se clava en la extensión completa.
+func _advance_punch(delta: float) -> void:
+	if _punch_t < 0.0:
+		return
+	_punch_t += delta
+	if not _punch_hit:
+		if gym_bag_surface.is_valid():
+			# Si el saco viene o va, el cuerpo se acomoda unos centímetros para llegar justo.
+			var from := skeleton.global_transform * Vector3(0.0, _ro("upperarm_l").y - 0.06 * _gym_k(), 0.0)
+			var face: Vector3 = skeleton.global_transform.affine_inverse() * (gym_bag_surface.call(from) as Vector3)
+			_punch_lunge = clampf(face.dot(_fwd) - gym_bag_distance(), -0.03, 0.08)
+		if _punch_t >= PUNCH_OUT:
+			_punch_t = PUNCH_OUT
+			_punch_hit = true
+			_punch_emit = true
+	elif _punch_t >= PUNCH_OUT + PUNCH_HOLD + PUNCH_BACK:
+		_punch_t = -1.0
+
+
+## Muñeca (espacio del esqueleto) de los ejercicios con equipo. Parte del punto de agarre
+## real (barra, mancuerna o superficie del saco) y descuenta la mano ya orientada, así que
+## la coincidencia no depende de la estatura. Deja en _gym_f/_gym_n la orientación pedida.
+func _gym_wrist(side: String, sh: Vector3, L: float, s: float) -> Vector3:
+	_gym_n = Vector3.ZERO
+	if not _gym_hand.has(side):
+		return sh + _frame(side, Vector3(0.2, -0.6, 0.3) * L)
+	var hd: Array = _gym_hand[side]
+	var knuckle: Vector3 = hd[0]
+	var palm: Vector3 = hd[1]
+	var grip := Vector3.ZERO
+	var bar_r := 0.0
+	match gym_style:
+		"curl":
+			# Codo pegado al costado y antebrazo en arco; un brazo arriba en cada pulso.
+			var c := smoothstep(0.0, 1.0, 0.5 + 0.5 * s * cos(gym_phase))
+			var up_dir := _curl_elbow(side)
+			var la := _ro("upperarm_" + side).distance_to(_ro("lowerarm_" + side))
+			var th := lerpf(0.349, 2.304, c)
+			var fore := _frame(side, Vector3(0.22 - 0.16 * c, -cos(th), sin(th))).normalized()
+			return sh + up_dir * la + fore * (L - la)
+		"press":
+			var p := gym_effort()
+			_gym_f = _up + _fwd * 0.1
+			_gym_n = _fwd
+			return sh + _frame(side, Vector3(0.30, 0.12, 0.20).lerp(Vector3(0.03, 0.94, 0.06), p) * L)
+		"squat":
+			_gym_f = _up + _fwd * 0.15
+			_gym_n = _fwd
+			bar_r = 0.016
+			grip = _gym_bar_center() + _left * s * (absf(_ro("upperarm_" + side).x) + 0.17 * _gym_k())
+		"pullup":
+			_gym_f = _up
+			_gym_n = _fwd
+			bar_r = 0.022
+			grip = skeleton.global_transform.affine_inverse() * gym_hang + _left * s * (absf(_ro("upperarm_" + side).x) + 0.10)
+		_:
+			var guard := sh + _frame(side, Vector3(-0.02, -0.05, 0.50) * L)
+			_gym_f = (_up * 0.8 + _fwd * 0.6 - _left * s * 0.15).normalized()
+			_gym_n = -_left * s
+			var ext := _punch_ext() if side == _punch_side else 0.0
+			if ext <= 0.0:
+				return guard
+			if _punch_emit or not _punch_hit:
+				# Hasta el contacto persigue la superficie real del saco; después se queda ahí.
+				var from := Vector3(sh.x, _ro("upperarm_" + side).y - 0.06 * _gym_k(), sh.z)
+				_punch_at = sh + _frame(side, Vector3(-0.1, 0.0, 1.1) * L)
+				if gym_bag_surface.is_valid():
+					_punch_at = skeleton.global_transform.affine_inverse() * (gym_bag_surface.call(skeleton.global_transform * from) as Vector3)
+				_punch_dir = (_punch_at - sh).normalized()
+			_gym_f = _gym_f.lerp(_punch_dir, ext).normalized()
+			_gym_n = _gym_n.lerp((-_left * s - _up * 0.35).normalized(), ext)
+			return guard.lerp(_punch_at - _punch_dir * (knuckle.length() + 0.014), ext)
+	var q := _gym_frame(_gym_f, _gym_n) * (hd[2] as Quaternion)
+	return grip - q * (knuckle * GRIP_ALONG + palm * (knuckle.length() * GRIP_PALM + bar_r))
+
+
+## Dirección hombro → codo en el curl (abierta lo justo para que el disco no roce el muslo).
+func _curl_elbow(side: String) -> Vector3:
+	return _frame(side, Vector3(0.27 + 0.1 * maxf(0.0, body_weight), -0.96, 0.05)).normalized()
+
+
+## Gira la mano hacia el agarre pedido por _gym_wrist, con el tope anatómico de la muñeca.
+func _orient_gym_hand(own: Dictionary, side: String, w: float) -> void:
+	if _gym_n == Vector3.ZERO or not _gym_hand.has(side):
+		return
+	var hd: Array = _gym_hand[side]
+	var rel := _gym_frame(_gym_f, _gym_n) * (hd[2] as Quaternion) * _T[_bones["lowerarm_" + side]].inverse()
+	if rel.w < 0.0:
+		rel = -rel
+	var ang := rel.get_angle()
+	if ang > GYM_WRIST_MAX:
+		rel = Quaternion(rel.get_axis().normalized(), GYM_WRIST_MAX)
+	own[_bones["hand_" + side]] = Quaternion.IDENTITY.slerp(rel.normalized(), w)
+
+
+## Lleva la barra olímpica con el cuerpo en la sentadilla y avisa del contacto con el saco.
+func _finish_gym_arms() -> void:
+	var xf := skeleton.global_transform
+	if gym_style == "squat" and is_instance_valid(gym_bar) and _has("spine_03"):
+		gym_bar.global_transform = Transform3D((xf.basis * Basis(_left, _up, _fwd)).orthonormalized(), xf * _gym_bar_center())
+	if _punch_emit:
+		_punch_emit = false
+		gym_bag_contact.emit(xf * _punch_at, (xf.basis * _punch_dir).normalized(), _punch_power)
+
+
 func _update_arms(own: Dictionary, delta: float) -> void:
 	_reach_t = maxf(0.0, _reach_t - delta)
 	_rub_t = maxf(0.0, _rub_t - delta)
@@ -3006,20 +3623,29 @@ func _update_arms(own: Dictionary, delta: float) -> void:
 	_fk(own, _pelvis_off)
 	var full := bool(Graphics.q()["physics_full"])
 	arm_clip = 0.0
+	var gym := action == "workout" and not _clip_active and gym_style in GYM_EQUIPMENT and _reach_t <= 0.0 and _eat_t < 0.0
+	var gym_w := smoothstep(0.0, 1.0, _gym_w)
 	for side: String in ["l", "r"]:
 		if not (_has("upperarm_" + side) and _has("lowerarm_" + side) and _has("hand_" + side)):
 			continue
 		var sh := _P[_bones["upperarm_" + side]]
-		var goal := _limit_reach(side, _wrist_goal(side))
+		var raw := _wrist_goal(side)
+		var goal := raw
+		if pose == Pose.BATH and _wrist.has(side):
+			# Al subir o bajar la mano (pelo, axila, aclarado) da un rodeo por delante y por
+			# fuera: en línea recta rozaría el hombro y el codo daría un latigazo.
+			var climb := smoothstep(0.1, 0.35, absf((goal - (_wrist[side] as Vector3)).dot(_up)))
+			goal += _frame(side, Vector3(0.45, 0.0, 0.72) * _arm_len) * climb
+		goal = _limit_reach(side, goal)
 		goal += _torso_push(goal, 0.045)
 		# Muelle-amortiguador (PD): los brazos tienen peso y no se teletransportan.
 		var cur: Vector3 = _wrist.get(side, goal)
 		var vel: Vector3 = _wrist_vel.get(side, Vector3.ZERO)
-		var omega := 14.0 if _reach_t > 0.0 else 8.5
-		if action == "workout" and not _clip_active and gym_style == "bag":
-			omega = 16.0
-		elif react_zone == "spank" and _spank_mood != "tired":
+		var omega := 14.0 if _reach_t > 0.0 else lerpf(8.5, GAIT_ARM_OMEGA, _walk_amount)
+		if react_zone == "spank" and _spank_mood != "tired":
 			omega = 11.0
+		elif _eat_t >= 0.0 and side == "r":
+			omega = 12.5  # la comida llega a la boca antes de contar el bocado
 		# Subpasos: estable y con la misma velocidad aunque el móvil vaya a pocos FPS.
 		var left := minf(delta, 0.5)
 		while left > 0.0:
@@ -3037,6 +3663,21 @@ func _update_arms(own: Dictionary, delta: float) -> void:
 				vel -= n * vn
 		_wrist[side] = cur
 		_wrist_vel[side] = vel
+		if gym:
+			# Con equipo la mano va clavada al agarre: el muelle (0,24 s de retraso) la separaría
+			# varios centímetros de la barra. Solo se usa para entrar en la postura.
+			if _gym_w >= 1.0:
+				_wrist[side] = raw
+				_wrist_vel[side] = Vector3.ZERO
+			var grab := cur.lerp(raw, gym_w)
+			var pole := _arm_pole(side, grab)
+			if gym_style in ["squat", "pullup"]:
+				_two_bone(own, "upperarm_" + side, "lowerarm_" + side, "hand_" + side, grab, pole, _fwd, 28.0)
+				_fk(own, _pelvis_off)
+			else:
+				_solve_arm(own, side, grab, pole)
+			_orient_gym_hand(own, side, gym_w)
+			continue
 		var target := cur
 		if full:
 			# Tensión del hombro (Euphoria Lite): su muelle gira la muñeca alrededor del hombro.
@@ -3047,9 +3688,17 @@ func _update_arms(own: Dictionary, delta: float) -> void:
 			_orient_hand(own, delta)
 		else:
 			_orient_walk_hand(own, side, delta)
+	if gym:
+		_finish_gym_arms()
 
 
-## Desfase natural en muñeca y mano durante walk/run para sensación de peso e inercia.
+## Balanceo al andar: rigidez del muelle de la muñeca (rad/s) y retraso que se deja a la vista.
+const GAIT_ARM_OMEGA := 16.0
+const GAIT_ARM_LAG := 0.22
+
+
+## Desfase natural en muñeca y mano durante walk/run: la mano, relajada, sigue de largo cuando el
+## brazo se frena en cada extremo del balanceo.
 func _orient_walk_hand(own: Dictionary, side: String, delta: float) -> void:
 	if not (_has("hand_" + side) and _has("lowerarm_" + side)):
 		return
@@ -3064,9 +3713,9 @@ func _orient_walk_hand(own: Dictionary, side: String, delta: float) -> void:
 	var hd: int = _bones["hand_" + side]
 	var lo: int = _bones["lowerarm_" + side]
 	var s := 1.0 if side == "l" else -1.0
-	var lag_ph := _walk_phase + (PI if side == "l" else 0.0) - 0.55
+	var lag_ph := _walk_phase + (PI if side == "l" else 0.0) - GAIT_ARM_LAG - 0.6
 	var r := run_amount
-	var pitch := sin(lag_ph) * lerpf(0.11, 0.19, r) * cur_w
+	var pitch := -cos(lag_ph) * lerpf(0.11, 0.19, r) * cur_w
 	var roll := s * lerpf(0.06, 0.13, r) * cur_w
 	var lo_left := (_T[lo] * _left).normalized()
 	var lo_fwd := (_T[lo] * _fwd).normalized()
@@ -3098,17 +3747,16 @@ func _limit_reach(side: String, p: Vector3) -> Vector3:
 func _arm_pole(side: String, target: Vector3) -> Vector3:
 	var s := 1.0 if side == "l" else -1.0
 	var v := target - _P[_bones["upperarm_" + side]]
-	if _eat_t >= 0.0 and side == "r":
-		# Comiendo: codo fuera y abajo, sin abrirse en alto (no hace de ala).
-		return _left * s * 0.6 - _up * 0.8 - _fwd * 0.05
 	if action == "workout" and not _clip_active:
 		match gym_style:
 			"curl":
-				return _left * s * 0.35 - _up * 0.90 - _fwd * 0.20
+				return _curl_elbow(side)
+			"press":
+				return _left * s * 0.62 - _up * 0.75 + _fwd * 0.10
 			"squat":
-				return _left * s * 0.55 - _up * 0.82 - _fwd * 0.12
+				return _left * s * 0.25 - _up * 0.90 - _fwd * 0.35
 			"pullup":
-				return _left * s * 0.85 - _up * 0.45 + _fwd * 0.10
+				return _left * s * 0.75 - _up * 0.60 + _fwd * 0.12
 			"bag":
 				return _left * s * 0.42 - _up * 0.86 - _fwd * 0.24
 	var front := smoothstep(0.06, 0.24, v.dot(_fwd))
@@ -3116,6 +3764,15 @@ func _arm_pole(side: String, target: Vector3) -> Vector3:
 	var back_pole := -_fwd * 0.8 + _left * s * 0.45 - _up * 0.2
 	var out_pole := _left * s * 0.75 - _up * 0.6 - _fwd * 0.05
 	var base_pole := back_pole.lerp(out_pole, front) + _left * s * 0.35 * high
+	if side == "r" and _hand_w > 0.0:
+		# Comiendo: codo fuera y abajo, sin abrirse en alto (no hace de ala). Entra y sale con
+		# el peso de la mano, así el codo no salta al empezar ni al terminar.
+		var eat_pole := back_pole.lerp(_left * s * 0.65 - _up * 0.75, front)
+		base_pole = base_pole.lerp(eat_pole, smoothstep(0.0, 1.0, _hand_w))
+	if pose == Pose.BATH:
+		# Enjabonarse el pelo o la axila: con la mano en alto el codo va hacia fuera, no atrás.
+		var above := smoothstep(-0.15, 0.2, v.dot(_up))
+		base_pole = base_pole.lerp(_left * s * 0.85 - _up * 0.3 + _fwd * 0.2, above)
 	var run_w := run_amount * _walk_amount
 	if run_w > 0.001 and action == "" and _eat_t < 0.0 and _react_t <= 0.0:
 		var run_pole := _left * s * 0.32 - _up * 0.78 - _fwd * 0.48
@@ -3205,85 +3862,110 @@ func _measure_a_pose() -> void:
 # --- Piernas: pies apoyados (IK) y ciclo de paso -------------------------------------------
 
 func _update_legs(own: Dictionary) -> void:
-	var w := _walk_amount
 	var r := run_amount
-	var fem := 1.0 if gender == "f" else 0.0
-	var fatigue := _fatigue_amount()
-	var cur_stride := lerpf(STRIDE, RUN_STRIDE, r) * lerpf(1.0, 0.88, fatigue)
-	var stance_w := lerpf(0.018, 0.006, fem)
 	var gym_mode := gym_style if (action == "workout" and not _clip_active) else ""
+	var stance_w := 0.0
 	if gym_mode == "squat":
-		stance_w += 0.09
+		stance_w = 0.09
 	elif gym_mode == "bag":
-		stance_w += 0.05
-	for side: String in ["l", "r"]:
+		stance_w = 0.05
+	if not _feet_settled or _leg_drop > 1e-4:
+		_lower_pelvis()
+	for i in 2:
+		var side := "l" if i == 0 else "r"
+		var s := 1.0 - 2.0 * i
 		if not (_has("thigh_" + side) and _has("calf_" + side) and _has("foot_" + side)):
 			continue
 		var foot_rest := _ro("foot_" + side)
-		var ph := _walk_phase + (0.0 if side == "l" else PI)
-		var target := foot_rest + _fwd * (cur_stride * 0.5 * cos(ph) * w)
-		# Elevación de rodilla en balanceo: suave en walk, mayor flexión y recogida de talón en run.
-		var walk_lift := maxf(0.0, -sin(ph)) * 0.075 * lerpf(1.0, 0.85, fatigue)
-		var run_sin := maxf(0.0, -sin(ph + 0.18))
-		var run_lift := pow(run_sin, 0.78) * 0.21
-		var kick_tuck := _vm_bump(ph, PI * 1.28, 4.5) * 0.055 * r
-		target += _up * lerpf(walk_lift, run_lift, r) * w - _fwd * (kick_tuck * w)
-		# Anchura de apoyo natural (sutilmente más estrecha en silueta femenina).
-		target += _left * (stance_w if side == "l" else -stance_w)
+		# Pie clavado en el suelo o en vuelo (ver _gait_step), respecto a su sitio bajo la cadera.
+		var target := _foot_target(i) + _left * (stance_w * s)
 		if gym_mode == "bag":
-			target += _fwd * (0.11 if side == "l" else -0.11)
+			target += _fwd * (0.11 * s)
+		elif gym_mode == "squat":
+			target -= _fwd * (0.08 * _gym_k())
 		if react_zone == "leg" and side == _react_side:
 			# Le tocan la pierna: levanta un poco la rodilla.
 			var re := _react_env()
 			target += (_up * 0.08 + _fwd * 0.05) * re
-		# Rodamiento talón -> planta -> punta (giro del pie sobre _left; > 0 baja la punta):
-		# contacto de talón con la punta arriba al apoyar (ph ≈ 0), pie plano en el apoyo medio
-		# e impulso con el talón levantado al despegar (ph ≈ π). Campanas periódicas (von Mises)
-		# de derivada continua; el tobillo pivota sobre el talón o sobre la bola del pie, así la
-		# punta no se clava en el suelo ni el talón lo atraviesa.
-		var walk_roll := 0.36 * _vm_bump(ph, PI * 0.94, 5.8) - 0.25 * _vm_bump(ph, PI * 1.97, 5.0)
-		var run_roll := 0.58 * _vm_bump(ph, PI * 0.92, 5.2) - 0.14 * _vm_bump(ph, PI * 1.95, 5.0)
-		var roll := w * lerpf(walk_roll, run_roll, r) * lerpf(1.0, 0.72, fatigue)
+		# Rodamiento talón -> planta -> punta (giro del pie sobre _left; > 0 baja la punta): el
+		# tobillo pivota sobre el talón o sobre la bola del pie y los dedos quedan planos en el
+		# suelo durante el impulso, así ni la punta ni el talón lo atraviesan.
+		var roll := _foot_roll[i]
 		if gym_mode == "pullup":
-			var pu_raw := 0.5 - 0.5 * cos(_t * 2.2)
-			var pu_pull := pu_raw * pu_raw * (3.0 - 2.0 * pu_raw)
-			target += _up * (0.12 + pu_pull * 0.34) - _fwd * (0.14 + pu_pull * 0.08)
+			# Cuelga con las rodillas flexionadas: los pies suben con el cuerpo.
+			var hang_w := smoothstep(0.0, 1.0, _gym_w) * _gym_k()
+			target += _up * (_gym_lift + 0.14 * hang_w) - _fwd * (0.16 * hang_w)
 			roll = 0.35
 		if react_zone == "spank":
 			# Respingo: talones arriba (de puntillas) y, en lo alto, los pies se despegan.
 			var hop := maxf(0.0, _spank_hop())
 			roll += hop * 7.0
 			target += _up * maxf(0.0, hop - 0.03)
+		var twist := Quaternion(_up, _foot_twist[i])
 		if absf(roll) > 1e-4:
-			var pivot := foot_rest - _fwd * 0.045
-			if _has("ball_" + side):
-				var ball := _ro("ball_" + side)
-				pivot = Vector3(foot_rest.x, ball.y, foot_rest.z) - _fwd * 0.045
-				if roll > 0.0:
-					pivot = ball
-			var r_vec := foot_rest - pivot
-			target += Quaternion(_left, roll) * r_vec - r_vec
+			target += twist * _roll_shift(side, roll)
 		var pole_lat := 0.28 if gym_mode == "squat" else lerpf(0.12, 0.08, r)
-		var pole := _fwd + _left * (pole_lat if side == "l" else -pole_lat)
+		var pole := Quaternion(_up, _foot_twist[i] * 0.5) * _fwd + _left * (pole_lat * s)
 		_two_bone(own, "thigh_" + side, "calf_" + side, "foot_" + side, target, pole, Vector3.ZERO, 0.0, 0.998)
 		_fk(own, _pelvis_off)
 		var calf: int = _bones["calf_" + side]
-		own[_bones["foot_" + side]] = Quaternion(_left, roll) * _T[calf].inverse()
+		own[_bones["foot_" + side]] = twist * Quaternion(_left, roll) * _T[calf].inverse()
+		if _foot_toe[i] > 1e-3 and _has("ball_" + side):
+			own[_bones["ball_" + side]] = Quaternion((twist * _left).normalized(), -_foot_toe[i])
 
 
-## Campana periódica suave (von Mises) centrada en c: 1 en c, ~0 lejos; k = estrechez.
-static func _vm_bump(x: float, c: float, k: float) -> float:
-	return exp(k * (cos(x - c) - 1.0))
+## Tobillo del pie i (espacio del esqueleto) con la planta apoyada, sin el rodamiento.
+func _foot_target(i: int) -> Vector3:
+	var rest := _ro("foot_l" if i == 0 else "foot_r")
+	var p := rest + _foot_off[i]
+	p.x += _stance_half * (1.0 - 2.0 * i) - rest.x if _stance_half > 0.0 else 0.0
+	p.y += _foot_lift[i]
+	return p
+
+
+## Desplazamiento del tobillo al rodar el pie sobre el talón (roll < 0) o sobre la bola (> 0).
+func _roll_shift(side: String, roll: float) -> Vector3:
+	var foot_rest := _ro("foot_" + side)
+	var pivot := foot_rest - _fwd * 0.045
+	if _has("ball_" + side):
+		var ball := _ro("ball_" + side)
+		pivot = ball if roll > 0.0 else Vector3(foot_rest.x, ball.y, foot_rest.z) - _fwd * 0.045
+	var r_vec := foot_rest - pivot
+	return Quaternion(_left, roll) * r_vec - r_vec
+
+
+## Baja la pelvis lo justo (y con suavidad) cuando el pie apoyado queda más lejos de lo que da la
+## pierna estirada: al arrancar corriendo, frenar o dar media vuelta el pie no se despega.
+## Usa las caderas (_P) que deja calculadas _update_arms.
+func _lower_pelvis() -> void:
+	var need := 0.0
+	if not _feet_settled:
+		var reach := _leg_len() * 0.997
+		for i in 2:
+			var side := "l" if i == 0 else "r"
+			if _foot_swing[i] >= 0.0 or not (_has("thigh_" + side) and _has("foot_" + side)):
+				continue
+			var hip := _P[_bones["thigh_" + side]]
+			var at := _foot_target(i) + Quaternion(_up, _foot_twist[i]) * _roll_shift(side, _foot_roll[i])
+			var flat := Vector2(at.x - hip.x, at.z - hip.z).length_squared()
+			need = maxf(need, hip.y - at.y - sqrt(maxf(reach * reach - flat, 0.01)))
+	_leg_drop = lerpf(_leg_drop, clampf(need, 0.0, 0.12), 1.0 - exp(-12.0 * _gait_dt))
+	_pelvis_off -= _up * _leg_drop
 
 
 # --- Comer ---------------------------------------------------------------------------------
 
-const EAT_REACH := 0.75
+const EAT_REACH := 1.0
 const EAT_LIFT := 0.7
 const EAT_BITE := 0.35
 const EAT_CHEW := 1.25
 ## Giro máximo de la muñeca respecto al antebrazo (≈ 80°).
 const WRIST_MAX := 1.4
+## Límites por separado: flexión de la muñeca (≈ 65°) y pronosupinación (≈ 80°), que se
+## reparte a medias entre el antebrazo y la mano como en un brazo real.
+const WRIST_SWING_MAX := 1.13
+const FOREARM_TWIST_MAX := 1.4
+const FOREARM_SHARE := 0.5
 
 
 func _eat_stage() -> String:
@@ -3301,6 +3983,15 @@ func _eat_stage() -> String:
 	if k < EAT_LIFT + EAT_BITE:
 		return "bite"
 	return "chew"
+
+
+## Segundos transcurridos dentro de la fase actual ("reach" o "lift").
+func _eat_phase_time() -> float:
+	if _eat_manual:
+		return _eat_sub_t
+	if _eat_t < EAT_REACH:
+		return _eat_t
+	return fmod(_eat_t - EAT_REACH, EAT_LIFT + EAT_BITE + EAT_CHEW)
 
 
 func _update_eat(delta: float) -> void:
@@ -3395,26 +4086,34 @@ func mouth_target() -> Vector3:
 	return _mouth_now() + _fwd * 0.03 - _up * 0.012
 
 
-## Muñeca para que la comida (en la mano) quede donde toca. Secuencia: plato -> delante
-## del torso -> boca (entrando por delante y desde abajo) -> masticar con la mano bajada.
-## El codo apunta hacia fuera y abajo (ver _arm_pole), la IK limita el plegado y la mano
-## gira hacia el marco de cada fase (_orient_hand). Las distancias escalan con la altura.
+## Muñeca para que la comida (en la mano) quede donde toca. Secuencia: junto al costado por
+## encima de la encimera -> plato -> delante del pecho -> boca (entrando por delante y desde
+## abajo) -> masticar con la mano bajada. El codo apunta hacia fuera y abajo (ver _arm_pole),
+## la IK limita el plegado y la mano gira hacia el marco de cada fase (_orient_hand). Las
+## distancias escalan con la altura.
 func _eat_wrist() -> Vector3:
 	var hand: int = _bones["hand_r"]
 	var k := clampf(height() / 1.7, 0.75, 1.2)
-	# Orientación con la que va a quedar la mano (la del fotograma no lleva aún la IK).
-	var hq := _hand_goal if _hand_w > 0.0 else _T[hand]
+	# Orientación real de la mano en el fotograma anterior (en este aún falta la IK).
+	var hq := _hand_real if _hand_w > 0.0 else _T[hand]
 	var grip := hq * _grip_off
 	var chest := _P[_bones.get("spine_03", hand)]
-	var front := chest + (_fwd * 0.3 - _left * 0.08 - _up * 0.06) * k
+	var front := chest + (_fwd * 0.24 + _up * 0.08) * k
+	# Con poca altura, la mano se mantiene por encima de la encimera.
+	front += _up * maxf(0.0, (_plate - front).dot(_up) + 0.09)
 	match _eat_stage():
 		"reach":
-			return _plate + _up * 0.03 - grip
+			var u := _eat_phase_time() / EAT_REACH
+			# Primero sube pegada al costado (el canto de la encimera queda delante) y luego
+			# pasa por encima hasta bajar sobre la comida.
+			var side_up := _P[_bones["upperarm_r"]] - _left * 0.17 * k - _fwd * 0.03 * k
+			side_up += _up * ((_plate - side_up).dot(_up) + 0.125)
+			var on_food := _grab + _up * lerpf(0.102, 0.012, smoothstep(0.5, 0.75, u)) - grip
+			return side_up.lerp(on_food, smoothstep(0.25, 0.58, u))
 		"lift", "bite":
 			var t_k := 1.0
 			if _eat_stage() == "lift":
-				var t: float = _eat_sub_t if _eat_manual else fmod(_eat_t - EAT_REACH, EAT_LIFT + EAT_BITE + EAT_CHEW)
-				t_k = smoothstep(0.0, EAT_LIFT * 0.85, t)
+				t_k = smoothstep(0.0, EAT_LIFT * 0.7, _eat_phase_time())
 			var mt := mouth_target()
 			var mid := front.lerp(mt, 0.5) + (_fwd * 0.07 - _up * 0.03) * k
 			var a := front.lerp(mid, t_k)
@@ -3424,16 +4123,16 @@ func _eat_wrist() -> Vector3:
 			return a.lerp(b, t_k) - off
 		"hold":
 			# Sosteniendo la comida frente al pecho esperando el toque del jugador.
-			var bob := sin(_t * 2.6) * 0.006 * k
-			return front + _up * (0.025 * k + bob) - grip
+			return front + _up * (sin(_t * 2.6) * 0.006 * k) - grip
 		_:
 			# Masticando: la mano baja delante del pecho, con la comida a la vista.
-			return front + _up * 0.02 * k - grip
+			return front - grip
 
 
-## Dirección de la mano a la boca al dar el bocado: desde delante y algo a la derecha.
+## Dirección de la mano a la boca al dar el bocado: desde delante y desde la derecha, para
+## que la mano no tape la boca ni la comida.
 func _mouth_dir() -> Vector3:
-	return (-_fwd * 0.75 + _left * 0.55 + _up * 0.15).normalized()
+	return (-_fwd * 0.55 + _left * 0.82 + _up * 0.1).normalized()
 
 
 ## Base ortonormal de la mano: x = dedos, y = normal de la palma.
@@ -3444,23 +4143,29 @@ static func _hand_basis(fingers: Vector3, palm: Vector3) -> Basis:
 
 
 ## Rotación (respecto al reposo, espacio del esqueleto) de la mano derecha en cada fase:
-## coger del plato con la palma hacia abajo, llevar a la boca con los dedos arriba y la
-## palma hacia la boca, y masticar con la palma hacia arriba enseñando la comida.
+## coger del plato desde el costado, sostener delante del pecho con la palma hacia dentro
+## (la comida asoma por la izquierda de la mano) y llevar a la boca con los dedos arriba.
+## Los marcos siguen la línea natural del antebrazo: la muñeca no llega a sus límites.
 func _hand_target(stage: String) -> Quaternion:
 	var fingers := _up
 	var palm := _mouth_dir()
 	match stage:
 		"reach":
-			fingers = _fwd * 0.9 - _up * 0.3
-			palm = -_up * 0.85 + _left * 0.35
+			fingers = _fwd * 0.88 + _up * 0.03 + _left * 0.42
+			palm = -_fwd * 0.55 + _left * 0.6 - _up * 0.57
 		"hold", "chew":
-			fingers = _up * 0.5 + _fwd * 0.7 + _left * 0.2
-			palm = -_fwd * 0.6 + _left * 0.45 + _up * 0.55
-	return (_hand_basis(fingers, palm) * _hand_rest.transposed()).get_rotation_quaternion()
+			fingers = _fwd * 0.45 + _up * 0.75 + _left * 0.48
+			palm = -_fwd * 0.1 + _left + _up * 0.1
+	var q := (_hand_basis(fingers, palm) * _hand_rest.transposed()).get_rotation_quaternion()
+	if stage == "lift":
+		# La mano se endereza a la vez que sube, no antes.
+		return _hand_target("hold").slerp(q, smoothstep(0.1, 0.75, _eat_phase_time() / EAT_LIFT))
+	return q
 
 
-## Mano derecha al comer: la muñeca gira hacia el marco de la fase con un muelle suave y
-## su giro respecto al antebrazo se limita a WRIST_MAX. Al terminar vuelve a soltarse.
+## Mano derecha al comer: gira hacia el marco de la fase con un muelle suave. El giro
+## respecto al antebrazo se separa en torsión (a medias entre antebrazo y mano) y flexión de
+## la muñeca, cada una con su límite. Al terminar vuelve a soltarse.
 func _orient_hand(own: Dictionary, delta: float) -> void:
 	if not (_has("hand_r") and _has("lowerarm_r")):
 		return
@@ -3475,16 +4180,28 @@ func _orient_hand(own: Dictionary, delta: float) -> void:
 		# Empieza con la muñeca recta (la mano sigue al antebrazo).
 		_hand_goal = _T[lo]
 	if eating:
-		_hand_goal = _hand_goal.slerp(_hand_target(_eat_stage()), 1.0 - exp(-delta * 9.0)).normalized()
+		var stage := _eat_stage()
+		var rate := 6.0 if stage == "reach" else 9.0
+		_hand_goal = _hand_goal.slerp(_hand_target(stage), 1.0 - exp(-delta * rate)).normalized()
 	_hand_w = move_toward(_hand_w, 1.0 if eating else 0.0, delta * 3.0)
 	var dq := (_hand_goal * _T[lo].inverse()).normalized()
-	if dq.w < 0.0:
-		dq = -dq
-	var ang := dq.get_angle()
-	if ang > WRIST_MAX:
-		dq = Quaternion.IDENTITY.slerp(dq, WRIST_MAX / ang)
-	_wrist_deg = rad_to_deg(minf(ang, WRIST_MAX) * _hand_w)
-	own[hd] = Quaternion.IDENTITY.slerp(dq, _hand_w)
+	var axis := (_P[hd] - _P[lo]).normalized()
+	var twist := wrapf(2.0 * atan2(Vector3(dq.x, dq.y, dq.z).dot(axis), dq.w), -PI, PI)
+	var swing := (dq * Quaternion(axis, -twist)).normalized()
+	if swing.w < 0.0:
+		swing = -swing
+	var bend := swing.get_angle()
+	if bend > WRIST_SWING_MAX:
+		swing = Quaternion.IDENTITY.slerp(swing, WRIST_SWING_MAX / bend)
+	twist = clampf(twist, -FOREARM_TWIST_MAX, FOREARM_TWIST_MAX)
+	var hand_q := swing * Quaternion(axis, twist * (1.0 - FOREARM_SHARE))
+	hand_q = Quaternion.IDENTITY.slerp(hand_q.normalized(), _hand_w)
+	var fore_q := Quaternion(axis, twist * FOREARM_SHARE * _hand_w)
+	_wrist_deg = rad_to_deg(hand_q.get_angle())
+	# La torsión del antebrazo es sobre su propio eje: la muñeca no se mueve de sitio.
+	own[lo] = fore_q * (own.get(lo, Quaternion.IDENTITY) as Quaternion)
+	own[hd] = hand_q
+	_hand_real = (hand_q * fore_q * _T[lo]).normalized()
 
 
 # --- Maniquí de reserva (si falta el GLB) ------------------------------------------------

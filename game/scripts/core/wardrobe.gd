@@ -59,6 +59,10 @@ const MH := {
 }
 
 
+## Artículos comprados en la tienda: sus prendas (clave "shop") aparecen en el armario.
+static var shop_owned: Array[String] = []
+
+
 ## Todas las prendas: id -> definición. Las formas dependen del cuerpo (BodyMap).
 static func items() -> Dictionary:
 	var d := {}
@@ -109,6 +113,14 @@ static func items() -> Dictionary:
 		["7c818a", "22252b"], {"band": true})
 	_add(d, "m_bt_navy_satin", "Bóxer Satén", "uw_bottom", "m", [_boxer("underwear", "satin", 0.2)],
 		["243554", "d9e0eb"], {})
+	# --- Tienda (ocultas hasta comprarlas) -------------------------------------------
+	_add(d, "f_robe_satin", "Bata de satén", "full_body", "f", [_shirt("satin", true), _skirt(-0.60, 0.12, "satin")],
+		["7a2f4a", "e8c9b8"], {"sleep": true, "shop": "ropa_saten"})
+	_add(d, "m_robe_satin", "Conjunto de satén", "full_body", "m", [_shirt("satin", true), _pants("satin", 0.95, 0.28)],
+		["2a3350", "c9b48a"], {"sleep": true, "shop": "ropa_saten"})
+	for g in ["f", "m"]:
+		_add(d, g + "_urban_hoodie", "Sudadera urbana", "top", g, [_sweat()], ["23262d", "e07a3a"],
+			{"band_hem": true, "trim": 1, "trim_w": 0.03, "shop": "ropa_deportiva"})
 	# --- Arriba --------------------------------------------------------------------
 	for g in ["f", "m"]:
 		_add(d, g + "_tee", "Camiseta", "top", g, [_tee(0.28)], ["e6dfd3", "c2563c"], {})
@@ -179,6 +191,9 @@ static func for_slot(slot: String, gender: String) -> Array[String]:
 	var out: Array[String] = []
 	for id: String in _cache:
 		var it: Dictionary = _cache[id]
+		var shop := str(it.get("shop", ""))
+		if shop != "" and shop not in shop_owned:
+			continue
 		if it["slot"] == slot and (it["gender"] == gender or it["gender"] == "u"):
 			out.append(id)
 	return out

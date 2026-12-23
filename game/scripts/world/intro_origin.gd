@@ -1,7 +1,8 @@
 class_name IntroOrigin
 extends Node3D
 ## Secuencia cinematográfica de inicio (2 escenas) antes del nacimiento:
-## 1) Carrera biológica estilizada y serena hacia una esfera cálida (~2.5 s) con destello suave.
+## 1) Carrera biológica tipo documental hacia el óvulo (~6 s, se salta con un toque) con
+##    destello suave.
 ## 2) Mapa mundi clásico sobre mesa de madera con 3 marcas "X" en tinta (Florida, Cuba, Etiopía).
 ## Al tocar una "X", la cámara hace zoom suave (~0.85 s), muestra un sello en tinta y emite
 ## country_chosen(country_id).
@@ -12,29 +13,45 @@ const MAP_TEX_PATH := "res://assets/ui/world_map_vintage.png"
 const MAP_SIZE := Vector2(3.6, 1.8)
 const MAP_Y := 0.0
 const MARKER_Y := 0.012
-const MARKER_COLLIDER_RADIUS := 0.088
-const MARKER_LAYER := 1 << 19
+## Zona táctil de cada marca: el toque va a la "X" (o rótulo) más cercana dentro de este radio,
+## así las zonas nunca se solapan. dp aproximados: el lado corto de un móvil mide unos 360.
+const TOUCH_RADIUS_DP := 48.0
+const SHORT_SIDE_DP := 360.0
 
-const RACE_DURATION := 2.5
+const RACE_DURATION := 6.0
+const RACE_SKIP_GUARD := 0.3  # ignora el toque que abrió la partida nueva
 const ZOOM_DURATION := 0.85
 const STAMP_HOLD := 0.55
+## Paso máximo por fotograma: un tirón o volver de segundo plano no se come la carrera.
+const MAX_DT := 0.05
 
-const RACE_CAM_POS := Vector3(0.0, -0.35, 3.6)
-const RACE_CAM_TARGET := Vector3(0.0, -0.20, 0.0)
+const RACE_CAM_POS := Vector3(0.22, -1.15, 2.1)
+const RACE_CAM_TARGET := Vector3(0.0, -0.9, 0.0)
+const RACE_CAM_POS_END := Vector3(0.0, 0.2, 2.6)
+const RACE_CAM_TARGET_END := Vector3(0.0, 0.42, 0.0)
 const RACE_CAM_FOV := 48.0
-const SWIMMER_START := Vector3(-0.68, -1.55, 0.12)
-const EGG_POS := Vector3(0.0, 0.36, 0.0)
-const TAIL_SEGMENTS := 5
+const EGG_POS := Vector3(0.0, 0.75, 0.0)
+const EGG_RADIUS := 0.3
+const SWIMMERS := 14
+const SWIMMERS_LITE := 7
+const SWIMMER_SCALE := 0.62
+const CORONA_CELLS := 34
 
-const MAP_CAM_POS := Vector3(-0.23, 3.45, 0.76)
-const MAP_CAM_TARGET := Vector3(-0.23, 0.0, -0.04)
 const MAP_CAM_FOV := 52.0
 const ZOOM_CAM_FOV := 40.0
+## Encuadre del mapa: franja con las 3 marcas (metros sobre la mesa) según el aspecto.
+const MAP_VIEW_DIR := Vector3(0.0, 0.974, 0.226)
+const MAP_CENTER_X := -0.2125
+const MAP_HALF_W := 0.735
+const MAP_HALF_H := 0.70
+const MAP_CENTER_Z := Vector2(-0.02, -0.34)  # vertical, horizontal
+const MAP_GLIDE := 1.6  # acercamiento desde la vista de la mesa
+const MAP_TAP_GUARD := 0.3  # el toque que salta la carrera no elige país
 
 const LABEL_OFFSETS := {
-	"florida": Vector3(0.04, 0.022, -0.11),
-	"cuba": Vector3(0.02, 0.022, 0.11),
-	"ethiopia": Vector3(0.0, 0.022, 0.11),
+	"florida": Vector3(0.24, 0.022, 0.0),
+	"cuba": Vector3(0.06, 0.022, 0.105),
+	"ethiopia": Vector3(-0.06, 0.022, 0.105),
 }
 
 const SHORT_LABELS := {
@@ -42,6 +59,32 @@ const SHORT_LABELS := {
 	"cuba": "Cuba",
 	"ethiopia": "Etiopía",
 }
+
+## Nadadores en un solo MultiMesh: el flagelo ondula en el vértice (UV.y = 0 cabeza, 1 punta).
+## INSTANCE_CUSTOM: x fase, y frecuencia, z brillo.
+const SWIMMER_SHADER := "shader_type spatial;
+render_mode unshaded, cull_disabled;
+uniform float clock = 0.0;
+varying float v_lum;
+varying float v_along;
+
+void vertex() {
+	float s = UV.y;
+	float ph = clock * INSTANCE_CUSTOM.y + INSTANCE_CUSTOM.x - s * 7.5;
+	float amp = 0.085 * s * (0.35 + 0.65 * s);
+	VERTEX.x += sin(ph) * amp;
+	VERTEX.z += cos(ph) * amp * 0.28;
+	v_lum = INSTANCE_CUSTOM.z;
+	v_along = s;
+}
+
+void fragment() {
+	float facing = clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0);
+	float rim = 1.0 - facing;
+	vec3 col = mix(vec3(0.30, 0.50, 0.68), vec3(0.88, 0.96, 1.0), rim * rim);
+	ALBEDO = col * v_lum * mix(1.0, 0.7, v_along);
+}
+"
 
 const INK_COLOR := Color("3b1d14")
 const CRIMSON_INK := Color("8a1f1c")
@@ -58,16 +101,27 @@ var _transitioning := false
 var _chosen_id := ""
 var _tween: Tween
 
-# Escena 1: carrera biológica estilizada
+# Escena 1: carrera biológica
 var _race_root: Node3D
+var _egg: Node3D
 var _egg_core: MeshInstance3D
 var _egg_halo: MeshInstance3D
-var _swimmer: Node3D
-var _tail_parts: Array[MeshInstance3D] = []
+var _swim_mm: MultiMesh
+var _swim_mat: ShaderMaterial
+var _swim_n := 0
+var _swim_from := PackedVector3Array()
+var _swim_to := PackedVector3Array()
+var _swim_pow := PackedFloat32Array()
+var _swim_phase := PackedFloat32Array()
+var _swim_freq := PackedFloat32Array()
 
 # Escena 2: mapa clásico sobre escritorio de madera
 var _map_root: Node3D
-var _markers: Dictionary = {}  # id -> Dictionary{pivot, area, halo, bar_a, bar_b, label, base_pos}
+var _markers: Dictionary = {}  # id -> Dictionary{pivot, halo, bar_a, bar_b, label, base_pos}
+var _map_t := 0.0
+var _map_vp := Vector2.ZERO  # tamaño de pantalla ya encuadrado (cambia al rotar)
+var _map_dist := 3.2
+var _map_look := Vector3.ZERO
 
 # Capa visual mínima (destello + sello en tinta)
 var _fx_layer: CanvasLayer
@@ -75,6 +129,7 @@ var _flash: ColorRect
 var _stamp_panel: PanelContainer
 var _stamp_title: Label
 var _stamp_sub: Label
+var _caption: VBoxContainer
 
 
 func _ready() -> void:
@@ -113,7 +168,9 @@ func start() -> void:
 	_race_root.visible = true
 	_map_root.visible = false
 	_reset_markers()
-	_update_swimmer(0.0)
+	_caption.modulate.a = 0.0
+	_caption.visible = true
+	_update_swimmers(0.0)
 	camera.fov = RACE_CAM_FOV
 	camera.position = RACE_CAM_POS
 	_look_at_local(RACE_CAM_TARGET)
@@ -132,12 +189,12 @@ func skip_to_map() -> void:
 	_flash.color = Color(1.0, 0.95, 0.84, 0.0)
 	_flash.visible = false
 	_stamp_panel.visible = false
+	_caption.visible = false
 	_race_root.visible = false
 	_map_root.visible = true
 	_reset_markers()
-	camera.fov = MAP_CAM_FOV
-	camera.position = MAP_CAM_POS
-	_look_at_local(MAP_CAM_TARGET)
+	_map_t = MAP_GLIDE
+	_frame_map()
 	camera.current = true
 
 
@@ -154,33 +211,44 @@ func select_country_direct(id: String) -> void:
 	_begin_zoom(norm_id)
 
 
-## Raycast limpio contra los 3 Area3D de las marcas "X".
+## Toque en pantalla: en la carrera la salta; en el mapa elige la marca de su zona.
 func tap_screen(screen_pos: Vector2) -> bool:
-	if not visible or phase != "map" or camera == null:
+	if not visible or camera == null:
 		return false
-	var world: World3D = get_world_3d()
-	if world == null:
+	if phase == "race":
+		return skip_race()
+	if phase != "map" or _map_t < MAP_TAP_GUARD:
 		return false
-	var space: PhysicsDirectSpaceState3D = world.direct_space_state
-	if space == null:
+	var cid: String = country_at_screen(screen_pos)
+	if cid.is_empty():
 		return false
-	var from: Vector3 = camera.project_ray_origin(screen_pos)
-	var dir: Vector3 = camera.project_ray_normal(screen_pos)
-	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(from, from + dir * 20.0, MARKER_LAYER)
-	query.collide_with_areas = true
-	query.collide_with_bodies = false
-	var hit: Dictionary = space.intersect_ray(query)
-	if hit.is_empty():
+	_begin_zoom(cid)
+	return true
+
+
+## Corta la carrera con el mismo destello suave del final.
+func skip_race() -> bool:
+	if phase != "race" or _transitioning or _race_t < RACE_SKIP_GUARD:
 		return false
-	var collider: Variant = hit.get("collider")
-	if collider is Node:
-		var col_node: Node = collider as Node
-		if col_node.has_meta("country_id"):
-			var cid: String = str(col_node.get_meta("country_id"))
-			if _markers.has(cid):
-				_begin_zoom(cid)
-				return true
-	return false
+	_trigger_race_flash()
+	return true
+
+
+## País cuya "X" o rótulo queda más cerca del punto, o "" si cae fuera de las 3 zonas.
+func country_at_screen(screen_pos: Vector2) -> String:
+	var vp: Vector2 = _viewport_size()
+	var best_d: float = TOUCH_RADIUS_DP * minf(vp.x, vp.y) / SHORT_SIDE_DP
+	var best := ""
+	for cid: String in _markers:
+		var entry: Dictionary = _markers[cid]
+		var base_pos: Vector3 = entry["base_pos"]
+		var label: Label3D = entry["label"]
+		var d: float = minf(camera.unproject_position(to_global(base_pos)).distance_to(screen_pos),
+			camera.unproject_position(label.global_position).distance_to(screen_pos))
+		if d <= best_d:
+			best_d = d
+			best = cid
+	return best
 
 
 ## Posición en mundo del centro del marcador "X" de un país.
@@ -190,8 +258,8 @@ func marker_world_pos(id: String) -> Vector3:
 	if not _markers.has(norm_id):
 		return global_position
 	var entry: Dictionary = _markers[norm_id]
-	var area: Area3D = entry["area"]
-	return area.global_position
+	var base_pos: Vector3 = entry["base_pos"]
+	return to_global(base_pos)
 
 
 ## Posición proyectada en pantalla del marcador "X" de un país.
@@ -203,7 +271,7 @@ func marker_screen_pos(id: String) -> Vector2:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not visible or phase != "map":
+	if not visible or (phase != "map" and phase != "race"):
 		return
 	if event is InputEventScreenTouch:
 		var touch: InputEventScreenTouch = event as InputEventScreenTouch
@@ -220,62 +288,56 @@ func _unhandled_input(event: InputEvent) -> void:
 func _process(delta: float) -> void:
 	if not visible or not _built:
 		return
-	_time += delta
+	var dt: float = minf(delta, MAX_DT)
+	_time += dt
 	if phase == "race":
-		_process_race(delta)
+		_process_race(dt)
 	elif phase == "map":
+		_map_t += dt
+		if _map_t < MAP_GLIDE + MAX_DT * 2.0 or _map_vp != _viewport_size():
+			_frame_map()
 		_process_map_pulse()
 	elif phase == "zoom":
 		_process_zoom_pulse()
 
 
-func _process_race(delta: float) -> void:
-	if _transitioning:
-		return
-	_race_t += delta
+func _process_race(dt: float) -> void:
+	# Durante el destello los nadadores siguen vivos, pero ya sin avanzar.
+	if not _transitioning:
+		_race_t += dt
 	var progress: float = clampf(_race_t / RACE_DURATION, 0.0, 1.0)
-	_update_swimmer(progress)
-	# Respiración cálida de la esfera destino
-	var pulse: float = 1.0 + sin(_time * 3.4) * 0.055
+	_update_swimmers(progress)
+	# El óvulo respira y gira muy despacio
+	var pulse: float = 1.0 + sin(_time * 2.2) * 0.03
 	_egg_halo.scale = Vector3.ONE * pulse
-	_egg_core.scale = Vector3.ONE * (1.0 + sin(_time * 3.4 + 0.6) * 0.025)
-	# Seguimiento suave de cámara hacia el encuentro
-	var focus: Vector3 = RACE_CAM_TARGET.lerp(EGG_POS, progress * 0.42)
-	var cam_target_pos: Vector3 = RACE_CAM_POS.lerp(Vector3(0.0, 0.05, 2.75), progress * 0.5)
-	camera.position = cam_target_pos
-	_look_at_local(focus)
-	if progress >= 1.0:
+	_egg_core.scale = Vector3.ONE * (1.0 + sin(_time * 2.2 + 0.6) * 0.015)
+	_egg.rotation.y = _time * 0.12
+	# La cámara acompaña al grupo y descubre el óvulo
+	var e: float = smoothstep(0.0, 1.0, progress)
+	camera.position = RACE_CAM_POS.lerp(RACE_CAM_POS_END, e)
+	_look_at_local(RACE_CAM_TARGET.lerp(RACE_CAM_TARGET_END, e))
+	_caption.modulate.a = smoothstep(0.5, 1.3, _race_t) * (1.0 - smoothstep(RACE_DURATION - 1.0, RACE_DURATION - 0.3, _race_t))
+	if progress >= 1.0 and not _transitioning:
 		_trigger_race_flash()
 
 
-func _update_swimmer(progress: float) -> void:
-	# Aceleración orgánica suave hacia la esfera luminosa
-	var eased: float = pow(progress, 1.75)
-	var arc_x: float = sin(progress * PI) * 0.24
-	var pos: Vector3 = SWIMMER_START.lerp(EGG_POS, eased) + Vector3(arc_x, 0.0, 0.0)
-	var next_p: float = clampf(progress + 0.02, 0.0, 1.0)
-	var next_e: float = pow(next_p, 1.75)
-	var next_arc: float = sin(next_p * PI) * 0.24
-	var next_pos: Vector3 = SWIMMER_START.lerp(EGG_POS, next_e) + Vector3(next_arc, 0.0, 0.0)
-	var dir: Vector3 = next_pos - pos
-	_swimmer.position = pos
-	if dir.length_squared() > 0.00001:
-		var angle_z: float = atan2(dir.y, dir.x) - PI * 0.5
-		_swimmer.rotation = Vector3(0.0, 0.0, angle_z)
-	# Ondulación sinusoidal fluida de la cola segmentada
-	var freq: float = lerpf(11.0, 21.0, progress)
-	var count: int = _tail_parts.size()
-	var y_acc: float = -0.105
-	for i in range(count):
-		var seg: MeshInstance3D = _tail_parts[i]
-		var phase_i: float = _time * freq - float(i) * 0.85
-		var amp: float = 0.016 + float(i) * 0.013
-		var sway_x: float = sin(phase_i) * amp
-		var sway_z: float = cos(phase_i * 0.5) * amp * 0.22
-		y_acc -= 0.068
-		seg.position = Vector3(sway_x, y_acc, sway_z)
-		var tilt: float = cos(phase_i) * (0.28 + float(i) * 0.08)
-		seg.rotation = Vector3(0.0, 0.0, -tilt)
+## El primero (0) sale algo retrasado, adelanta al final y toca el óvulo; el resto llega cerca.
+func _swimmer_pos(i: int, p: float) -> Vector3:
+	var pos: Vector3 = _swim_from[i].lerp(_swim_to[i], pow(maxf(p, 0.0), _swim_pow[i]))
+	pos.x += sin(p * 7.0 + _swim_phase[i]) * 0.045 * (1.0 - p)
+	return pos
+
+
+func _update_swimmers(progress: float) -> void:
+	_swim_mat.set_shader_parameter(&"clock", _time)
+	for i in _swim_n:
+		var dir: Vector3 = _swimmer_pos(i, progress + 0.01) - _swimmer_pos(i, progress - 0.01)
+		var beat: float = _time * _swim_freq[i] + _swim_phase[i]
+		var yaw: float = sin(beat) * 0.07
+		if dir.length_squared() > 1e-8:
+			yaw += atan2(dir.y, dir.x) - PI * 0.5
+		var b: Basis = Basis(Vector3.BACK, yaw) * Basis(Vector3.UP, sin(beat * 0.21) * 0.6)
+		_swim_mm.set_instance_transform(i, Transform3D(b.scaled(Vector3.ONE * SWIMMER_SCALE), _swimmer_pos(i, progress)))
 
 
 func _trigger_race_flash() -> void:
@@ -294,14 +356,35 @@ func _trigger_race_flash() -> void:
 
 func _swap_race_to_map() -> void:
 	_race_root.visible = false
+	_caption.visible = false
 	_map_root.visible = true
 	phase = "map"
 	_transitioning = false
 	_reset_markers()
-	camera.fov = MAP_CAM_FOV
-	camera.position = MAP_CAM_POS
-	_look_at_local(MAP_CAM_TARGET)
+	_map_t = 0.0
+	_frame_map()
 	camera.current = true
+
+
+func _viewport_size() -> Vector2:
+	var vp: Viewport = get_viewport()
+	return vp.get_visible_rect().size if vp != null else Vector2(720.0, 1280.0)
+
+
+## Encuadra las 3 marcas a cualquier aspecto: en vertical manda el ancho y en horizontal se
+## acerca para separar Florida y Cuba. Empieza algo más lejos para que se vea la mesa.
+func _frame_map() -> void:
+	_map_vp = _viewport_size()
+	var aspect: float = _map_vp.x / maxf(_map_vp.y, 1.0)
+	var wide: float = clampf((aspect - 1.05) / 0.75, 0.0, 1.0)
+	var t: float = tan(deg_to_rad(MAP_CAM_FOV * 0.5))
+	_map_dist = maxf(MAP_HALF_W / (t * maxf(aspect, 0.3)), MAP_HALF_H / t)
+	_map_look = Vector3(MAP_CENTER_X, MAP_Y, lerpf(MAP_CENTER_Z.x, MAP_CENTER_Z.y, wide))
+	var far_dist: float = maxf(_map_dist * 1.12, 2.3)
+	var d: float = lerpf(far_dist, _map_dist, smoothstep(0.0, 1.0, _map_t / MAP_GLIDE))
+	camera.fov = MAP_CAM_FOV
+	camera.position = _map_look + MAP_VIEW_DIR * d
+	_look_at_local(_map_look)
 
 
 func _process_map_pulse() -> void:
@@ -343,7 +426,7 @@ func _begin_zoom(country_id: String) -> void:
 	var zoom_cam_pos: Vector3 = Vector3(target_local.x, 1.08, target_local.z + 0.24)
 	var zoom_look: Vector3 = Vector3(target_local.x, MAP_Y + 0.01, target_local.z)
 	var start_pos: Vector3 = camera.position
-	var start_look: Vector3 = MAP_CAM_TARGET
+	var start_look: Vector3 = _map_look
 	var start_fov: float = camera.fov
 
 	# Prepara el sello en tinta con los datos del país
@@ -471,101 +554,74 @@ func _build_race_scene() -> void:
 	light.shadow_enabled = false
 	_race_root.add_child(light)
 
-	# Esfera destino cálida y luminosa + halo suave
+	# Óvulo cálido: núcleo, zona pelúcida translúcida y corona de células alrededor
+	_egg = Node3D.new()
+	_egg.name = "Egg"
+	_egg.position = EGG_POS
+	_race_root.add_child(_egg)
 	_egg_core = MeshInstance3D.new()
 	var egg_mesh := SphereMesh.new()
-	egg_mesh.radius = 0.23
-	egg_mesh.height = 0.46
-	egg_mesh.radial_segments = 18
-	egg_mesh.rings = 12
+	egg_mesh.radius = EGG_RADIUS
+	egg_mesh.height = EGG_RADIUS * 2.0
+	egg_mesh.radial_segments = 24
+	egg_mesh.rings = 14
 	_egg_core.mesh = egg_mesh
 	var egg_mat := StandardMaterial3D.new()
 	egg_mat.albedo_color = Color("fff0cf")
 	egg_mat.roughness = 0.42
 	egg_mat.emission_enabled = true
 	egg_mat.emission = Color("ffd28a")
-	egg_mat.emission_energy_multiplier = 1.25
+	egg_mat.emission_energy_multiplier = 0.7
 	_egg_core.material_override = egg_mat
-	_egg_core.position = EGG_POS
 	_egg_core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_race_root.add_child(_egg_core)
+	_egg.add_child(_egg_core)
 
 	_egg_halo = MeshInstance3D.new()
 	var halo_mesh := SphereMesh.new()
-	halo_mesh.radius = 0.39
-	halo_mesh.height = 0.78
-	halo_mesh.radial_segments = 16
-	halo_mesh.rings = 10
+	halo_mesh.radius = EGG_RADIUS * 1.22
+	halo_mesh.height = EGG_RADIUS * 2.44
+	halo_mesh.radial_segments = 20
+	halo_mesh.rings = 12
 	_egg_halo.mesh = halo_mesh
 	var halo_mat := StandardMaterial3D.new()
 	halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	halo_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	halo_mat.albedo_color = Color(1.0, 0.82, 0.54, 0.22)
+	halo_mat.albedo_color = Color(1.0, 0.82, 0.54, 0.2)
 	_egg_halo.material_override = halo_mat
-	_egg_halo.position = EGG_POS
 	_egg_halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_race_root.add_child(_egg_halo)
+	_egg.add_child(_egg_halo)
 
-	# Nadador estilizado y limpio (cabeza elipsoidal luminosa + cola segmentada)
-	_swimmer = Node3D.new()
-	_swimmer.name = "Swimmer"
-	_race_root.add_child(_swimmer)
+	var cell := SphereMesh.new()
+	cell.radius = 0.034
+	cell.height = 0.068
+	cell.radial_segments = 8
+	cell.rings = 5
+	var cell_mat := StandardMaterial3D.new()
+	cell_mat.albedo_color = Color("e9b27c")
+	cell_mat.roughness = 0.6
+	cell.material = cell_mat
+	var corona := MultiMesh.new()
+	corona.transform_format = MultiMesh.TRANSFORM_3D
+	corona.mesh = cell
+	corona.instance_count = CORONA_CELLS
+	for i in CORONA_CELLS:
+		var y: float = 1.0 - 2.0 * (float(i) + 0.5) / float(CORONA_CELLS)
+		var r: float = sqrt(maxf(1.0 - y * y, 0.0))
+		var a: float = float(i) * 2.39996
+		var k: float = 0.8 + 0.4 * fmod(float(i) * 0.618, 1.0)
+		corona.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * k),
+			Vector3(cos(a) * r, y, sin(a) * r) * EGG_RADIUS * 1.24))
+	var corona_mi := MultiMeshInstance3D.new()
+	corona_mi.multimesh = corona
+	corona_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_egg.add_child(corona_mi)
 
-	var head := MeshInstance3D.new()
-	var head_mesh := SphereMesh.new()
-	head_mesh.radius = 0.068
-	head_mesh.height = 0.136
-	head_mesh.radial_segments = 12
-	head_mesh.rings = 8
-	head.mesh = head_mesh
-	head.scale = Vector3(0.95, 1.38, 0.82)
-	var head_mat := StandardMaterial3D.new()
-	head_mat.albedo_color = Color("f2f8ff")
-	head_mat.roughness = 0.28
-	head_mat.emission_enabled = true
-	head_mat.emission = Color("b9e1ff")
-	head_mat.emission_energy_multiplier = 0.95
-	head.material_override = head_mat
-	head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_swimmer.add_child(head)
-
-	var neck := MeshInstance3D.new()
-	var neck_mesh := CapsuleMesh.new()
-	neck_mesh.radius = 0.022
-	neck_mesh.height = 0.08
-	neck_mesh.radial_segments = 8
-	neck_mesh.rings = 2
-	neck.mesh = neck_mesh
-	var tail_mat := StandardMaterial3D.new()
-	tail_mat.albedo_color = Color(0.84, 0.93, 1.0, 0.9)
-	tail_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	tail_mat.emission_enabled = true
-	tail_mat.emission = Color("99d4ff")
-	tail_mat.emission_energy_multiplier = 0.65
-	neck.material_override = tail_mat
-	neck.position = Vector3(0.0, -0.095, 0.0)
-	neck.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_swimmer.add_child(neck)
-
-	_tail_parts.clear()
-	for i in range(TAIL_SEGMENTS):
-		var t: float = float(i) / float(maxi(1, TAIL_SEGMENTS - 1))
-		var seg := MeshInstance3D.new()
-		var seg_mesh := CapsuleMesh.new()
-		seg_mesh.radius = lerpf(0.017, 0.006, t)
-		seg_mesh.height = 0.082
-		seg_mesh.radial_segments = 6
-		seg_mesh.rings = 1
-		seg.mesh = seg_mesh
-		seg.material_override = tail_mat
-		seg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_swimmer.add_child(seg)
-		_tail_parts.append(seg)
+	_build_swimmers()
 
 	# Partículas perladas suaves flotantes
 	var parts := CPUParticles3D.new()
-	parts.amount = 24
+	parts.amount = maxi(8, int(24.0 * float(Graphics.q()["particles"])))
 	parts.lifetime = 3.6
 	parts.preprocess = 2.0
 	parts.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
@@ -576,8 +632,8 @@ func _build_race_scene() -> void:
 	parts.initial_velocity_min = 0.04
 	parts.initial_velocity_max = 0.14
 	var p_mesh := SphereMesh.new()
-	p_mesh.radius = 0.016
-	p_mesh.height = 0.032
+	p_mesh.radius = 0.012
+	p_mesh.height = 0.024
 	p_mesh.radial_segments = 6
 	p_mesh.rings = 4
 	var p_mat := StandardMaterial3D.new()
@@ -588,6 +644,79 @@ func _build_race_scene() -> void:
 	parts.mesh = p_mesh
 	parts.position = Vector3(0.0, -0.35, -0.25)
 	_race_root.add_child(parts)
+
+
+func _build_swimmers() -> void:
+	_swim_n = SWIMMERS_LITE if float(Graphics.q()["particles"]) < 0.9 else SWIMMERS
+	_swim_from.clear()
+	_swim_to.clear()
+	_swim_pow.clear()
+	_swim_phase.clear()
+	_swim_freq.clear()
+	var shader := Shader.new()
+	shader.code = SWIMMER_SHADER
+	_swim_mat = ShaderMaterial.new()
+	_swim_mat.shader = shader
+	_swim_mm = MultiMesh.new()
+	_swim_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_swim_mm.use_custom_data = true
+	_swim_mm.mesh = _swimmer_mesh()
+	_swim_mm.instance_count = _swim_n
+	for i in _swim_n:
+		# Reparto determinista (razón áurea): siempre la misma carrera
+		var u: float = fmod(float(i) * 0.618034 + 0.5, 1.0)
+		var v: float = fmod(float(i) * 0.754878 + 0.3, 1.0)
+		if i == 0:
+			_swim_from.append(Vector3(-0.08, -1.72, 0.18))
+			_swim_to.append(EGG_POS + Vector3(0.03, -EGG_RADIUS - 0.045, 0.06))
+			_swim_pow.append(1.35)
+		else:
+			_swim_from.append(Vector3(lerpf(-0.42, 0.42, u), lerpf(-1.95, -1.15, v), lerpf(-0.45, 0.1, fmod(u + v, 1.0))))
+			_swim_to.append(Vector3(lerpf(-0.5, 0.5, u), lerpf(-0.35, 0.12, v), lerpf(-0.35, 0.1, u)))
+			_swim_pow.append(lerpf(0.85, 1.1, v))
+		_swim_phase.append(float(i) * 1.7)
+		_swim_freq.append(lerpf(11.0, 15.0, v))
+		_swim_mm.set_instance_custom_data(i, Color(_swim_phase[i], _swim_freq[i], 1.0 if i == 0 else lerpf(0.45, 0.7, v), 0.0))
+	var mi := MultiMeshInstance3D.new()
+	mi.name = "Swimmers"
+	mi.multimesh = _swim_mm
+	mi.material_override = _swim_mat
+	mi.custom_aabb = AABB(Vector3(-3.0, -3.0, -3.0), Vector3(6.0, 6.0, 6.0))
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_race_root.add_child(mi)
+
+
+## Célula alargada sobre +Y: cabeza ovalada y algo plana, cuello y flagelo que se afina.
+func _swimmer_mesh() -> ArrayMesh:
+	const SIDES := 7
+	const HEAD := 7
+	const TAIL := 16
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for k in HEAD + TAIL:
+		var y: float
+		var rad: Vector2
+		var s := 0.0
+		if k < HEAD:
+			var a: float = PI * 0.9 * float(k) / float(HEAD - 1)
+			y = cos(a) * 0.08
+			rad = Vector2(0.05, 0.034) * sin(a)
+		else:
+			s = float(k - HEAD + 1) / float(TAIL)
+			y = -0.076 - s * 0.52
+			rad = Vector2.ONE * lerpf(0.0135, 0.003, s)
+		for j in SIDES + 1:
+			var b: float = TAU * float(j) / float(SIDES)
+			st.set_normal(Vector3(cos(b), clampf(y * 8.0, -0.6, 1.0) if k < HEAD else 0.0, sin(b)).normalized())
+			st.set_uv(Vector2(float(j) / float(SIDES), s))
+			st.add_vertex(Vector3(cos(b) * rad.x, y, sin(b) * rad.y))
+	for k in HEAD + TAIL - 1:
+		for j in SIDES:
+			var i0: int = k * (SIDES + 1) + j
+			var i1: int = i0 + SIDES + 1
+			for idx: int in [i0, i1, i0 + 1, i0 + 1, i1, i1 + 1]:
+				st.add_index(idx)
+	return st.commit()
 
 
 func _build_map_scene() -> void:
@@ -671,41 +800,7 @@ func _build_marker(country_id: String) -> void:
 	var cfg: Dictionary = CountriesConfig.get_country(country_id)
 	var map_uv_raw: Variant = cfg.get("map_uv", Vector2(0.5, 0.5))
 	var map_uv: Vector2 = map_uv_raw as Vector2 if map_uv_raw is Vector2 else Vector2(0.5, 0.5)
-	var offset_raw: Variant = cfg.get("marker_offset", Vector2.ZERO)
-	var uv_offset: Vector2 = offset_raw as Vector2 if offset_raw is Vector2 else Vector2.ZERO
-
-	var true_pos: Vector3 = _uv_to_local(map_uv)
-	var mark_pos: Vector3 = _uv_to_local(map_uv + uv_offset)
-
-	# Línea conectora fina y puntito si la X está desplazada (Florida y Cuba)
-	var delta_v: Vector3 = mark_pos - true_pos
-	var flat_len: float = Vector2(delta_v.x, delta_v.z).length()
-	if flat_len > 0.008:
-		var ink_line_mat := StandardMaterial3D.new()
-		ink_line_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		ink_line_mat.albedo_color = Color(0.28, 0.12, 0.09, 0.9)
-
-		var leader := MeshInstance3D.new()
-		var line_mesh := BoxMesh.new()
-		line_mesh.size = Vector3(flat_len, 0.004, 0.0065)
-		leader.mesh = line_mesh
-		leader.material_override = ink_line_mat
-		leader.position = Vector3((true_pos.x + mark_pos.x) * 0.5, MAP_Y + 0.006, (true_pos.z + mark_pos.z) * 0.5)
-		leader.rotation = Vector3(0.0, -atan2(delta_v.z, delta_v.x), 0.0)
-		leader.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_map_root.add_child(leader)
-
-		var dot := MeshInstance3D.new()
-		var dot_mesh := CylinderMesh.new()
-		dot_mesh.top_radius = 0.013
-		dot_mesh.bottom_radius = 0.013
-		dot_mesh.height = 0.006
-		dot_mesh.radial_segments = 10
-		dot.mesh = dot_mesh
-		dot.material_override = ink_line_mat
-		dot.position = Vector3(true_pos.x, MAP_Y + 0.007, true_pos.z)
-		dot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_map_root.add_child(dot)
+	var mark_pos: Vector3 = _uv_to_local(map_uv)
 
 	var pivot := Node3D.new()
 	pivot.name = "Marker_" + country_id
@@ -715,8 +810,8 @@ func _build_marker(country_id: String) -> void:
 	# Halo circular sutil en tinta (pulso continuo)
 	var halo := MeshInstance3D.new()
 	var halo_mesh := TorusMesh.new()
-	halo_mesh.inner_radius = 0.056
-	halo_mesh.outer_radius = 0.068
+	halo_mesh.inner_radius = 0.044
+	halo_mesh.outer_radius = 0.052
 	halo_mesh.rings = 20
 	halo_mesh.ring_segments = 6
 	halo.mesh = halo_mesh
@@ -735,7 +830,7 @@ func _build_marker(country_id: String) -> void:
 	bar_mat.albedo_color = CRIMSON_INK
 
 	var bar_mesh := BoxMesh.new()
-	bar_mesh.size = Vector3(0.112, 0.008, 0.020)
+	bar_mesh.size = Vector3(0.098, 0.008, 0.017)
 
 	var bar_a := MeshInstance3D.new()
 	bar_a.mesh = bar_mesh
@@ -769,27 +864,8 @@ func _build_marker(country_id: String) -> void:
 	label.position = Vector3(mark_pos.x, MAP_Y, mark_pos.z) + lbl_off
 	_map_root.add_child(label)
 
-	# Collider táctil dedicado (sin solape entre Florida y Cuba)
-	var area := Area3D.new()
-	area.name = "Hit_" + country_id
-	area.collision_layer = MARKER_LAYER
-	area.collision_mask = 0
-	area.input_ray_pickable = false
-	area.monitoring = false
-	area.monitorable = true
-	area.position = Vector3(mark_pos.x, MARKER_Y, mark_pos.z)
-	area.set_meta("country_id", country_id)
-	_map_root.add_child(area)
-
-	var col := CollisionShape3D.new()
-	var sphere := SphereShape3D.new()
-	sphere.radius = MARKER_COLLIDER_RADIUS
-	col.shape = sphere
-	area.add_child(col)
-
 	_markers[country_id] = {
 		"pivot": pivot,
-		"area": area,
 		"halo": halo,
 		"bar_a": bar_a,
 		"bar_b": bar_b,
@@ -809,6 +885,25 @@ func _build_fx_layer() -> void:
 	_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_flash.color = Color(1.0, 0.96, 0.86, 0.0)
 	_fx_layer.add_child(_flash)
+
+	# Rótulo de documental bajo la carrera (sin botones)
+	_caption = VBoxContainer.new()
+	_caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_caption.anchor_right = 1.0
+	_caption.anchor_top = 0.86
+	_caption.anchor_bottom = 0.86
+	_caption.grow_vertical = Control.GROW_DIRECTION_BOTH
+	_caption.visible = false
+	_fx_layer.add_child(_caption)
+	for row: Array in [["El comienzo de una vida", 32, 0.95], ["Toca para saltar", 22, 0.6]]:
+		var l := Label.new()
+		l.text = str(row[0])
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		l.add_theme_font_override("font", UiKit.font())
+		l.add_theme_font_size_override("font_size", int(row[1]))
+		l.add_theme_color_override("font_color", Color(0.94, 0.97, 1.0, float(row[2])))
+		_caption.add_child(l)
 
 	_stamp_panel = PanelContainer.new()
 	_stamp_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE

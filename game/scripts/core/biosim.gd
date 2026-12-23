@@ -25,6 +25,11 @@ var needs := {"hunger": 0.8, "sleep": 0.85, "energy": 0.85, "hygiene": 0.9, "fun
 var asleep := false
 var coins := 30
 var country_id: String = "florida"
+## Segundos acumulados hacia el próximo ingreso y la próxima ración, y hora Unix hasta la que
+## ya se ha cobrado (evita cobrar dos veces moviendo el reloj del sistema).
+var country_stipend_t := 0.0
+var country_ration_t := 0.0
+var country_paid_until := 0.0
 ## Peso corporal normalizado [-1.0 .. +1.0] (0.0 = equilibrado).
 var body_weight := 0.0
 var total_gym_reps: int = 0
@@ -227,6 +232,40 @@ func country_summary() -> String:
 	return str(data.get("summary", ""))
 
 
+## Avanza ingresos y raciones `seconds` segundos y devuelve lo que toca entregar
+## (calc_offline_payout). Lo usan por igual el juego abierto y la ausencia.
+func country_advance(seconds: float) -> Dictionary:
+	var out: Dictionary = CountriesConfig.calc_offline_payout(country_id, seconds, country_stipend_t, country_ration_t)
+	country_stipend_t = float(out["stipend_left"])
+	country_ration_t = float(out["ration_left"])
+	return out
+
+
+## Liquida la ausencia entre dos marcas de tiempo Unix; "seconds" es lo que se ha podido cobrar.
+func country_settle(from_ts: float, now_ts: float) -> Dictionary:
+	var seconds: float = CountriesConfig.offline_seconds(from_ts, now_ts, country_paid_until)
+	country_mark(now_ts)
+	var out: Dictionary = country_advance(seconds)
+	out["seconds"] = seconds
+	return out
+
+
+## Anota que se ha jugado o cobrado hasta `now_ts`. Nunca retrocede con el reloj, pero queda como
+## mucho a un tope del presente: una fecha errónea corregida no deja sin ingresos durante meses.
+func country_mark(now_ts: float) -> void:
+	if not is_finite(now_ts) or now_ts <= 0.0:
+		return
+	country_paid_until = maxf(now_ts, minf(country_paid_until, now_ts + CountriesConfig.MAX_OFFLINE_SEC))
+
+
+## Partida nueva o cambio de país: los plazos empiezan de cero.
+func country_reset_clock(now_ts: float) -> void:
+	country_stipend_t = 0.0
+	country_ration_t = 0.0
+	country_paid_until = 0.0
+	country_mark(now_ts)
+
+
 func add_skill_xp(skill_id: String, amount: float) -> Dictionary:
 	if not (skill_id in SKILL_KEYS):
 		return {"xp": 0.0, "level": 1, "leveled_up": false}
@@ -253,6 +292,20 @@ func skill_progress(skill_id: String) -> float:
 	return clampf(fmod(xp, SKILL_XP_PER_LEVEL) / SKILL_XP_PER_LEVEL, 0.0, 1.0)
 
 
+## Ventaja por nivel a partir del 2 (el nivel 1 no suma): monedas extra en la PC, saciedad y
+## diversión extra al comer en casa, cansancio de menos y monedas extra por cosecha.
+const SKILL_PERK_STEP := {"work": 0.08, "cooking": 0.03, "fitness": 0.12, "gardening": 1.0}
+
+
+static func skill_perk_at(skill_id: String, level: int) -> float:
+	return float(SKILL_PERK_STEP.get(skill_id, 0.0)) * float(clampi(level, 1, SKILL_MAX_LEVEL) - 1)
+
+
+## Ventaja actual de la habilidad según su nivel.
+func skill_perk(skill_id: String) -> float:
+	return skill_perk_at(skill_id, skill_level(skill_id))
+
+
 static func _level_for_xp(xp: float) -> int:
 	return clampi(1 + int(xp / SKILL_XP_PER_LEVEL), 1, SKILL_MAX_LEVEL)
 
@@ -270,6 +323,9 @@ func to_dict() -> Dictionary:
 		"asleep": asleep,
 		"coins": coins,
 		"country_id": country_id,
+		"country_stipend_t": country_stipend_t,
+		"country_ration_t": country_ration_t,
+		"country_paid_until": country_paid_until,
 		"body_weight": body_weight,
 		"total_gym_reps": total_gym_reps,
 		"total_meals": total_meals,
@@ -289,6 +345,9 @@ func from_dict(d: Dictionary) -> void:
 	coins = maxi(0, int(d.get("coins", coins)))
 	var cid_raw: Variant = d.get("country_id", CountriesConfig.DEFAULT_ID)
 	set_country(cid_raw if cid_raw is String else CountriesConfig.DEFAULT_ID)
+	country_stipend_t = clampf(_sane_zero(d.get("country_stipend_t", 0.0)), 0.0, 3600.0)
+	country_ration_t = clampf(_sane_zero(d.get("country_ration_t", 0.0)), 0.0, 3600.0)
+	country_paid_until = maxf(0.0, _sane_zero(d.get("country_paid_until", 0.0)))
 	var bw_raw: Variant = d.get("body_weight", 0.0)
 	var bw: float = float(bw_raw) if (bw_raw is float or bw_raw is int) else 0.0
 	body_weight = clampf(bw if is_finite(bw) else 0.0, -1.0, 1.0)

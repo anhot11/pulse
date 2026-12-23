@@ -7,11 +7,15 @@ extends Node3D
 
 const MOM := "maya"
 const MOM_SPOT := Vector3(0.05, 0.0, 0.15)
+## Acompañante junto al hombro de la mamá, mirando al bebé (a partir de calidad media).
+const COMPANION := "lia"
+const COMPANION_SPOT := Vector3(-0.3, 0.0, -0.32)
 const FLOWERS := ["ff8fab", "ffd166", "ff7a59", "f7b2d9", "fff1e6"]
 const BIRTH_SCENES := ["modern", "classic", "rural"]
 
 var birth_scene := "modern"
 var mom: Human
+var companion: Human
 var baby: Node3D
 var _house: House
 var _env_root: Node3D
@@ -40,7 +44,22 @@ func build(house: House) -> void:
 	mom.position = MOM_SPOT
 	mom.set_yaw(0.0)
 	mom.set_action("cradle")
+	_build_companion()
 	_build_baby()
+
+
+## La mamá nunca está sola: alguien de confianza, con ropa de diario, a su lado. En calidad baja
+## se omite para no animar un segundo cuerpo.
+func _build_companion() -> void:
+	if Graphics.preset in [Graphics.ULTRA_LOW, Graphics.LOW]:
+		return
+	companion = Human.new()
+	companion.name = "Companion"
+	add_child(companion)
+	companion.setup(COMPANION)
+	companion.position = COMPANION_SPOT
+	companion.set_yaw(0.42)
+	companion.apply_style(Wardrobe.default_style("f", Catalog.default_hair(COMPANION)), "daily")
 
 
 ## Cambia la escena de nacimiento ("modern" | "classic" | "rural") reconstruyendo solo el entorno.
@@ -765,6 +784,8 @@ func preview(identity: Dictionary) -> void:
 		st["skin"] = skin
 		mom.apply_style(st, "sleep")
 		mom.set_action("cradle")
+	if companion:
+		companion.set_skin_tone(skin)
 
 
 func _build_baby() -> void:
@@ -837,6 +858,8 @@ func _process(delta: float) -> void:
 	baby.global_transform = Transform3D(Basis(axis, up, fwd), center)
 	var head: Node3D = baby.get_meta("head")
 	mom.set_look(head.global_position)
+	if companion:
+		companion.set_look(head.global_position)
 
 
 func baby_head_global() -> Vector3:

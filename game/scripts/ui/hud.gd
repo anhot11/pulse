@@ -37,6 +37,7 @@ const INK := UiKit.INK
 const CARD := UiKit.CARD
 ## Lado de los botones redondos de la cabecera (caben 5 junto al nombre y las monedas).
 const TOP_BTN := 56
+const OVERLAY_MODES := ["pc", "tv", "slots", "origin", "intro"]
 const GOLD := Color("f2a92c")
 const DONE_GREEN := Color("4caf7a")
 
@@ -72,6 +73,7 @@ var gestures_panel: PanelContainer
 var quests_button: Button
 var quests_panel: PanelContainer
 var _quests_count_lbl: Label
+var _quests_foot: Label
 var _quests_badge_lbl: Label
 var _quests_badge_sb: StyleBoxFlat
 ## Misión -> {bar, fill, status, check, bg} para refrescar su fila sin reconstruir el panel.
@@ -93,6 +95,8 @@ var _banner_title: Label
 var _banner_sub: Label
 var _banner_tween: Tween
 var _banner_top := 0.0
+## Avisos [título, subtítulo, segundos] llegados en la PC o la tele: salen al volver a casa.
+var _banner_queue: Array[Array] = []
 var _led_rect: ColorRect
 var _weather_status_icon: TextureRect
 var _weather_status_lbl: Label
@@ -124,6 +128,8 @@ var _gym_row: HBoxContainer
 var _gym_meter_box: Control
 var _gym_track: Panel
 var _gym_cursor: ColorRect
+var _gym_sweet: ColorRect
+var _gym_shown := Vector2i(-1, -1)  # reps y combo ya escritos en la barra
 var _gym_style := "workout"
 var _has_phone := false
 var _phone_btn: Button
@@ -170,12 +176,22 @@ var _top_insets := Vector2.ZERO
 var _coin_tex_rect: TextureRect
 var _coin_pill_sb: StyleBoxFlat
 var _top_icon_btns: Array[Button] = []
-var _top_row_hbox: HBoxContainer
+var _top_row_hbox: BoxContainer
+var _touch := 96.0  # 48 dp en unidades de lienzo
+var _nav_box: BoxContainer
+var _mode_box: BoxContainer
+var _food_scroll: ScrollContainer
+var _dance_exit_btn: Button
+var _dance_box: BoxContainer
+var _settings_col: VBoxContainer
 var _room_lbl_min_w := 230.0
 
 
 func _ready() -> void:
 	layer = 10
+	UiKit.sync_canvas(get_window())
+	_touch = UiKit.touch_size(get_window())
+	UiKit.touch_min = _touch
 	theme_res = _make_theme()
 	root = Control.new()
 	root.theme = theme_res
@@ -223,8 +239,13 @@ func _ready() -> void:
 	score_label.add_theme_constant_override("outline_size", 22)
 	score_label.visible = false
 	col.add_child(score_label)
+	# El aviso flota bajo la fila superior sin ocupar sitio en la columna.
+	var toast_slot := Control.new()
+	toast_slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	toast_slot.z_index = 1
+	col.add_child(toast_slot)
 	toast = _build_toast()
-	col.add_child(toast)
+	toast_slot.add_child(toast)
 	var spacer := Control.new()
 	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -235,10 +256,15 @@ func _ready() -> void:
 	col.add_child(dance_bar)
 	patio_exit_bar = _build_patio_exit_bar()
 	col.add_child(patio_exit_bar)
+	_nav_box = BoxContainer.new()
+	_nav_box.vertical = true
+	_nav_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	_nav_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(_nav_box)
 	room_bar = _build_room_bar()
-	col.add_child(room_bar)
+	_nav_box.add_child(room_bar)
 	action_bar = _build_action_bar()
-	col.add_child(action_bar)
+	_nav_box.add_child(action_bar)
 	mode_bar = _build_mode_bar()
 	col.add_child(mode_bar)
 	wardrobe_panel = WardrobePanel.new()
@@ -267,6 +293,7 @@ func _ready() -> void:
 	pc_overlay.apply_wallpaper.connect(func(id: String) -> void: apply_wallpaper.emit(id))
 	pc_overlay.decor_action.connect(func(op: String, id: String) -> void: decor_action.emit(op, id))
 	pc_overlay.launch_game.connect(func(id: String) -> void: pc_game.emit(id))
+	pc_overlay.slot_result.connect(func(d: int, msg: String) -> void: slots_delta.emit(d, msg))
 	pc_overlay.earned_coins.connect(func(amount: int, msg: String) -> void: pc_coins.emit(amount, msg))
 	pc_overlay.closed.connect(func() -> void: immersive_closed.emit())
 	root.add_child(pc_overlay)
@@ -289,6 +316,8 @@ func _ready() -> void:
 	root.add_child(_transition)
 	_led_rect = _build_led_overlay()
 	root.add_child(_led_rect)
+	for panel: Control in [stats_panel, weather_panel, gestures_panel, quests_panel]:
+		panel.visibility_changed.connect(_sync_phone_btn)
 	set_weather(_weather_kind)
 	set_mode("main")
 	get_viewport().size_changed.connect(_apply_responsive_layout)
@@ -296,7 +325,7 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	fps_label.visible = Graphics.show_fps
+	fps_label.visible = Graphics.show_fps and _mode not in ["pc", "tv"]
 	if fps_label.visible:
 		fps_label.text = "%d FPS · %s" % [Engine.get_frames_per_second(), Graphics.q()["name"]]
 	if _hold_dir == -1 and _room_left_btn and not _room_left_btn.is_pressed():
@@ -327,6 +356,12 @@ func _process(delta: float) -> void:
 					glow.modulate.a = 0.28 + 0.36 * pulse
 
 
+## El botón del celular se aparta mientras hay un panel abierto: tapaba su botón de cerrar.
+func _sync_phone_btn() -> void:
+	var covered := stats_panel.visible or weather_panel.visible or gestures_panel.visible or quests_panel.visible
+	_phone_btn.visible = _has_phone and _mode in ["main", "food"] and not covered
+
+
 func _safe_insets() -> Vector2:
 	var screen := DisplayServer.screen_get_size()
 	var safe := DisplayServer.get_display_safe_area()
@@ -336,6 +371,16 @@ func _safe_insets() -> Vector2:
 	var top := float(safe.position.y) * k
 	var bottom := float(screen.y - safe.end.y) * k
 	return Vector2(clampf(top, 0.0, 120.0), clampf(bottom, 0.0, 120.0))
+
+
+## Recorte de pantalla a izquierda y derecha (móvil en horizontal).
+func _safe_sides() -> Vector2:
+	var screen := DisplayServer.screen_get_size()
+	var safe := DisplayServer.get_display_safe_area()
+	if screen.x <= 0 or safe.size.x <= 0:
+		return Vector2.ZERO
+	var k := get_viewport().get_visible_rect().size.x / float(screen.x)
+	return Vector2(clampf(float(safe.position.x) * k, 0.0, 120.0), clampf(float(screen.x - safe.end.x) * k, 0.0, 120.0))
 
 
 func _make_theme() -> Theme:
@@ -382,10 +427,20 @@ func _make_theme() -> Theme:
 
 
 func _build_top_row() -> Control:
+	var bar := BoxContainer.new()
+	_top_row_hbox = bar
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bar.add_theme_constant_override("separation", 6)
 	var row := HBoxContainer.new()
-	_top_row_hbox = row
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_theme_constant_override("separation", 6)
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_theme_constant_override("separation", 8)
+	bar.add_child(row)
+	var icons := HBoxContainer.new()
+	icons.alignment = BoxContainer.ALIGNMENT_END
+	icons.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	icons.add_theme_constant_override("separation", 8)
+	bar.add_child(icons)
 	# Texto único limpio: "Lía · Feliz" (sin la barra gigante de anillos).
 	name_label = Label.new()
 	name_label.add_theme_font_size_override("font_size", 36)
@@ -440,24 +495,22 @@ func _build_top_row() -> Control:
 	weather_button = UiKit.icon_button(Catalog.icon("sun"), TOP_BTN)
 	weather_button.tooltip_text = "Clima"
 	weather_button.pressed.connect(func() -> void: open_weather(not weather_panel.visible))
-	row.add_child(weather_button)
 	quests_button = _build_quests_button()
-	row.add_child(quests_button)
 	# Botón compacto de Estados (abre el panel con los 5 anillos).
 	stats_button = UiKit.icon_button(Catalog.icon("stats"), TOP_BTN)
 	stats_button.tooltip_text = "Estados"
 	stats_button.pressed.connect(func() -> void: open_stats(not stats_panel.visible))
-	row.add_child(stats_button)
 	var gest_btn := UiKit.icon_button(Catalog.icon("star"), TOP_BTN)
 	gest_btn.tooltip_text = "Gestos"
 	gest_btn.pressed.connect(func() -> void: open_gestures(not gestures_panel.visible))
-	row.add_child(gest_btn)
 	gear_button = UiKit.icon_button(Catalog.icon("gear"), TOP_BTN)
 	gear_button.tooltip_text = "Ajustes"
 	gear_button.pressed.connect(func() -> void: open_settings(not settings_panel.visible))
-	row.add_child(gear_button)
-	_top_icon_btns = [weather_button, quests_button, stats_button, gest_btn, gear_button]
-	return row
+	# Clima, Estados y Ajustes van juntos.
+	_top_icon_btns = [quests_button, gest_btn, weather_button, stats_button, gear_button]
+	for tb: Button in _top_icon_btns:
+		icons.add_child(tb)
+	return bar
 
 
 func _build_stats_panel() -> PanelContainer:
@@ -582,11 +635,15 @@ func open_gestures(on: bool) -> void:
 # --- Objetivos, Metas & Habilidades --------------------------------------------------
 
 const GYM_EQUIPMENT_ROUTINES: Array[Dictionary] = [
-	{"id": "curl", "name": "Mancuernas"},
+	{"id": "curl", "name": "Curl"},
+	{"id": "press", "name": "Press"},
 	{"id": "squat", "name": "Sentadillas"},
 	{"id": "pullup", "name": "Dominadas"},
 	{"id": "bag", "name": "Saco"},
 ]
+
+const QUESTS_FOOT := "El premio se cobra solo · mañana habrá misiones nuevas"
+
 
 func open_quests(on: bool) -> void:
 	if quests_panel == null:
@@ -636,7 +693,26 @@ func _style_quests_tab(btn: Button, active: bool, accent: Color) -> void:
 	btn.add_theme_color_override("font_pressed_color", fc)
 
 
-## Botón redondo con un trofeo dibujado por código y contador discreto "k/4".
+## Cierra lo que haya abierto sobre la casa (celular, ajustes o tarjetas). false si nada.
+func close_top_panel() -> bool:
+	if _phone_overlay and _phone_overlay.visible:
+		open_phone(false)
+	elif settings_panel.visible:
+		open_settings(false)
+	elif quests_panel.visible:
+		open_quests(false)
+	elif stats_panel.visible:
+		open_stats(false)
+	elif weather_panel.visible:
+		open_weather(false)
+	elif gestures_panel.visible:
+		open_gestures(false)
+	else:
+		return false
+	return true
+
+
+## Botón redondo con un trofeo dibujado por código y contador discreto "k/5".
 func _build_quests_button() -> Button:
 	var b := UiKit.icon_button(null, TOP_BTN)
 	b.tooltip_text = "Objetivos y habilidades"
@@ -750,7 +826,9 @@ func _build_quests_panel() -> PanelContainer:
 	_quests_obj_box.add_child(daily_hdr)
 	for q: Dictionary in Catalog.DAILY_QUESTS:
 		_quests_obj_box.add_child(_quest_row(q))
-	var foot := UiKit.small("El premio se cobra solo · mañana habrá misiones nuevas")
+	var foot := UiKit.small(QUESTS_FOOT)
+	_quests_foot = foot
+	foot.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	foot.add_theme_font_size_override("font_size", 16)
 	foot.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_quests_obj_box.add_child(foot)
@@ -847,9 +925,14 @@ func _skill_row(sid: String, info: Dictionary) -> PanelContainer:
 	bar.add_theme_stylebox_override("background", bg)
 	bar.add_theme_stylebox_override("fill", fg)
 	mid.add_child(bar)
+	# Ventaja que da el nivel actual y la que llega con el siguiente.
+	var perk_lbl := UiKit.small("")
+	perk_lbl.add_theme_font_size_override("font_size", 16)
+	perk_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	mid.add_child(perk_lbl)
 	row.add_child(mid)
 	box.add_child(row)
-	_skill_rows[sid] = {"lvl": lvl_lbl, "bar": bar, "fill": fg, "pct": pct_lbl}
+	_skill_rows[sid] = {"lvl": lvl_lbl, "bar": bar, "fill": fg, "pct": pct_lbl, "perk": perk_lbl}
 	return box
 
 
@@ -936,6 +1019,8 @@ func _milestone_row(m: Dictionary) -> PanelContainer:
 ## Compatible con skills como Dictionary de XP cruda {work: float} o {work: {level, progress}}.
 func set_progress_data(skills: Dictionary, milestones: Array) -> void:
 	_skills_data = skills.duplicate(true)
+	# Las filas de metas solo se rehacen si cambian (esto se llama con cada premio).
+	var same_goals: bool = not milestones.is_empty() and milestones == _milestones_data
 	_milestones_data = milestones.duplicate(true)
 	for sid: String in Catalog.SKILL_IDS:
 		if not _skill_rows.has(sid):
@@ -964,7 +1049,10 @@ func set_progress_data(skills: Dictionary, milestones: Array) -> void:
 		(row["lvl"] as Label).text = "Nv. %d" % lvl
 		(row["bar"] as ProgressBar).value = frac
 		(row["pct"] as Label).text = "MAX" if is_max else "%d%%" % roundi(frac * 100.0)
-	if _milestones_box != null:
+		var perk_now: String = "Ahora: %s" % Catalog.skill_perk_text(sid, lvl) if lvl > 1 else ""
+		var perk_next: String = "Nv. %d: %s" % [lvl + 1, Catalog.skill_perk_text(sid, lvl + 1)] if lvl < Biosim.SKILL_MAX_LEVEL else ""
+		(row["perk"] as Label).text = perk_now + ("\n" if perk_now != "" and perk_next != "" else "") + perk_next
+	if _milestones_box != null and not same_goals:
 		UiKit.clear(_milestones_box)
 		var added := 0
 		for mv: Variant in milestones:
@@ -1043,16 +1131,22 @@ func _quest_row(q: Dictionary) -> PanelContainer:
 	check.visible = false
 	row.add_child(check)
 	box.add_child(row)
-	_quest_rows[str(q["id"])] = {"bar": bar, "fill": fg, "status": status, "check": check, "bg": bsb}
+	_quest_rows[str(q["id"])] = {"bar": bar, "fill": fg, "status": status, "check": check, "bg": bsb, "box": box}
 	return box
 
 
-## Refleja el progreso de hoy: filas del panel y contador del botón.
-func set_quests(progress: Dictionary, claimed: Dictionary) -> void:
-	var total: int = Catalog.DAILY_QUESTS.size()
+## Refleja el progreso de hoy: filas del panel y contador del botón. `ids` son las misiones
+## del día (vacío = todas) y `note` sustituye al texto del pie.
+func set_quests(progress: Dictionary, claimed: Dictionary, ids: Array[String] = [], note := "") -> void:
+	var total: int = Catalog.DAILY_QUESTS.size() if ids.is_empty() else ids.size()
 	var completed := 0
+	_quests_foot.text = note if note != "" else QUESTS_FOOT
 	for q: Dictionary in Catalog.DAILY_QUESTS:
 		var qid: String = str(q["id"])
+		var today: bool = ids.is_empty() or qid in ids
+		(_quest_rows[qid]["box"] as Control).visible = today
+		if not today:
+			continue
 		var goal: int = int(q["goal"])
 		var done: bool = bool(claimed.get(qid, false))
 		var n: int = goal if done else clampi(int(progress.get(qid, 0)), 0, goal)
@@ -1121,9 +1215,19 @@ func _build_banner(top_inset: float) -> PanelContainer:
 
 ## Aviso destacado con trofeo que baja desde arriba. No bloquea toques ni pisa el toast.
 func show_banner(title: String, subtitle := "", seconds := 2.4) -> void:
+	if _mode in ["pc", "tv"]:
+		# A pantalla completa no se ve nada del HUD: la barra de tareas lo avisa y sale luego.
+		if _banner_queue.size() < 4:
+			_banner_queue.append([title, subtitle, seconds])
+		if _mode == "pc":
+			pc_overlay.notice(title)
+		return
 	_banner_title.text = title
 	_banner_sub.text = subtitle
 	_banner_sub.visible = subtitle != ""
+	var text_w := get_viewport().get_visible_rect().size.x - 190.0
+	_wrap_label(_banner_title, text_w)
+	_wrap_label(_banner_sub, text_w)
 	if _banner_tween:
 		_banner_tween.kill()
 	banner.visible = true
@@ -1137,7 +1241,15 @@ func show_banner(title: String, subtitle := "", seconds := 2.4) -> void:
 	_banner_tween.parallel().tween_property(banner, "offset_top", _banner_top, 0.35).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	_banner_tween.tween_interval(seconds)
 	_banner_tween.tween_property(banner, "modulate:a", 0.0, 0.3)
-	_banner_tween.tween_callback(banner.hide)
+	_banner_tween.tween_callback(_next_banner)
+
+
+func _next_banner() -> void:
+	banner.hide()
+	if _banner_queue.is_empty() or _mode in ["pc", "tv"]:
+		return
+	var b: Array = _banner_queue.pop_front()
+	show_banner(str(b[0]), str(b[1]), float(b[2]))
 
 
 func _build_gestures_panel() -> PanelContainer:
@@ -1202,7 +1314,8 @@ func set_weather(kind: String) -> void:
 
 func _build_toast() -> PanelContainer:
 	var p := PanelContainer.new()
-	p.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	p.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	p.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	toast_label = Label.new()
 	toast_label.add_theme_font_size_override("font_size", 30)
@@ -1261,6 +1374,7 @@ func _build_action_bar() -> PanelContainer:
 	var card := PanelContainer.new()
 	# Barra completamente transparente: sin recuadro blanco detrás de los 5 botones.
 	card.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var row := HBoxContainer.new()
 	_action_row = row
@@ -1361,8 +1475,15 @@ func _build_action_bar() -> PanelContainer:
 
 func _build_mode_bar() -> PanelContainer:
 	var card := PanelContainer.new()
+	var bar := BoxContainer.new()
+	_mode_box = bar
+	bar.vertical = true
+	bar.add_theme_constant_override("separation", 12)
 	var box := VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.alignment = BoxContainer.ALIGNMENT_CENTER
 	box.add_theme_constant_override("separation", 12)
+	bar.add_child(box)
 	mode_hint = Label.new()
 	mode_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	mode_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1401,8 +1522,8 @@ func _build_mode_bar() -> PanelContainer:
 	mode_alt_button.add_theme_font_size_override("font_size", 22)
 	mode_alt_button.visible = false
 	btns.add_child(mode_alt_button)
-	box.add_child(btns)
-	card.add_child(box)
+	bar.add_child(btns)
+	card.add_child(bar)
 	return card
 
 
@@ -1411,6 +1532,7 @@ func _build_food_tray() -> PanelContainer:
 	var scroll := ScrollContainer.new()
 	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.custom_minimum_size.y = 214
+	_food_scroll = scroll
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	for f: Dictionary in Catalog.FOODS:
@@ -1427,6 +1549,7 @@ func _food_card(f: Dictionary) -> Button:
 	var b := Button.new()
 	b.custom_minimum_size = Vector2(150, 206)
 	b.focus_mode = Control.FOCUS_NONE
+	b.mouse_filter = Control.MOUSE_FILTER_PASS  # deja arrastrar la bandeja con el dedo encima
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color("fff1e4")
 	sb.set_corner_radius_all(26)
@@ -1523,8 +1646,8 @@ func _fit_name() -> void:
 	var room_w := name_label.size.x - 10.0
 	if room_w < 40.0:
 		return
-	var max_fs: int = 28 if _landscape else 36
-	var min_fs: int = 18 if _landscape else 22
+	var max_fs := 36
+	var min_fs := 22
 	var w := UiKit.font().get_string_size(name_label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, max_fs).x
 	var fs := clampi(int(float(max_fs) * room_w / maxf(w, 1.0)), min_fs, max_fs)
 	if name_label.get_theme_font_size("font_size") != fs:
@@ -1572,6 +1695,7 @@ func set_mode(mode: String) -> void:
 	var immersive := mode in ["pc", "tv", "slots", "dance", "gym", "stargaze", "sofa", "origin"]
 	action_bar.visible = mode == "main" or mode == "food"
 	room_bar.visible = mode == "main"
+	_nav_box.visible = action_bar.visible
 	dance_bar.visible = mode == "dance"
 	patio_exit_bar.visible = mode in ["gym", "stargaze", "sofa"]
 	if _gym_top_bar:
@@ -1625,6 +1749,13 @@ func set_mode(mode: String) -> void:
 		open_gestures(false)
 	if mode not in ["main", "food", "busy"]:
 		open_quests(false)
+	if mode in ["pc", "tv"]:
+		settings_panel.visible = false
+		if _banner_tween:
+			_banner_tween.kill()
+		banner.hide()
+	elif mode == "main" and not banner.visible:
+		_next_banner()
 	score_label.visible = mode == "play"
 	match mode:
 		"bath":
@@ -1646,6 +1777,8 @@ func set_mode(mode: String) -> void:
 		mode_alt_button.visible = mode == "sleep"
 	if mode_meter:
 		mode_meter.visible = mode == "eat"
+	# Al entrar o salir de un modo con lienzo propio, el cambio de tamaño recoloca todo.
+	UiKit.sync_canvas(get_window(), overlay_canvas())
 
 
 func mode() -> String:
@@ -1681,7 +1814,16 @@ func set_score(n: int) -> void:
 
 
 func say(text: String, seconds := 2.2) -> void:
+	if _mode in ["pc", "tv"]:
+		if _mode == "pc":
+			pc_overlay.notice(text)
+		return
 	toast_label.text = text
+	_wrap_label(toast_label, get_viewport().get_visible_rect().size.x - 100.0)
+	# Rectángulo nulo centrado: el tamaño sale del texto (y se encoge si el anterior era más largo).
+	toast.offset_left = 0.0
+	toast.offset_right = 0.0
+	toast.offset_bottom = 0.0
 	if _toast_tween:
 		_toast_tween.kill()
 	toast.pivot_offset = toast.size * 0.5
@@ -1724,23 +1866,29 @@ func bottom_ui_top() -> float:
 func _build_dance_bar() -> PanelContainer:
 	var card := PanelContainer.new()
 	card.add_theme_stylebox_override("panel", UiKit.glass(0.82, 28, 12))
-	var col := VBoxContainer.new()
+	var col := BoxContainer.new()
+	_dance_box = col
+	col.vertical = true
 	col.add_theme_constant_override("separation", 8)
 	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 16)
 	var t := UiKit.small("♪  Modo Baile")
 	t.add_theme_font_size_override("font_size", 26)
 	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(t)
 	var out := UiKit.chip("Salir", true, func() -> void: immersive_closed.emit(), Color("d96b59"))
 	out.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_dance_exit_btn = out
 	head.add_child(out)
 	col.add_child(head)
 	var sc := ScrollContainer.new()
 	sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	sc.custom_minimum_size.y = 66
+	sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_dance_row = HBoxContainer.new()
 	_dance_row.add_theme_constant_override("separation", 8)
+	_dance_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	sc.add_child(_dance_row)
 	col.add_child(sc)
 	card.add_child(col)
@@ -1810,6 +1958,7 @@ func _build_patio_exit_bar() -> PanelContainer:
 	sweet.anchor_bottom = 0.88
 	sweet.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_gym_track.add_child(sweet)
+	_gym_sweet = sweet
 	_gym_cursor = ColorRect.new()
 	_gym_cursor.color = Color.WHITE
 	_gym_cursor.size = Vector2(12, 32)
@@ -1819,6 +1968,8 @@ func _build_patio_exit_bar() -> PanelContainer:
 	grow.add_child(_gym_track)
 	var pulse_btn := UiKit.chip("¡IMPULSO!", true, func() -> void: gym_pulse.emit(), Color("e86b3a"))
 	pulse_btn.add_theme_font_size_override("font_size", 21)
+	# Cuenta al bajar el dedo: al soltar llegaba unos 100 ms tarde al ritmo.
+	pulse_btn.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
 	grow.add_child(pulse_btn)
 	gbox.add_child(grow)
 	_gym_meter_box = gbox
@@ -1885,7 +2036,7 @@ func _build_gym_vignette() -> Control:
 	wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	wrap.modulate.a = 0.0
 	wrap.visible = false
-	var c_edge := Color(0.55, 0.02, 0.04, 0.86)
+	var c_edge := Color(0.55, 0.02, 0.04, 0.42)
 	var c_mid := Color(0.55, 0.02, 0.04, 0.0)
 	# Superior
 	wrap.add_child(_vig_strip(0.0, 1.0, 0.0, 0.22, Vector2(0, 0), Vector2(0, 1), c_edge, c_mid))
@@ -2614,10 +2765,28 @@ func set_eat_state(remaining: int, total: int, stage: String) -> void:
 			eat_bite_button.disabled = rem <= 0
 
 
+## Zona verde = ventana de acierto real: `half` en la misma escala 0..1 que el cursor. El
+## desfase de píxeles compensa el ancho del cursor (acierta cuando su centro está en verde).
+func set_gym_zone(half: float) -> void:
+	if _gym_sweet == null or _gym_cursor == null:
+		return
+	var h := clampf(half, 0.03, 0.45)
+	if absf(h - (_gym_sweet.anchor_right - 0.5)) < 0.0005 and _gym_sweet.offset_left > 0.0:
+		return
+	var pad := h * _gym_cursor.size.x
+	_gym_sweet.anchor_left = 0.5 - h
+	_gym_sweet.anchor_right = 0.5 + h
+	_gym_sweet.offset_left = pad
+	_gym_sweet.offset_right = -pad
+
+
 func set_gym_cursor(u: float, reps: int, combo: int) -> void:
 	if _gym_cursor and _gym_track and _gym_track.size.x > 16.0:
 		_gym_cursor.position.x = clampf(u, 0.0, 1.0) * (_gym_track.size.x - _gym_cursor.size.x)
 		_gym_cursor.size.y = _gym_track.size.y
+	if _gym_shown == Vector2i(reps, combo):
+		return
+	_gym_shown = Vector2i(reps, combo)
 	if _gym_reps_lbl:
 		_gym_reps_lbl.text = str(reps)
 	if _gym_combo_val_lbl:
@@ -2664,116 +2833,62 @@ func nav_button_texture(id: String) -> Texture2D:
 func _apply_responsive_layout() -> void:
 	if root == null or _margin == null:
 		return
+	UiKit.sync_canvas(get_window(), overlay_canvas())
+	_touch = UiKit.touch_size(get_window())
+	UiKit.touch_min = _touch
 	var vp: Vector2 = get_viewport().get_visible_rect().size
 	_landscape = vp.x > vp.y
 	var insets: Vector2 = _safe_insets()
+	var sides: Vector2 = _safe_sides()
 	_top_insets = insets
-	if _landscape:
-		var side_m: int = clampi(int(vp.x * 0.03), 24, 52)
-		_margin.add_theme_constant_override("margin_left", side_m)
-		_margin.add_theme_constant_override("margin_right", side_m)
-		_margin.add_theme_constant_override("margin_top", 8 + int(insets.x))
-		_margin.add_theme_constant_override("margin_bottom", 8 + int(insets.y))
-		if _col:
-			_col.add_theme_constant_override("separation", 4)
-		var tb_sz := 44
-		for tb: Button in _top_icon_btns:
-			if tb != null:
-				tb.custom_minimum_size = Vector2(tb_sz, tb_sz)
-				UiKit.set_icon_button_on(tb, tb == stats_button and stats_panel.visible
-					or tb == weather_button and weather_panel.visible
-					or tb == quests_button and quests_panel.visible)
-		if _coin_tex_rect:
-			_coin_tex_rect.custom_minimum_size = Vector2(26, 26)
-		if coins_label:
-			coins_label.add_theme_font_size_override("font_size", 22)
-		if _coin_pill_sb:
-			_coin_pill_sb.content_margin_top = 4
-			_coin_pill_sb.content_margin_bottom = 4
-			_coin_pill_sb.content_margin_left = 10
-			_coin_pill_sb.content_margin_right = 12
-		if _phone_btn:
-			_phone_btn.custom_minimum_size = Vector2(52, 54)
-			_phone_btn.offset_right = -side_m
-			_phone_btn.offset_left = -side_m - 52
-			_phone_btn.offset_top = 58 + insets.x
-			_phone_btn.offset_bottom = 112 + insets.x
-			_phone_btn.add_theme_font_size_override("font_size", 24)
-		_nav_icon_size = 56.0
-		if _action_row:
-			_action_row.add_theme_constant_override("separation", 24)
-		if action_bar:
-			var ab_sb := StyleBoxEmpty.new()
-			var pad_x: float = clampf(vp.x * 0.12, 36.0, 200.0)
-			ab_sb.content_margin_left = pad_x
-			ab_sb.content_margin_right = pad_x
-			action_bar.add_theme_stylebox_override("panel", ab_sb)
-		if _room_card_sb:
-			_room_card_sb.content_margin_left = 10
-			_room_card_sb.content_margin_right = 10
-			_room_card_sb.content_margin_top = 4
-			_room_card_sb.content_margin_bottom = 4
-		if _room_row:
-			_room_row.add_theme_constant_override("separation", 10)
-		if _room_left_btn:
-			_room_left_btn.custom_minimum_size = Vector2(56, 40)
-		if _room_right_btn:
-			_room_right_btn.custom_minimum_size = Vector2(56, 40)
-		_room_lbl_min_w = 170.0
-		if room_label:
-			room_label.custom_minimum_size.x = _room_lbl_min_w
-			room_label.add_theme_font_size_override("font_size", 24)
-	else:
-		_margin.add_theme_constant_override("margin_left", 18)
-		_margin.add_theme_constant_override("margin_right", 18)
-		_margin.add_theme_constant_override("margin_top", 16 + int(insets.x))
-		_margin.add_theme_constant_override("margin_bottom", 18 + int(insets.y))
-		if _col:
-			_col.add_theme_constant_override("separation", 10)
-		for tb: Button in _top_icon_btns:
-			if tb != null:
-				tb.custom_minimum_size = Vector2(TOP_BTN, TOP_BTN)
-				UiKit.set_icon_button_on(tb, tb == stats_button and stats_panel.visible
-					or tb == weather_button and weather_panel.visible
-					or tb == quests_button and quests_panel.visible)
-		if _coin_tex_rect:
-			_coin_tex_rect.custom_minimum_size = Vector2(34, 34)
-		if coins_label:
-			coins_label.add_theme_font_size_override("font_size", 28)
-		if _coin_pill_sb:
-			_coin_pill_sb.content_margin_top = 8
-			_coin_pill_sb.content_margin_bottom = 8
-			_coin_pill_sb.content_margin_left = 12
-			_coin_pill_sb.content_margin_right = 14
-		if _phone_btn:
-			_phone_btn.custom_minimum_size = Vector2(62, 68)
-			_phone_btn.offset_right = -18
-			_phone_btn.offset_left = -80
-			_phone_btn.offset_top = 86 + insets.x
-			_phone_btn.offset_bottom = 154 + insets.x
-			_phone_btn.add_theme_font_size_override("font_size", 30)
-		_nav_icon_size = 88.0
-		if _action_row:
-			_action_row.add_theme_constant_override("separation", 4)
-		if action_bar:
-			action_bar.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
-		if _room_card_sb:
-			_room_card_sb.content_margin_left = 14
-			_room_card_sb.content_margin_right = 14
-			_room_card_sb.content_margin_top = 10
-			_room_card_sb.content_margin_bottom = 10
-		if _room_row:
-			_room_row.add_theme_constant_override("separation", 18)
-		if _room_left_btn:
-			_room_left_btn.custom_minimum_size = Vector2(76, 64)
-		if _room_right_btn:
-			_room_right_btn.custom_minimum_size = Vector2(76, 64)
-		_room_lbl_min_w = 230.0
-		if room_label:
-			room_label.custom_minimum_size.x = _room_lbl_min_w
-			room_label.add_theme_font_size_override("font_size", 32)
-	var lbl_fs: int = 19 if _landscape else 24
-	var btn_h_pad: float = 26.0 if _landscape else 34.0
+	# El recorte de la cámara queda a un lado con el móvil tumbado.
+	var side_m: float = clampf(vp.x * 0.02, 20.0, 40.0) if _landscape else 18.0
+	var m_left: float = side_m + sides.x
+	var m_right: float = side_m + sides.y
+	var m_top: float = (8.0 if _landscape else 16.0) + insets.x
+	_margin.add_theme_constant_override("margin_left", int(m_left))
+	_margin.add_theme_constant_override("margin_right", int(m_right))
+	_margin.add_theme_constant_override("margin_top", int(m_top))
+	_margin.add_theme_constant_override("margin_bottom", (8 if _landscape else 18) + int(insets.y))
+	var avail: float = vp.x - m_left - m_right
+	if _col:
+		_col.add_theme_constant_override("separation", 4 if _landscape else 10)
+	# Fila superior: una línea si caben nombre, monedas y botones de 48 dp; si no, dos.
+	var tb_sz: float = maxf(float(TOP_BTN), _touch)
+	for tb: Button in _top_icon_btns:
+		if tb != null:
+			tb.custom_minimum_size = Vector2(tb_sz, tb_sz)
+			UiKit.set_icon_button_on(tb, tb == stats_button and stats_panel.visible
+				or tb == weather_button and weather_panel.visible
+				or tb == quests_button and quests_panel.visible)
+	if _top_row_hbox:
+		var icons_w: float = tb_sz * _top_icon_btns.size() + 8.0 * (_top_icon_btns.size() - 1)
+		_top_row_hbox.vertical = avail - icons_w < 400.0
+	var under_top: float = m_top + top_row.get_combined_minimum_size().y + 10.0
+	fps_label.position = Vector2(m_left + 2.0, under_top)
+	_banner_top = 12.0 + insets.x
+	banner.offset_top = _banner_top
+	if _phone_btn:
+		var ph: float = maxf(62.0, _touch)
+		_phone_btn.custom_minimum_size = Vector2(ph, ph)
+		_phone_btn.offset_right = -m_right
+		_phone_btn.offset_left = -m_right - ph
+		_phone_btn.offset_top = under_top
+		_phone_btn.offset_bottom = under_top + ph
+	# Cuartos y acciones: apilados en vertical; en horizontal comparten una sola fila.
+	_nav_box.vertical = not _landscape
+	_nav_box.add_theme_constant_override("separation", 12 if _landscape else 8)
+	_nav_icon_size = 80.0 if _landscape else 88.0
+	_action_row.add_theme_constant_override("separation", 8 if _landscape else 4)
+	_room_row.add_theme_constant_override("separation", 8 if _landscape else 18)
+	var arrow_sz := Vector2(maxf(76.0, _touch), maxf(64.0, _touch))
+	_room_left_btn.custom_minimum_size = arrow_sz
+	_room_right_btn.custom_minimum_size = arrow_sz
+	_room_lbl_min_w = 176.0 if _landscape else 230.0
+	room_label.custom_minimum_size.x = _room_lbl_min_w
+	room_label.add_theme_font_size_override("font_size", 28 if _landscape else 32)
+	var lbl_fs: int = 22 if _landscape else 24
+	var btn_h_pad: float = 32.0 if _landscape else 35.0
 	for id: String in _nav_items:
 		var item: Dictionary = _nav_items[id]
 		var wrap: Control = item["icon_wrap"] as Control
@@ -2784,13 +2899,80 @@ func _apply_responsive_layout() -> void:
 		if lbl != null:
 			lbl.add_theme_font_size_override("font_size", lbl_fs)
 		if b != null:
-			b.custom_minimum_size = Vector2(_nav_icon_size + 12.0, _nav_icon_size + btn_h_pad)
+			b.custom_minimum_size = Vector2(maxf(_nav_icon_size + 12.0, _touch), _nav_icon_size + btn_h_pad)
+	# Paneles y barras de modo: a todo el ancho en vertical; en horizontal, compactos.
+	for panel: Control in [stats_panel, weather_panel, gestures_panel, quests_panel]:
+		_dock(panel, minf(avail, 684.0), Control.SIZE_SHRINK_END)
+	_dock(mode_bar, minf(avail, 1120.0), Control.SIZE_SHRINK_CENTER)
+	_dock(dance_bar, minf(avail, 1120.0), Control.SIZE_SHRINK_CENTER)
+	_dock(patio_exit_bar, minf(avail, 900.0), Control.SIZE_SHRINK_CENTER)
+	_dock(food_tray, minf(avail, food_cards.size() * 160.0 + 18.0), Control.SIZE_SHRINK_CENTER)
+	_mode_box.vertical = not _landscape
+	_dance_box.vertical = not _landscape
+	for mb: Button in [mode_button, eat_bite_button, mode_alt_button, _patio_exit_btn, _sofa_tv_btn, _dance_exit_btn]:
+		mb.custom_minimum_size.y = _touch
+	(_dance_row.get_parent() as Control).custom_minimum_size.y = _touch
+	var food_h: float = 156.0 if _landscape else 206.0
+	_food_scroll.custom_minimum_size.y = food_h + 8.0
+	for fid: String in food_cards:
+		var fb: Button = food_cards[fid] as Button
+		fb.custom_minimum_size.y = food_h
+		(fb.get_child(0).get_child(0) as Control).custom_minimum_size = Vector2(64, 64) if _landscape else Vector2(96, 96)
+	if settings_panel.visible:
+		_fill_settings()
+	if toast.modulate.a > 0.0:
+		_wrap_label(toast_label, avail - 32.0)
 	_fit_name()
+
+
+## Panel a todo el ancho en vertical; en horizontal, de ancho fijo y arrimado según `flags`.
+func _dock(c: Control, w: float, flags: int) -> void:
+	c.size_flags_horizontal = flags if _landscape else Control.SIZE_FILL
+	c.custom_minimum_size.x = w if _landscape else 0.0
+
+
+## Etiqueta de una línea que solo salta de línea si no cabe en `max_w` (nunca se sale).
+func _wrap_label(l: Label, max_w: float) -> void:
+	var w := l.get_theme_font("font").get_string_size(l.text, HORIZONTAL_ALIGNMENT_LEFT, -1, l.get_theme_font_size("font_size")).x
+	var long := w > max_w
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if long else TextServer.AUTOWRAP_OFF
+	l.custom_minimum_size.x = max_w if long else 0.0
+
+
+## Modos con maquetación propia sobre el lienzo vertical (PC, TV, tragaperras e inicio).
+func overlay_canvas() -> bool:
+	return _mode in OVERLAY_MODES
+
+
+## Franja vertical (y inicial, y final) que la interfaz de un modo deja libre. Sale de los
+## tamaños mínimos, no de la posición actual: vale aunque el modo no esté activo, con
+## paneles abiertos o antes de que los contenedores se coloquen.
+func free_zone(for_mode: String) -> Vector2:
+	var bottom := get_viewport().get_visible_rect().size.y - float(_margin.get_theme_constant("margin_bottom"))
+	var top := float(_margin.get_theme_constant("margin_top"))
+	match for_mode:
+		"gym":
+			top += _gym_top_bar.get_combined_minimum_size().y
+			bottom -= maxf(patio_exit_bar.get_combined_minimum_size().y, 214.0)
+		"bath", "eat", "play", "sleep":
+			top += top_row.get_combined_minimum_size().y
+			var row_h := maxf(_touch, 84.0)
+			if _landscape:
+				bottom -= 28.0 + maxf(row_h, 100.0)
+			else:
+				bottom -= 28.0 + 38.0 + 12.0 + row_h + (30.0 if for_mode == "eat" else 0.0)
+		_:
+			top += top_row.get_combined_minimum_size().y
+			var rooms_h := room_bar.get_combined_minimum_size().y
+			var actions_h := action_bar.get_combined_minimum_size().y
+			bottom -= maxf(rooms_h, actions_h) if _landscape else rooms_h + 8.0 + actions_h
+	return Vector2(top, bottom)
 
 
 func _build_room_bar() -> PanelContainer:
 	var card := PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	card.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_room_card_sb = StyleBoxFlat.new()
 	_room_card_sb.bg_color = Color(1.0, 0.958, 0.925, 0.88)
 	_room_card_sb.set_corner_radius_all(34)
@@ -2799,10 +2981,10 @@ func _build_room_bar() -> PanelContainer:
 	_room_card_sb.shadow_color = Color(0.16, 0.08, 0.04, 0.22)
 	_room_card_sb.shadow_size = 12
 	_room_card_sb.shadow_offset = Vector2(0, 5)
-	_room_card_sb.content_margin_left = 14
-	_room_card_sb.content_margin_right = 14
-	_room_card_sb.content_margin_top = 10
-	_room_card_sb.content_margin_bottom = 10
+	_room_card_sb.content_margin_left = 8
+	_room_card_sb.content_margin_right = 8
+	_room_card_sb.content_margin_top = 6
+	_room_card_sb.content_margin_bottom = 6
 	card.add_theme_stylebox_override("panel", _room_card_sb)
 	var row := HBoxContainer.new()
 	_room_row = row
@@ -2883,11 +3065,23 @@ func _build_settings() -> Control:
 	shade.add_child(card)
 	_settings_scroll = ScrollContainer.new()
 	_settings_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	card.add_child(_settings_scroll)
+	_settings_scroll.scroll_deadzone = 14
+	_settings_col = VBoxContainer.new()
+	_settings_col.add_theme_constant_override("separation", 12)
+	card.add_child(_settings_col)
+	_settings_col.add_child(_settings_scroll)
 	_settings_box = VBoxContainer.new()
 	_settings_box.add_theme_constant_override("separation", 12)
 	_settings_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_scroll.add_child(_settings_box)
+	# Cerrar queda siempre a la vista, fuera de la lista desplazable.
+	var close := Button.new()
+	close.text = "Cerrar"
+	close.focus_mode = Control.FOCUS_NONE
+	close.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	close.custom_minimum_size.y = _touch
+	close.pressed.connect(func() -> void: open_settings(false))
+	_settings_col.add_child(close)
 	return shade
 
 
@@ -2895,7 +3089,9 @@ func _fit_settings() -> void:
 	if _settings_scroll == null:
 		return
 	var h := _settings_box.get_combined_minimum_size().y
-	_settings_scroll.custom_minimum_size.y = minf(h, get_viewport().get_visible_rect().size.y * 0.88 - 40.0)
+	var insets := _safe_insets()
+	var room_h := get_viewport().get_visible_rect().size.y - 2.0 * maxf(insets.x, insets.y) - 80.0
+	_settings_scroll.custom_minimum_size.y = minf(h, room_h - maxf(_touch, 84.0))
 
 
 func open_settings(on: bool) -> void:
@@ -2928,9 +3124,11 @@ func _fill_settings() -> void:
 			_fill_settings.call_deferred()))
 	_settings_box.add_child(pr)
 	var d := Graphics.q()
-	_settings_box.add_child(UiKit.small("Escala 3D %d%% · MSAA %s · Sombras %s · Piel %s" % [
+	var detail := UiKit.small("Escala 3D %d%% · MSAA %s · Sombras %s · Piel %s" % [
 		int(float(d["scale"]) * 100), ("%dx" % d["msaa"]) if int(d["msaa"]) > 0 else "no",
-		str(d["shadow"]) if int(d["shadow"]) > 0 else "blob", d["skin"]]))
+		str(d["shadow"]) if int(d["shadow"]) > 0 else "blob", d["skin"]])
+	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_settings_box.add_child(detail)
 	_settings_box.add_child(UiKit.small("Límite de FPS"))
 	var fr := UiKit.grid(3)
 	for f: int in Graphics.FPS_CHOICES:
@@ -2981,7 +3179,9 @@ func _fill_settings() -> void:
 		_fill_settings.call_deferred()))
 	_settings_box.add_child(mr)
 	if _confirm_new:
-		_settings_box.add_child(UiKit.small("Se borrará la partida guardada y podrás empezar de nuevo."))
+		var warn := UiKit.small("Se borrará la partida guardada y podrás empezar de nuevo.")
+		warn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_settings_box.add_child(warn)
 		var cr := UiKit.grid(2)
 		cr.add_child(UiKit.chip("Cancelar", false, func() -> void:
 			_confirm_new = false
@@ -2996,12 +3196,10 @@ func _fill_settings() -> void:
 			_confirm_new = true
 			_fill_settings.call_deferred()))
 		_settings_box.add_child(nr)
-	var close := Button.new()
-	close.text = "Cerrar"
-	close.focus_mode = Control.FOCUS_NONE
-	close.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	close.pressed.connect(func() -> void: open_settings(false))
-	_settings_box.add_child(close)
+	# 48 dp por opción; dejan pasar el arrastre para poder desplazar la lista.
+	for b: Node in _settings_box.find_children("*", "Button", true, false):
+		(b as Button).custom_minimum_size.y = _touch
+		(b as Button).mouse_filter = Control.MOUSE_FILTER_PASS
 	_fit_settings.call_deferred()
 
 

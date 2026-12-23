@@ -47,12 +47,22 @@ var zoom := 1.0
 var _full_params: Dictionary = {}
 var _last_aspect := -1.0
 ## Planos de cuarto a los que se ajusta suavemente FOV/distancia en horizontal.
-const WIDE_SHOTS := {"bath": 3.5, "kitchen": 3.5, "play": 3.0, "gym": 3.5, "sleep": 3.0}
+const WIDE_SHOTS := {"bath": 3.5, "kitchen": 3.5, "play": 3.0, "gym": 3.5, "sleep": 3.0, "bed": 3.0}
+## Lo que la interfaz no puede tapar en cada plano de acción (metros respecto al cuarto):
+## punto alto (con "head", la coronilla del personaje) y punto bajo; "mode" es el modo del HUD.
+const ACTION_KEEP := {
+	"bath": {"mode": "bath", "head": true, "high": Vector3(0.0, 1.7, -0.15), "low": Vector3(0.0, 0.45, -0.15)},
+	"kitchen": {"mode": "eat", "head": true, "high": Vector3(0.0, 1.7, 0.08), "low": Vector3(0.0, 0.88, 0.5)},
+	# Pelota en su techo (BallGame.CEILING) y media pantorrilla.
+	"play": {"mode": "play", "head": false, "high": Vector3(0.0, 2.2, 0.85), "low": Vector3(0.0, 0.25, 0.0)},
+	# Barra de dominadas y pies.
+	"gym": {"mode": "gym", "head": false, "high": Vector3(1.56, 2.15, 0.05), "low": Vector3(1.56, 0.0, 1.0)},
+}
 ## Rango unificado de distancia de cuerpo entero para los 5 cuartos (evita ver 3 cuartos a la vez).
 const PORTRAIT_DIST_MIN := 3.0
-const PORTRAIT_DIST_MAX := 3.65
+const PORTRAIT_DIST_MAX := 4.05
 const LANDSCAPE_DIST_MIN := 2.65
-const LANDSCAPE_DIST_MAX := 3.45
+const LANDSCAPE_DIST_MAX := 3.6
 const ROOM_FOV_WIDE_ADD := 4.0
 
 
@@ -91,7 +101,9 @@ func set_follow_x(world_x: float) -> void:
 ## Ajusta el plano de cuerpo entero para que el personaje (de los pies a lo alto de
 ## la cabeza) quepa entre la tarjeta de necesidades y la barra inferior. Esa zona
 ## libre cambia con la proporción de la pantalla (16:9, 20:9, tableta, horizontal).
+## Solo corta al plano nuevo la primera vez o al girar la pantalla; si no, llega con suavidad.
 func fit_full(top_frac: float, bottom_frac: float, top_y: float, bottom_y := -0.04) -> void:
+	var cut := _full_params.is_empty() or absf(_aspect() - _last_aspect) > 0.02
 	_full_params = {"top_frac": top_frac, "bottom_frac": bottom_frac, "top_y": top_y, "bottom_y": bottom_y}
 	var free := clampf(bottom_frac - top_frac, 0.45, 0.90)
 	var k := _landscape_k()
@@ -105,13 +117,44 @@ func fit_full(top_frac: float, bottom_frac: float, top_y: float, bottom_y := -0.
 	var vis_span := dist * half_tan_2  # alto real visible en el plano del personaje
 	var mid_y := (top_y + bottom_y) * 0.5
 	var mid_frac := (top_frac + bottom_frac) * 0.5
-	var center_y := clampf(mid_y - (0.5 - mid_frac) * vis_span, 0.64, 1.12)
+	var center_y := clampf(mid_y - (0.5 - mid_frac) * vis_span, 0.55, 1.12)
 	var full_shot := {"pos": Vector3(0.0, center_y + 0.1 + 0.04 * k, dist), "look": Vector3(0.0, center_y, 0.0), "fov": fov_deg}
 	shots["full"] = full_shot
 	shots["living_wide"] = full_shot.duplicate(true)
 	_last_aspect = _aspect()
-	if shot == "full" or shot == "living_wide":
+	if cut and (shot == "full" or shot == "living_wide"):
 		set_shot(shot, true)
+
+
+## Coloca un plano de acción (baño, cocina, pelota, gym) para que lo importante quede entre
+## top_frac y bottom_frac: se desplaza lo justo y solo se aleja si no cabe.
+func fit_action(shot_name: String, top_frac: float, bottom_frac: float, head_top: float) -> void:
+	var s: Dictionary = SHOTS[shot_name]
+	var keep: Dictionary = ACTION_KEEP[shot_name]
+	var pos: Vector3 = s["pos"]
+	var look: Vector3 = s["look"]
+	var fov_deg: float = float(s["fov"])
+	var high: Vector3 = keep["high"]
+	var low: Vector3 = keep["low"]
+	if bool(keep["head"]):
+		high.y = head_top
+	var free := maxf(bottom_frac - top_frac, 0.3)
+	# La perspectiva no es lineal: tres pasadas dejan el error por debajo del 1 %.
+	for i in 3:
+		var span_f := _frac_y(pos, look, fov_deg, low) - _frac_y(pos, look, fov_deg, high)
+		pos = look + (pos - look) * maxf(span_f / free, 1.0)
+		var shift := maxf(top_frac - _frac_y(pos, look, fov_deg, high), 0.0) \
+				- maxf(_frac_y(pos, look, fov_deg, low) - bottom_frac, 0.0)
+		var dy := shift * 2.0 * pos.distance_to(look) * tan(deg_to_rad(fov_deg) * 0.5)
+		pos.y += dy
+		look.y += dy
+	shots[shot_name] = {"pos": pos, "look": look, "fov": fov_deg}
+
+
+## Altura en pantalla (0 arriba, 1 abajo) de un punto visto desde un plano dado.
+func _frac_y(pos: Vector3, look: Vector3, fov_deg: float, p: Vector3) -> float:
+	var v := (p - pos) * Basis.looking_at(look - pos)
+	return 0.5 - v.y / maxf(-v.z, 0.05) / (2.0 * tan(deg_to_rad(fov_deg) * 0.5))
 
 
 func define_shot(shot_name: String, pos: Vector3, look: Vector3, fov_deg := 40.0) -> void:
@@ -216,7 +259,7 @@ func _process(delta: float) -> void:
 	_apply()
 
 
-## Muelle críticamente amortiguado (aproximación polinómica de exp(-ωt)): llega sin rebotar.
+## Muelle críticamente amortiguado (solución exacta, igual a 30 que a 120 FPS): llega sin rebotar.
 ## El eje X responde más rápido (ω=12, tope 0.42 m) para no cortar al personaje al correr.
 ## El paso se acota a MAX_DT para que un fotograma largo no lo vuelva inestable.
 func _smooth(cur: Vector3, goal: Vector3, delta: float, is_pos: bool) -> Vector3:
@@ -237,7 +280,7 @@ func _smooth(cur: Vector3, goal: Vector3, delta: float, is_pos: bool) -> Vector3
 
 func _smooth_1d(cur: float, goal: float, vel: float, dt: float, omega: float) -> Vector2:
 	var x := omega * dt
-	var e := 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x)
+	var e := exp(-x)
 	var change := cur - goal
 	var temp := (vel + change * omega) * dt
 	var nv := (vel - temp * omega) * e

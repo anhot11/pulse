@@ -174,6 +174,20 @@ func hold_transform() -> Transform3D:
 	return Transform3D(b, -(b * _hold_point("grip")))
 
 
+## Del plato a la mano sin saltos: desde donde está (ya colgando del agarre) gira y se
+## acomoda en la palma en un instante.
+func settle_in_hand() -> void:
+	var from := transform
+	var to := hold_transform()
+	var tw := create_tween()
+	tw.tween_method(func(k: float) -> void: transform = from.interpolate_with(to, k), 0.0, 1.0, 0.3).set_trans(Tween.TRANS_SINE)
+
+
+## Punto de agarre (global): adonde va la mano a coger la pieza del plato.
+func grip_global() -> Vector3:
+	return global_transform * _hold_point("grip")
+
+
 ## Punto (local) que va a la boca, con el tamaño actual tras los bocados.
 func bite_point() -> Vector3:
 	var g := _hold_point("grip")

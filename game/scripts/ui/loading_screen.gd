@@ -27,6 +27,7 @@ var _closing := false
 
 func _ready() -> void:
 	layer = 100
+	UiKit.sync_canvas(get_window())
 	_root = Control.new()
 	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	# Bloquea los toques mientras carga.

@@ -381,6 +381,11 @@ func _build_paytable() -> PanelContainer:
 	pair.add_theme_color_override("font_color", Color("fff4c2"))
 	pair.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(pair)
+	var fair := UiKit.small("Solo monedas del juego: sin valor real ni compras con dinero")
+	fair.add_theme_font_size_override("font_size", 17)
+	fair.add_theme_color_override("font_color", Color("cfc4ea"))
+	fair.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(fair)
 	box.add_child(UiKit.chip("Entendido", true, func() -> void: show_paytable(false), Color("d83838")))
 	card.visible = false
 	return card

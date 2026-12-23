@@ -13,6 +13,7 @@ signal decor_action(op: String, decor_id: String)
 signal launch_game(game_id: String)
 signal earned_coins(amount: int, msg: String)
 signal app_installed(app_id: String)
+signal slot_result(delta_coins: int, msg: String)
 signal closed
 
 const XP_BLUE := Color("0054e3")
@@ -205,6 +206,7 @@ const SCAN_PATHS := [
 ]
 
 const SLOT_BETS := [5, 10, 25]
+const SLOT_FAIR := "Solo monedas del juego: sin valor real ni compras con dinero."
 
 var _app := ""
 var _cat := "all"
@@ -257,6 +259,7 @@ var _av_scan_btn: Button
 var _slot_pack := "day"
 var _slot_bet := 5
 var _slot_spinning := false
+var _slot_pending := 0  # premio de la tirada en curso: se cobra aunque se cierre la ventana
 var _slot_reels: Array[int] = [0, 0, 0]
 var _slot_spin_id := 0
 var _slot_tw: Tween
@@ -639,6 +642,7 @@ func open(coins: int, owned: Array, wp_owned: Array = ["bliss_xp"], wp_active :=
 
 func set_country(country_id: String) -> void:
 	_country_id = CountriesConfig.normalize_id(country_id)
+	stop_games()
 	_refresh_desktop_apps()
 	if visible and _app != "":
 		_fill_app()
@@ -899,6 +903,10 @@ func _stop_slot_spin() -> void:
 	if _slot_tw != null:
 		_slot_tw.kill()
 		_slot_tw = null
+	if _slot_pending > 0:
+		var prize: int = _slot_pending
+		_slot_pending = 0
+		slot_result.emit(prize, "Premio de la última tirada: +$%d" % prize)
 
 
 func _stop_antivirus_scan() -> void:
@@ -949,7 +957,13 @@ func _refresh_tray() -> void:
 
 
 func _pay(amount: int, msg: String) -> void:
+	# El aviso va antes: quien cobra puede precisarlo con la cantidad real del país.
+	_task_notice(msg)
 	earned_coins.emit(amount, msg)
+
+
+## Mensaje breve en la barra de tareas (en la PC no se ve el HUD de la casa).
+func notice(msg: String) -> void:
 	_task_notice(msg)
 
 
@@ -1335,7 +1349,7 @@ func _fill_store() -> void:
 
 
 func _start_store_install(store_id: String, sname: String) -> void:
-	if _store_installing_id != "" or _is_app_installed(store_id):
+	if _store_installing_id != "" or _is_app_installed(store_id) or not _country_allows(_app_country_key(store_id)):
 		return
 	Sfx.play("click_soft")
 	_store_installing_id = store_id
@@ -1971,8 +1985,8 @@ func _fill_browser_celulares() -> void:
 		var btn := UiKit.chip(btn_txt, can_buy, func() -> void:
 			if allowed and not owned and _coins >= price:
 				Sfx.play("coin")
-				buy_item.emit(iid, price)
-				_task_notice("¡%s comprado! -$%d" % [iname, price]), XP_GREEN)
+				_task_notice("¡%s comprado! -$%d" % [iname, price])
+				buy_item.emit(iid, price), XP_GREEN)
 		btn.disabled = (not allowed) or owned or _coins < price
 		btn.add_theme_font_size_override("font_size", 15)
 		if owned:
@@ -2047,7 +2061,7 @@ func _fill_browser_slots() -> void:
 	tl.add_theme_color_override("font_color", Color.WHITE if is_night else Color("92400e"))
 	title_vb.add_child(tl)
 	var sub := Label.new()
-	sub.text = "Integrada en Internet XP · 3 iguales = Jackpot · 2 iguales = Premio"
+	sub.text = "3 iguales = Jackpot · 2 iguales = recuperas la apuesta"
 	sub.add_theme_font_size_override("font_size", 12)
 	sub.add_theme_color_override("font_color", text_col)
 	title_vb.add_child(sub)
@@ -2172,13 +2186,34 @@ func _fill_browser_slots() -> void:
 	stats.add_theme_color_override("font_color", text_col)
 	_slot_stats_lbl = stats
 	cvb.add_child(stats)
+	var fair := Label.new()
+	fair.text = SLOT_FAIR
+	fair.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	fair.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	fair.add_theme_font_size_override("font_size", 13)
+	fair.add_theme_color_override("font_color", text_col)
+	cvb.add_child(fair)
 
 	cab.add_child(cvb)
 	_win_body.add_child(cab)
 
 
+## Premio total de una tirada: triple = apuesta × símbolo, pareja = apuesta devuelta.
+static func slot_prize(reels: Array[int], syms: Array, bet: int) -> int:
+	if reels[0] == reels[1] and reels[1] == reels[2]:
+		return bet * int((syms[reels[0]] as Dictionary)["mult"])
+	if reels[0] == reels[1] or reels[1] == reels[2] or reels[0] == reels[2]:
+		return bet
+	return 0
+
+
 func _spin_web_slots() -> void:
-	if _slot_spinning:
+	if _slot_spinning or not _country_allows("slots"):
+		return
+	if _coins < _slot_bet:
+		_slot_last_msg = "Faltan monedas para apostar $%d · ¡gánalas jugando!" % _slot_bet
+		if _slot_msg_lbl != null and is_instance_valid(_slot_msg_lbl):
+			_slot_msg_lbl.text = _slot_last_msg
 		return
 	_slot_spinning = true
 	_slot_spin_id += 1
@@ -2190,6 +2225,9 @@ func _spin_web_slots() -> void:
 		_slot_rng.randi_range(0, n_syms - 1),
 		_slot_rng.randi_range(0, n_syms - 1),
 	]
+	var bet: int = _slot_bet
+	_slot_pending = slot_prize(target, syms, bet)
+	slot_result.emit(-bet, "")
 	if _slot_spin_btn != null and is_instance_valid(_slot_spin_btn):
 		_slot_spin_btn.disabled = true
 		_slot_spin_btn.text = "Girando..."
@@ -2218,6 +2256,7 @@ func _spin_web_slots() -> void:
 		if run_id != _slot_spin_id:
 			return
 		_slot_spinning = false
+		_slot_pending = 0
 		_slot_spins += 1
 		_slot_reels = target.duplicate()
 		for i in 3:
@@ -2227,19 +2266,19 @@ func _spin_web_slots() -> void:
 		var r2: int = target[2]
 		if r0 == r1 and r1 == r2:
 			var sym: Dictionary = syms[r0]
-			var prize: int = _slot_bet * int(sym["mult"])
+			var prize: int = slot_prize(target, syms, bet)
 			_slot_best_win = maxi(_slot_best_win, prize)
 			_slot_last_msg = "🎉 ¡JACKPOT %s ×3! +$%d" % [str(sym["name"]), prize]
 			Sfx.play("slot_win", -1.0)
-			_pay(prize, "🎰 ¡Jackpot Web! +$%d" % prize)
+			slot_result.emit(prize, "🎰 ¡Jackpot Web! +$%d" % prize)
 		elif r0 == r1 or r1 == r2 or r0 == r2:
 			var match_idx: int = r0 if (r0 == r1 or r0 == r2) else r1
 			var sym2: Dictionary = syms[match_idx]
-			var prize2: int = maxi(2, _slot_bet)
+			var prize2: int = slot_prize(target, syms, bet)
 			_slot_best_win = maxi(_slot_best_win, prize2)
 			_slot_last_msg = "✨ ¡Doble %s! +$%d" % [str(sym2["name"]), prize2]
 			Sfx.play("coin", -2.0)
-			_pay(prize2, "🎰 Doble en Casino XP +$%d" % prize2)
+			slot_result.emit(prize2, "🎰 Doble en Casino XP +$%d" % prize2)
 		else:
 			_slot_last_msg = "Sin premio esta vez · ¡tira de nuevo!"
 		if _slot_msg_lbl != null and is_instance_valid(_slot_msg_lbl):
@@ -2363,8 +2402,8 @@ func _fill_shop() -> void:
 		var btn := UiKit.chip(btn_txt, can_buy, func() -> void:
 			if allowed and not owned and _coins >= price:
 				Sfx.play("coin")
-				buy_item.emit(iid, price)
-				_task_notice("¡Comprado! -$%d" % price), XP_GREEN)
+				_task_notice("¡Comprado! -$%d" % price)
+				buy_item.emit(iid, price), XP_GREEN)
 		btn.disabled = (not allowed) or owned or _coins < price
 		btn.add_theme_font_size_override("font_size", 17)
 		if owned:

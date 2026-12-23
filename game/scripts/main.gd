@@ -22,24 +22,37 @@ const WR_SHOT := {"hair": "wr_face", "underwear": "wr_torso", "top": "wr_torso",
 	"accessories": "wr_torso", "colors": "wr_body", "bottom": "wr_legs", "full_body": "wr_body",
 	"socks": "wr_feet", "footwear": "wr_feet"}
 const HOSPITAL_X := 40.0
+## Energía que gasta cada repetición del gym (ver _do_gym_pulse): base de la ventaja de Físico.
+const GYM_REP_ENERGY := 0.008
 ## Tiempo mínimo fuera (s) para el bono de bienvenida.
 const WELCOME_MIN_S := 60.0
+const RATION_FULL := 0.92  # saciedad a la que llega como mucho una ración gratuita
 ## Navegación continua lateral (flechas y bordes) y correr al mantener presionado.
-const MANUAL_WALK_SPEED := 1.25
-const MANUAL_RUN_SPEED := 2.35
 const HOLD_RUN_DELAY := 0.35
 const EDGE_START_DELAY := 0.28
 const EDGE_HOLD_STOP_DELAY := 0.25
 const EDGE_LEFT_FRAC := 0.16
 const EDGE_RIGHT_FRAC := 0.84
+## Con el dedo puesto, a esta distancia del centro del cuarto ya se encadena el siguiente: más
+## que la frenada en carrera, para cruzar varias puertas sin aflojar el paso.
+const NAV_CHAIN_DIST := 1.4
+## Acción rápida desde otro cuarto: a partir de esta distancia se salta directo a él y se entra
+## andando los últimos metros.
+const QUICK_JUMP_DIST := 2.3
+const QUICK_JUMP_ENTRY := 1.4
 const DEFAULT_INSTALLED_APPS := ["store", "browser", "notepad", "shop", "news", "games", "health"]
 const STORE_OPTIONAL_APPS := ["wallpaper", "antivirus", "media", "slots"]
+## Clave de `enabled_apps` de cada app del Store; el antivirus es local (como las notas).
+const STORE_APP_KEYS := {"wallpaper": "wallpapers", "antivirus": "notes", "media": "media", "slots": "slots"}
 const MILESTONES: Array[Dictionary] = [
 	{"id": "work_pc", "title": "Trabajar o usar la PC", "reward": 15},
 	{"id": "cook_meal", "title": "Cocinar o comer en casa", "reward": 15},
 	{"id": "water_plant", "title": "Regar una planta", "reward": 15},
-	{"id": "buy_gym", "title": "Comprar el Gym del patio", "reward": 30},
-	{"id": "place_decor", "title": "Amueblar con 1 decoración", "reward": 20},
+	{"id": "buy_gym", "title": "Comprar el Gym del patio", "reward": 30, "needs": "gym"},
+	{"id": "place_decor", "title": "Amueblar con 1 decoración", "reward": 20, "needs": "shop"},
+	{"id": "meals_10", "title": "Comer 10 veces", "reward": 25, "goal": 10},
+	{"id": "skill_3", "title": "Una habilidad a nivel 3", "reward": 25, "goal": 3},
+	{"id": "skill_6", "title": "Dominar una habilidad (nivel 6)", "reward": 60, "goal": 6},
 ]
 const MILESTONE_ICONS := {
 	"work_pc": "coin",
@@ -47,6 +60,9 @@ const MILESTONE_ICONS := {
 	"water_plant": "drop",
 	"buy_gym": "bolt",
 	"place_decor": "star",
+	"meals_10": "pizza",
+	"skill_3": "stats",
+	"skill_6": "stats",
 }
 
 var sim := Biosim.new()
@@ -71,7 +87,32 @@ var _gym_reps := 0
 var _gym_combo := 0
 var _gym_phase := 0.0
 var _gym_style := "workout"
+## Ritmo del gym. Un pulso cada PI de fase (cursor en el centro); cada pulso se juzga una vez.
+## [periodo inicial, periodo mínimo] en segundos según el ejercicio.
+const GYM_BEAT := {
+	"curl": [1.5, 1.0], "press": [1.7, 1.2], "squat": [1.9, 1.4], "pullup": [2.0, 1.5],
+	"bag": [1.3, 0.8], "workout": [1.5, 1.0],
+}
+## Ventana de acierto (± s) al empezar y con el ritmo al máximo, y combo que lo alcanza.
+const GYM_WIN_EASY := 0.15
+const GYM_WIN_HARD := 0.09
+const GYM_COMBO_TOP := 16.0
+## Planos [cámara, mira] relativos al centro del gym; sin entrada, el plano "gym" normal.
+const GYM_SHOTS := {
+	"press": [Vector3(-0.2, 1.4, 3.9), Vector3(0.0, 1.14, 0.66)],
+	"squat": [Vector3(-0.35, 1.3, 4.0), Vector3(0.0, 0.92, 0.6)],
+	"pullup": [Vector3(-0.2, 1.45, 3.6), Vector3(0.0, 1.22, 0.0)],
+	"bag": [Vector3(2.15, 1.35, 3.6), Vector3(0.55, 1.0, 0.66)],
+}
+var _gym_k := 0.0  # 0 → 1: dificultad actual (sube con el combo, sin saltos)
+var _gym_judged := 0  # último pulso ya acertado o fallado
+var _gym_hit_beat := 0  # último pulso acertado
+var _gym_reps_paid := 0  # reps ya contadas en la moneda periódica
+var _gym_boost := 0.0
 var _groom_seq := 0
+var _groom_ready_ms := 0
+var _work_carry := 0.0  # fracción pendiente de la ventaja de Trabajo
+var _work_xp_ready_ms := 0
 var _eat_combo := 0
 ## Toques rítmicos durante la comida (cada 2 dan +$1).
 var _eat_taps := 0
@@ -102,7 +143,7 @@ var plants: Array[Dictionary] = [
 	{"type": "tulip", "stage": 0, "growth": 0.0, "water": 0.0, "watered": false, "next_stage_at": 0.0},
 	{"type": "herb", "stage": 0, "growth": 0.0, "water": 0.0, "watered": false, "next_stage_at": 0.0},
 ]
-var _puddle_t := 0.0
+var _sole_wet := 0.0  # agua en la suela (0 … 1): intensidad de la próxima huella
 var _dance_t := 0.0
 var _dance_coin_t := 0.0
 var _gym_coin_t := 0.0
@@ -136,6 +177,10 @@ var _flush := 0.0
 var _lie := 0.0
 var _lie_goal := 0.0
 var _lie_from := Transform3D.IDENTITY
+var _bed_cam_k := -1.0  # último encuadre de la cama aplicado
+var _bed_seq := 0  # cambia al acostarse o despertar: corta la secuencia que quedara a medias
+var _waking := false
+var _cover_tw: Tween
 ## Máxima penetración (m) de cualquier parte del cuerpo en colchón o suelo al acostarse.
 var bed_clip := 0.0
 var _finger := Vector2.ZERO
@@ -147,6 +192,13 @@ var _rub_t := 0.0
 var _scrub_snd := 0.0
 var _water_line := 9.0
 var _wet_goal := 0.0
+var _wet_dt := 0.0
+## Constantes de tiempo τ (s) de las exponenciales e^(-t/τ) de mojado y secado.
+const WET_TAU := 2.0
+const DRY_TAU := 9.0
+const SOLE_WET_TAU := 0.6
+const SOLE_DRY_TAU := 5.0
+const WET_TICK := 0.05
 var _wr_yaw := 0.0
 ## De dónde salió para probarse ropa: {"room", "pos"} (vacío fuera del armario).
 var _wr_home := {}
@@ -158,6 +210,8 @@ var _health_sync_t := 0.0
 var _path: Array[Vector3] = []
 var _path_yaw := 0.0
 var _path_done: Callable
+var _path_active := false  # recorrido de una acción en curso (walk_path)
+var _path_leg := Vector3.ZERO  # punto al que va ahora mismo
 var _skip_save := false
 var _weather_t := 150.0
 const SKY_BLEND_TIME := 3.0  # segundos entre día, atardecer y noche
@@ -166,8 +220,6 @@ var _sky_tw: Tween
 var _thunder_t := 6.0
 var _rng := RandomNumberGenerator.new()
 var _country_tick := 0.0
-var _stipend_t := 0.0
-var _ration_t := 0.0
 var _outage_on := false
 var _outage_t := 0.0
 var _outage_check_t := 45.0
@@ -180,6 +232,7 @@ var _nav_target_x := 0.0
 var _nav_hold_dir := 0
 var _nav_hold_source := ""  # "", "arrow", "edge"
 var _nav_hold_t := 0.0
+var _nav_hold_from := ""  # cuarto donde se empezó a mantener
 var _nav_running := false
 var _edge_pending_dir := 0
 var _edge_pending_t := 0.0
@@ -191,6 +244,8 @@ signal _walked
 func _ready() -> void:
 	randomize()
 	_rng.randomize()
+	# El botón atrás de Android lo atiende _on_back_pressed(): cierra lo abierto o sale guardando.
+	get_tree().quit_on_go_back = false
 	autotest_cfg = Autotest.read_config()
 	loading = LoadingScreen.new()
 	add_child(loading)
@@ -251,6 +306,7 @@ func _boot() -> void:
 			if oid2 not in owned_items:
 				owned_items.append(oid2)
 	settings["owned"] = owned_items.duplicate()
+	Wardrobe.shop_owned = owned_items.duplicate()
 	if not (settings.get("wallpapers_owned", null) is Array):
 		settings["wallpapers_owned"] = ["bliss_xp"]
 	elif "bliss_xp" not in (settings["wallpapers_owned"] as Array):
@@ -344,6 +400,7 @@ func _boot() -> void:
 		hud.pc_overlay.connect("app_installed", _on_pc_app_installed)
 	hud.set_plant_states(plants)
 	_sync_gym_unlock()
+	_sync_shop_furniture()
 	_sync_phone_unlock()
 	hud.immersive_closed.connect(close_immersive)
 	hud.set_settings(settings)
@@ -455,9 +512,7 @@ func _spawn_human(id: String) -> void:
 
 
 func _define_shots() -> void:
-	var h := human.height()
 	var eye := _stand_head_y
-	cam.define_shot("living_wide", Vector3(0.0, 1.15, 4.9), Vector3(0.15, 0.88, -0.25), 48.0)
 	cam.define_shot("face", Vector3(0.28, eye + 0.12, 1.25), Vector3(0.0, eye + 0.02, 0.0), 38.0)
 
 
@@ -471,7 +526,7 @@ func _define_wardrobe_shots() -> void:
 	# Recién abierto, el panel aún no tiene sitio (y = 0): se usa su alto nominal.
 	var panel_y := vh - WardrobePanel.HEIGHT - 24.0
 	var laid := hud.wardrobe_panel.get_global_rect().position.y
-	if hud.wardrobe_panel.visible and laid > vh * 0.5:
+	if hud.wardrobe_panel.visible and laid > vh * 0.4:
 		panel_y = minf(panel_y, laid)
 	var bottom := panel_y / vh - 0.015
 	cam.frame_zone("wr_face", eye - 0.24, h + 0.1, 0.4, top, bottom, 0.05, 38.0)
@@ -547,7 +602,7 @@ func _process_main(delta: float) -> void:
 		else:
 			cam.follow_x = lerpf(cam.follow_x, tx2, clampf(delta * 4.0, 0.0, 1.0))
 	elif not human.is_walking():
-		cam.follow_x = lerpf(cam.follow_x, House.room_x(room), clampf(delta * 3.0, 0.0, 1.0))
+		cam.follow_x = lerpf(cam.follow_x, House.room_x(room), 1.0 - exp(-3.0 * delta))
 	house.follow(cam.follow_x)
 
 	_update_lying(delta)
@@ -649,9 +704,12 @@ func _update_weather(delta: float) -> void:
 	if precip == "storm":
 		_thunder_t -= delta
 		if _thunder_t <= 0.0:
-			house.flash(randf_range(0.75, 1.0))
+			# Cuanto más lejos cae, más flojo el destello y más tarda el trueno: de 0,4 a 1,1 km
+			# a 343 m/s son 1,2 … 3,2 s (siempre antes del siguiente relámpago).
 			var dist := randf_range(0.25, 0.85)
-			get_tree().create_timer(dist * 0.6).timeout.connect(func() -> void: Sfx.thunder(dist))
+			house.flash(lerpf(1.0, 0.7, dist))
+			var km := lerpf(0.1, 1.3, dist)
+			get_tree().create_timer(km / 0.343).timeout.connect(func() -> void: Sfx.thunder(dist))
 			_thunder_t = randf_range(5.0, 11.0)
 	if not autotest_cfg.is_empty():
 		return
@@ -665,7 +723,8 @@ func _update_weather(delta: float) -> void:
 		hud.set_weather(weather_kind())
 		_day_cycle_t = 180.0
 	_weather_t -= delta
-	if _weather_t > 0.0:
+	# Mirando las estrellas puede escampar, pero no empezar a llover.
+	if _weather_t > 0.0 or (mode == "stargaze" and precip == "clear"):
 		return
 	if precip != "clear":
 		set_weather_state(time_of_day)
@@ -708,7 +767,7 @@ func _update_look() -> void:
 ## rueda hasta quedar boca arriba y sube las piernas. El cuerpo se eleva lo justo para que
 ## ningún punto atraviese el colchón.
 func _update_lying(delta: float) -> void:
-	if not human.lying:
+	if not human.lying or mode == "stargaze":
 		return
 	var spd := 0.7 if (_lie < 1.0) == (_lie_goal > _lie) else 0.55
 	_lie = move_toward(_lie, _lie_goal, delta * spd)
@@ -729,6 +788,9 @@ func _bed_camera(lie: float) -> void:
 		return
 	# Al levantarse la cámara se adelanta (va con retraso): llega antes de sentarse.
 	var k := smoothstep(1.35, 1.95, lie) if _lie_goal < lie else smoothstep(1.0, 1.85, lie)
+	if cam.shot == "bed" and k == _bed_cam_k:
+		return  # dormida el plano no cambia: no se recalcula en cada fotograma
+	_bed_cam_k = k
 	var s: Dictionary = CameraRig.SHOTS["sleep"]
 	var sit_pos := Vector3(0.45, 1.5, 1.8)
 	var sit_look := Vector3(0.0, 0.95, -0.5)
@@ -785,10 +847,32 @@ func _bed_penetration(with_hands: bool) -> float:
 	return worst
 
 
-func _update_bath(delta: float) -> void:
-	var w := move_toward(human.wetness, _wet_goal, delta * (0.8 if _wet_goal > human.wetness else 0.3))
-	if absf(w - human.wetness) > 0.0001:
+## Avance exponencial hacia `goal`: exacto para cualquier delta, no depende de los FPS.
+static func _approach_exp(from: float, goal: float, tau: float, delta: float) -> float:
+	var v := goal + (from - goal) * exp(-delta / tau)
+	return goal if absf(v - goal) < 0.005 else v
+
+
+## Mojado por lluvia y secado de ropa y piel. Acumula tiempo y lo aplica 20 veces por segundo
+## (mismo resultado): así no se reescriben todos los materiales en cada fotograma.
+func _update_rain_wetness(delta: float) -> void:
+	_wet_dt += delta
+	if _wet_dt < WET_TICK:
+		return
+	var w := _approach_exp(human.wetness, _wet_goal, WET_TAU if _wet_goal > human.wetness else DRY_TAU, _wet_dt)
+	_wet_dt = 0.0
+	if w != human.wetness:
 		human.set_wetness(w)
+
+
+func _update_bath(delta: float) -> void:
+	if mode == "bath":
+		# Ducha y toalla: rápido y lineal, al ritmo de sus pasos.
+		var w := move_toward(human.wetness, _wet_goal, delta * (0.8 if _wet_goal > human.wetness else 0.3))
+		if absf(w - human.wetness) > 0.0001:
+			human.set_wetness(w)
+	else:
+		_update_rain_wetness(delta)
 	Sfx.set_loop("shower", mode == "bath" and bath_step in ["wet", "rinse"], -3.0)
 	Sfx.set_loop("dry", mode == "bath" and bath_step == "dry", -5.0)
 	_scrub_snd = maxf(0.0, _scrub_snd - delta)
@@ -828,9 +912,12 @@ func save() -> void:
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		_on_back_pressed()
+	elif what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		if sim and human:
-			_paused_at = SaveStore.now_utc()
+			if _paused_at <= 0.0:
+				_paused_at = SaveStore.now_utc()
 			save()
 	elif what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		if loading_done and sim and human and _paused_at > 0.0:
@@ -840,7 +927,7 @@ func _notification(what: int) -> void:
 			if _advance_plants_to_now(true):
 				house.set_plants(plants)
 				hud.set_plant_states(plants)
-			if elapsed >= 15.0:
+			if elapsed >= 15.0 and intro_step == "":
 				var was_asleep := sim.asleep
 				var sleep_before := sim.get_need("sleep")
 				sim.catch_up(elapsed)
@@ -854,30 +941,37 @@ func _notification(what: int) -> void:
 						hud.say("Recuperaste +%d%% de sueño" % roundi((sim.get_need("sleep") - sleep_before) * 100.0), 2.2)
 
 
-## Bono de bienvenida al volver tras un rato fuera: +$5 más $1 por hora, con tope de $15,
-## más el estipendio y las raciones acumuladas según el país de residencia.
+## Al volver: ingresos y raciones acumulados según el país de residencia más un bono de
+## bienvenida. Solo cuenta el tiempo no cobrado ya, así que mover el reloj no lo repite.
 func _welcome_back(elapsed: float) -> void:
-	if not autotest_cfg.is_empty() or not onboarding_done or not is_finite(elapsed) or elapsed < WELCOME_MIN_S:
+	_paused_at = 0.0  # al terminar de cargar puede quedar una pausa a medias
+	if not autotest_cfg.is_empty() or not onboarding_done or not is_finite(elapsed) or elapsed <= 0.0:
 		return
-	var bonus: int = welcome_bonus(elapsed)
-	var payout: Dictionary = CountriesConfig.calc_offline_payout(sim.country_id, elapsed)
+	var now: float = SaveStore.now_utc()
+	var payout: Dictionary = sim.country_settle(now - elapsed, now)
+	var seconds: float = float(payout["seconds"])
+	var bonus: int = welcome_bonus(seconds) if seconds >= WELCOME_MIN_S else 0
 	var p_coins: int = maxi(0, int(payout.get("coins", 0)))
 	var p_rations: int = maxi(0, int(payout.get("rations", 0)))
 	var s_label: String = str(payout.get("stipend_label", "Estipendio"))
 	var r_label: String = str(payout.get("ration_label", "Ración básica"))
 	var total_coins: int = bonus + p_coins
+	if total_coins <= 0 and p_rations <= 0:
+		return
 	sim.coins += total_coins
 	if p_rations > 0:
 		var cdata: Dictionary = CountriesConfig.get_country(sim.country_id)
 		var rcfg: Dictionary = cdata.get("free_rations", {})
 		_deliver_free_rations(p_rations, str(rcfg.get("food_id", "rice_beans")), r_label, false)
 	Sfx.play("coin", -2.0)
-	var sub: String = "Bono de bienvenida"
+	var sub := PackedStringArray()
+	if bonus > 0:
+		sub.append("Bono de bienvenida")
 	if p_coins > 0:
-		sub += " · %s +$%d" % [s_label, p_coins]
+		sub.append("%s +$%d" % [s_label, p_coins])
 	if p_rations > 0:
-		sub += " · %s ×%d" % [r_label, p_rations]
-	hud.show_banner("¡Qué alegría volver! +$%d" % total_coins, sub)
+		sub.append("%s ×%d" % [r_label, p_rations])
+	hud.show_banner("¡Qué alegría volver!" + (" +$%d" % total_coins if total_coins > 0 else ""), " · ".join(sub))
 	_sync_wallets()
 	# Se guarda ya: cerrar y reabrir la app no repite el bono.
 	save()
@@ -897,16 +991,18 @@ func _deliver_free_rations(amount: int, food_id: String, label: String, notify :
 	var rname: String = label if label != "" else "Ración básica"
 	var f: Dictionary = Catalog.food(food_id)
 	var h_each: float = float(f.get("hunger", 0.28)) if not f.is_empty() else 0.28
-	var h_gain: float = clampf(h_each * float(mini(amount, 3)), 0.0, 0.75)
+	# Llega sola, así que solo repone hasta saciar: no pasa por record_bite para que recibirla
+	# sin hambre no engorde al personaje.
+	var h_full: float = clampf(h_each * float(mini(amount, 3)), 0.0, 0.75)
+	var h_gain: float = minf(h_full, maxf(0.0, RATION_FULL - sim.get_need("hunger")))
 	sim.add("hunger", h_gain)
 	sim.add("fun", 0.03)
 	var kcal_each: float = Catalog.food_calories(food_id) if not f.is_empty() else 320.0
-	sim.record_bite(kcal_each * float(mini(amount, 2)), h_gain)
-	if human:
-		human.set_body_weight(sim.body_weight)
+	sim.calories_in += kcal_each * float(mini(amount, 2)) * h_gain / maxf(h_full, 0.01)
 	_sync_health()
 	if notify and hud:
-		hud.say("%s recibida (+%d%% saciedad)" % [rname, roundi(h_gain * 100.0)], 2.2)
+		var gain: int = roundi(h_gain * 100.0)
+		hud.say("%s recibida" % rname + (" (+%d%% saciedad)" % gain if gain > 0 else ""), 2.2)
 
 
 func set_power_outage(on: bool) -> void:
@@ -921,42 +1017,40 @@ func set_power_outage(on: bool) -> void:
 			hud.say("Corte breve de energía / señal" if on else "Energía / señal restablecida", 1.8)
 
 
+## Ingresos, raciones y cortes por país, una vez por segundo. Sin foco no cobra: ese tramo lo
+## liquida _welcome_back al volver y así no se paga dos veces.
 func _update_country_effects(delta: float) -> void:
-	if not autotest_cfg.is_empty() or mode in ["origin", "intro"]:
+	if not autotest_cfg.is_empty() or mode in ["origin", "intro"] or _paused_at > 0.0:
 		return
 	_country_tick += delta
+	if _country_tick < 1.0:
+		return
+	var dt: float = _country_tick
+	_country_tick = 0.0
+	sim.country_mark(SaveStore.now_utc())
 	var c: Dictionary = CountriesConfig.get_country(sim.country_id)
-	var st: Dictionary = c.get("periodic_stipend", {})
-	var s_amount: int = maxi(0, int(st.get("amount", 0)))
-	var s_interval: float = float(st.get("interval_sec", 0.0))
-	if s_amount > 0 and s_interval > 0.0:
-		_stipend_t += delta
-		if _stipend_t >= s_interval:
-			_stipend_t = 0.0
-			sim.coins += s_amount
-			Sfx.play("coin", -3.0)
-			hud.say("%s: +$%d" % [str(st.get("label", "Estipendio")), s_amount], 2.0)
-			_sync_wallets()
-			save()
-	var rat: Dictionary = c.get("free_rations", {})
-	var r_enabled: bool = bool(rat.get("enabled", false))
-	var r_amount: int = maxi(0, int(rat.get("amount", 0)))
-	var r_interval: float = float(rat.get("interval_sec", 0.0))
-	if r_enabled and r_amount > 0 and r_interval > 0.0:
-		_ration_t += delta
-		if _ration_t >= r_interval:
-			_ration_t = 0.0
-			_deliver_free_rations(r_amount, str(rat.get("food_id", "rice_beans")), str(rat.get("label", "Ración básica")), true)
-			hud.update_state(sim)
-			save()
+	var pay: Dictionary = sim.country_advance(dt)
+	var s_amount: int = int(pay["coins"])
+	if s_amount > 0:
+		sim.coins += s_amount
+		Sfx.play("coin", -3.0)
+		hud.say("%s: +$%d" % [str(pay["stipend_label"]), s_amount], 2.0)
+		_sync_wallets()
+		save()
+	var r_amount: int = int(pay["rations"])
+	if r_amount > 0:
+		var rat: Dictionary = c.get("free_rations", {})
+		_deliver_free_rations(r_amount, str(rat.get("food_id", "rice_beans")), str(pay["ration_label"]), true)
+		hud.update_state(sim)
+		save()
 	if _outage_on:
-		_outage_t -= delta
+		_outage_t -= dt
 		if _outage_t <= 0.0:
 			set_power_outage(false)
 	else:
 		var chance: float = float(c.get("outage_chance", 0.0))
 		if chance > 0.0 and mode != "sleep":
-			_outage_check_t -= delta
+			_outage_check_t -= dt
 			if _outage_check_t <= 0.0:
 				_outage_check_t = _rng.randf_range(55.0, 95.0)
 				if _rng.randf() < chance:
@@ -964,8 +1058,11 @@ func _update_country_effects(delta: float) -> void:
 					set_power_outage(true)
 
 
+## Bono por ausencia: hasta $5 en la primera hora (proporcional, para que salir y entrar no
+## sea un sueldo) y $1 más por cada hora completa, con tope de $15.
 static func welcome_bonus(elapsed: float) -> int:
-	return clampi(5 + int(minf(elapsed / 3600.0, 24.0)), 5, 15)
+	var hours: float = clampf(elapsed / 3600.0, 0.0, 24.0)
+	return mini(15, int(minf(hours, 1.0) * 5.0) + int(hours))
 
 
 ## Monedas al día en el marcador y en el overlay abierto (PC o tragaperras).
@@ -983,23 +1080,31 @@ func _sync_wallets() -> void:
 
 # --- Misiones del día --------------------------------------------------------------
 
-## Estado de hoy {day, progress, claimed}; se reinicia solo al cambiar la fecha real.
+## Estado de hoy {day, progress, claimed}; se reinicia solo al llegar una fecha nueva.
 func _quest_state() -> Dictionary:
-	var today: String = Time.get_date_string_from_system()
-	var q := {}
-	if settings.get("quests", null) is Dictionary:
-		q = settings["quests"]
-	if str(q.get("day", "")) != today or not (q.get("progress", null) is Dictionary) \
-			or not (q.get("claimed", null) is Dictionary):
-		q = {"day": today, "progress": {}, "claimed": {}}
-		settings["quests"] = q
+	var saved: Dictionary = settings["quests"] if settings.get("quests", null) is Dictionary else {}
+	var q: Dictionary = Catalog.quest_state_for(saved, Time.get_date_string_from_system())
+	settings["quests"] = q
 	return q
+
+
+## IDs de las misiones de hoy, solo las que se pueden completar en este país.
+func _today_quest_ids(day: String) -> Array[String]:
+	var out: Array[String] = []
+	for def: Dictionary in Catalog.daily_quests_for(sim.country_id, is_gym_unlocked(), day):
+		out.append(str(def["id"]))
+	return out
 
 
 func _refresh_quests() -> void:
 	var q: Dictionary = _quest_state()
-	hud.set_quests(q["progress"], q["claimed"])
+	var day: String = str(q["day"])
+	# Con el reloj por detrás de la última fecha jugada no hay misiones nuevas hasta alcanzarla.
+	var ahead: bool = day > Time.get_date_string_from_system()
+	hud.set_quests(q["progress"], q["claimed"], _today_quest_ids(day),
+			"El reloj va atrasado: habrá misiones nuevas después del %s" % day if ahead else "")
 	_sync_progress()
+	_check_milestones()
 
 
 func _build_milestones_view() -> Array[Dictionary]:
@@ -1007,16 +1112,40 @@ func _build_milestones_view() -> Array[Dictionary]:
 	for m: Dictionary in MILESTONES:
 		var mid: String = str(m.get("id", ""))
 		var done: bool = sim != null and (mid in sim.goals_done)
+		if not done and not Catalog.need_available(str(m.get("needs", "")), sim.country_id, is_gym_unlocked()):
+			continue
+		var goal: int = int(m.get("goal", 1))
 		out.append({
 			"id": mid,
 			"title": str(m.get("title", mid)),
 			"reward": int(m.get("reward", 0)),
 			"icon": str(MILESTONE_ICONS.get(mid, "star")),
-			"goal": 1,
-			"progress": 1 if done else 0,
+			"goal": goal,
+			"progress": goal if done else clampi(_milestone_progress(mid), 0, goal),
 			"done": done,
 		})
 	return out
+
+
+## Avance de las metas que se cuentan solas (el resto se completa con su acción).
+func _milestone_progress(milestone_id: String) -> int:
+	match milestone_id:
+		"meals_10":
+			return sim.total_meals
+		"skill_3", "skill_6":
+			var best := 1
+			for sid: String in Biosim.SKILL_KEYS:
+				best = maxi(best, sim.skill_level(sid))
+			return best
+	return 0
+
+
+func _check_milestones() -> void:
+	if not loading_done or human == null:
+		return
+	for m: Dictionary in MILESTONES:
+		if m.has("goal") and _milestone_progress(str(m["id"])) >= int(m["goal"]):
+			_complete_milestone(str(m["id"]))
 
 
 func _sync_progress() -> void:
@@ -1027,6 +1156,7 @@ func _sync_progress() -> void:
 func _award_skill_xp(skill_id: String, amount: float) -> void:
 	if sim == null or amount <= 0.0:
 		return
+	_apply_skill_perk(skill_id)
 	var res: Dictionary = sim.add_skill_xp(skill_id, amount)
 	if bool(res.get("leveled_up", false)) and hud != null:
 		var lvl: int = int(res.get("level", 1))
@@ -1035,9 +1165,28 @@ func _award_skill_xp(skill_id: String, amount: float) -> void:
 		if human != null and fx != null:
 			fx.burst_sparkles(human.chest_global_position())
 		Sfx.play("coin", -1.5, 1.15)
-		hud.say("¡%s subió a nivel %d!" % [label, lvl], 2.2)
+		hud.say("¡%s nivel %d! %s" % [label, lvl, Catalog.skill_perk_text(skill_id, lvl)], 3.0)
 		save()
 	_sync_progress()
+	_check_milestones()
+	if skill_id == "cooking":
+		quest_progress("cook_1")
+
+
+## Ventaja que se nota al practicar: comer en casa llena más y entrenar cansa menos. La de
+## Trabajo va en _on_pc_coins y la de Jardinería en las macetas.
+func _apply_skill_perk(skill_id: String) -> void:
+	var perk: float = sim.skill_perk(skill_id)
+	if perk <= 0.0:
+		return
+	match skill_id:
+		"cooking":
+			sim.add("hunger", perk)
+			sim.add("fun", perk)
+			hud.say("¡Buena mano en la cocina! +%d%% saciedad" % roundi(perk * 100.0), 1.8)
+		"fitness":
+			if mode == "gym":
+				sim.add("energy", GYM_REP_ENERGY * perk)
 
 
 func _complete_milestone(milestone_id: String) -> bool:
@@ -1071,6 +1220,8 @@ func quest_progress(qid: String, amount := 1) -> void:
 	if def.is_empty() or amount <= 0:
 		return
 	var q: Dictionary = _quest_state()
+	if qid not in _today_quest_ids(str(q["day"])):
+		return
 	var progress: Dictionary = q["progress"]
 	var claimed: Dictionary = q["claimed"]
 	if bool(claimed.get(qid, false)):
@@ -1175,8 +1326,7 @@ func show_origin_intro() -> void:
 func _on_origin_country_chosen(country_id: String) -> void:
 	sim.set_country(country_id)
 	settings["country_id"] = sim.country_id
-	_stipend_t = 0.0
-	_ration_t = 0.0
+	sim.country_reset_clock(SaveStore.now_utc())
 	set_power_outage(false)
 	hud.set_country(sim.country_id)
 	if intro_origin and is_instance_valid(intro_origin):
@@ -1329,6 +1479,8 @@ func _set_running(on: bool) -> void:
 
 
 func _cancel_manual_nav() -> void:
+	if _nav_active and is_instance_valid(human) and human.is_walking():
+		_brake_nav()
 	_nav_active = false
 	_nav_hold_dir = 0
 	_nav_hold_source = ""
@@ -1338,10 +1490,18 @@ func _cancel_manual_nav() -> void:
 	_set_running(false)
 
 
-func _next_nav_room_x(dir: int) -> float:
+## Detiene la caminata manual donde pille, con una frenada natural y sin salirse de la casa.
+func _brake_nav() -> void:
+	var stop: Vector3 = human.stop_point()
+	_nav_target_x = clampf(stop.x, House.room_x("bath"), House.room_x("patio"))
+	human.walk_to(Vector3(_nav_target_x, 0.0, stop.z), 0.0)
+
+
+## Centro del siguiente cuarto hacia `dir` desde `from_x` (por defecto, desde el personaje).
+func _next_nav_room_x(dir: int, from_x := INF) -> float:
 	var min_x: float = House.room_x("bath")
 	var max_x: float = House.room_x("patio")
-	var cur_x: float = human.position.x
+	var cur_x: float = human.position.x if is_inf(from_x) else from_x
 	var eps: float = 0.25
 	if dir > 0:
 		for rid: String in House.ROOMS:
@@ -1358,15 +1518,21 @@ func _next_nav_room_x(dir: int) -> float:
 		return min_x
 
 
+## Destino de una nueva orden de avanzar: si ya va en esa dirección, un cuarto más allá del que
+## llevaba (dos toques seguidos = dos cuartos).
+func _nav_goal_x(dir: int) -> float:
+	var x: float = human.position.x
+	if _nav_active and human.is_walking() and (_nav_target_x - x) * dir > 0.06:
+		x = _nav_target_x
+	return _next_nav_room_x(dir, x)
+
+
 func _start_continuous_nav(dir: int, source: String) -> void:
 	if busy or mode != "main" or dir == 0:
 		return
 	_edge_pending_dir = 0
 	_edge_pending_t = 0.0
-	var target_x: float = _next_nav_room_x(dir)
-	var min_x: float = House.room_x("bath")
-	var max_x: float = House.room_x("patio")
-	target_x = clampf(target_x, min_x, max_x)
+	var target_x: float = _nav_goal_x(dir) if source == "arrow" else _next_nav_room_x(dir)
 	if absf(target_x - human.position.x) < 0.06:
 		_nav_hold_dir = 0
 		_nav_hold_source = ""
@@ -1375,6 +1541,7 @@ func _start_continuous_nav(dir: int, source: String) -> void:
 	_nav_hold_dir = dir
 	_nav_hold_source = source
 	_nav_hold_t = 0.0
+	_nav_hold_from = House.room_at(human.position.x)
 	_nav_active = true
 	_nav_target_x = target_x
 	human.walk_to(Vector3(target_x, 0.0, 0.0), 0.0)
@@ -1393,11 +1560,9 @@ func _stop_edge_walk() -> void:
 	_nav_hold_source = ""
 	_nav_hold_t = 0.0
 	_set_running(false)
-	# Solo se camina mientras se mantiene el borde; al soltar frena justo donde está.
+	# Solo se camina mientras se mantiene el borde; al soltar frena en un par de pasos.
 	if _nav_active and human.is_walking():
-		var stop_x: float = clampf(human.position.x, House.room_x("bath"), House.room_x("patio"))
-		_nav_target_x = stop_x
-		human.walk_to(Vector3(stop_x, 0.0, 0.0), 0.0)
+		_brake_nav()
 
 
 func _on_room_hold(dir: int) -> void:
@@ -1407,18 +1572,31 @@ func _on_room_hold(dir: int) -> void:
 	if _nav_hold_source != "arrow":
 		return
 	var held_t: float = _nav_hold_t
+	var hold_dir: int = _nav_hold_dir
 	_nav_hold_dir = 0
 	_nav_hold_source = ""
 	_nav_hold_t = 0.0
 	_set_running(false)
 	if held_t >= HOLD_RUN_DELAY and _nav_active and human.is_walking():
-		var rx: float = House.room_x(House.room_at(human.position.x))
-		if absf(rx - human.position.x) < 1.2:
-			_nav_target_x = rx
-			human.walk_to(Vector3(rx, 0.0, 0.0), 0.0)
+		# Se queda en el cuarto donde suelta: sigue hasta su centro si aún lo tiene delante; si ya lo
+		# ha pasado, frena sin volver atrás; y si no ha salido del primero o ya va por la puerta,
+		# llega al siguiente (una flecha siempre cambia de cuarto).
+		var stop_x: float = human.stop_point().x
+		var rx: float = House.room_x(House.room_at(stop_x))
+		var ahead: float = (rx - stop_x) * hold_dir
+		if ahead < 0.0 and ahead > -1.2 and House.room_at(stop_x) != _nav_hold_from:
+			_brake_nav()
+			return
+		if ahead < 0.0:
+			rx = _next_nav_room_x(hold_dir, stop_x)
+		_nav_target_x = rx
+		human.walk_to(Vector3(rx, 0.0, 0.0), 0.0)
 
 
 func _update_manual_nav(delta: float) -> void:
+	if _path_active and not human.is_walking():
+		# Algo recolocó al personaje a mitad de recorrido: lo retoma, para no dejar `busy` colgado.
+		human.walk_to(_path_leg, _path_yaw)
 	if mode != "main":
 		if _nav_active or _nav_running or _nav_hold_dir != 0 or _edge_pending_dir != 0:
 			_cancel_manual_nav()
@@ -1440,15 +1618,12 @@ func _update_manual_nav(delta: float) -> void:
 			_set_running(true)
 	if not _nav_active:
 		return
-	# Fallback de velocidad de carrera si Human aún no expone set_running nativo.
-	if _nav_running and not human.has_method("set_running"):
-		var st_obj: Variant = human.get("_walk_stage")
-		if st_obj != null and int(st_obj) == 2:
-			var wt_obj: Variant = human.get("_walk_t")
-			var wd_obj: Variant = human.get("_walk_dur")
-			if wt_obj != null and wd_obj != null:
-				var boost: float = (MANUAL_RUN_SPEED / MANUAL_WALK_SPEED) - 1.0
-				human.set("_walk_t", minf(float(wt_obj) + delta * boost, float(wd_obj)))
+	# Manteniendo pulsado, encadena el siguiente cuarto antes de empezar a frenar.
+	if _nav_hold_dir != 0 and _nav_hold_t > HOLD_RUN_DELAY and absf(_nav_target_x - human.position.x) < NAV_CHAIN_DIST:
+		var chain_x: float = _next_nav_room_x(_nav_hold_dir, _nav_target_x)
+		if (chain_x - _nav_target_x) * _nav_hold_dir > 0.06:
+			_nav_target_x = chain_x
+			human.walk_to(Vector3(chain_x, 0.0, 0.0), 0.0)
 	human.position.x = clampf(human.position.x, House.room_x("bath"), House.room_x("patio"))
 	var live_room: String = House.room_at(human.position.x)
 	if live_room != room:
@@ -1475,12 +1650,14 @@ func walk_path(points: Array[Vector3], end_yaw: float, done := Callable()) -> vo
 	_path = points.duplicate()
 	_path_yaw = end_yaw
 	_path_done = done
+	_path_active = true
 	busy = true
 	_next_leg()
 
 
 func _next_leg() -> void:
 	if _path.is_empty():
+		_path_active = false
 		busy = false
 		var cb := _path_done
 		_path_done = Callable()
@@ -1488,6 +1665,7 @@ func _next_leg() -> void:
 			cb.call()
 		return
 	var p: Vector3 = _path.pop_front()
+	_path_leg = p
 	human.walk_to(p, _path_yaw if _path.is_empty() else _yaw_to(p))
 
 
@@ -1518,29 +1696,40 @@ func _on_arrived() -> void:
 		_nav_hold_t = 0.0
 		_set_running(false)
 		return
-	if busy:
+	# Solo el recorrido propio: `busy` también lo usan acciones que no andan.
+	if _path_active:
 		_next_leg()
 
 
 func go_to_room(id: String, done := Callable(), target := Vector3.INF, end_yaw := 0.0) -> void:
 	_cancel_manual_nav()
 	var pts: Array[Vector3] = []
+	var goal: Vector3 = House.spot(id) if target == Vector3.INF else target
+	if absf(goal.x - human.position.x) > QUICK_JUMP_DIST:
+		_quick_jump(id, goal)
 	var here := human.position
-	if absf(here.z) > 0.05:
+	if absf(here.z) > 0.2:
 		pts.append(Vector3(here.x, 0.0, 0.0))
-	pts.append(House.spot(id))
-	if target != Vector3.INF:
-		pts.append(target)
+	pts.append(goal)
 	room = id
 	_set_house_active_room(room)
 	_update_room_bar()
 	walk_path(pts, end_yaw, done)
 
 
+## Salto directo de los botones de acción: aparece ya dentro del cuarto, por el lado del que venía,
+## y la cámara corta con ella en vez de barrer la casa entera.
+func _quick_jump(id: String, goal: Vector3) -> void:
+	human.position = Vector3(goal.x + signf(human.position.x - goal.x) * QUICK_JUMP_ENTRY, 0.0, 0.0)
+	human.set_yaw(_yaw_to(goal))
+	cam.set_follow_x(human.position.x)
+	cam.set_shot("living_wide" if id == "living" else "full", true)
+
+
 func step_room(dir: int) -> void:
 	if busy or mode != "main" or dir == 0:
 		return
-	var target_x: float = _next_nav_room_x(dir)
+	var target_x: float = _nav_goal_x(dir)
 	if absf(target_x - human.position.x) < 0.06:
 		return
 	_nav_hold_dir = 0
@@ -1606,8 +1795,6 @@ func do_action(id: String) -> void:
 				"play":
 					_end_play(ball.score)
 				"sleep":
-					if busy:
-						return
 					sim.asleep = false
 					_wake("¡Ya estoy despierto!" if sim.get_need("energy") > 0.6 else "Mmm… aún tengo sueño")
 				"eat":
@@ -1662,9 +1849,10 @@ func _serve_food() -> void:
 	_food_bites = food.bites_total
 	hud.set_eat_state(_food_bites, _food_bites, "reach")
 	# Un momento para ver la comida servida antes de cogerla.
+	var served := food
 	await get_tree().create_timer(1.3).timeout
-	if mode != "eat" or food == null or not is_instance_valid(food):
-		return
+	if mode != "eat" or not is_instance_valid(served) or food != served:
+		return  # terminó antes de empezar (o ya hay otro plato servido)
 	human.start_eating(house.plate_global() + Vector3(0, 0.04, 0), _food_bites, food, true)
 
 
@@ -1681,8 +1869,8 @@ func _on_food_grabbed() -> void:
 	if food == null or not is_instance_valid(food):
 		return
 	# Agarre en la palma: el punto de bocado de cada comida apunta a la boca.
-	food.reparent(human.food_grip(), false)
-	food.transform = food.hold_transform()
+	food.reparent(human.food_grip())
+	food.settle_in_hand()
 	hud.set_eat_state(human.eat_bites_remaining(), human.eat_bites_total(), human.eat_stage())
 
 
@@ -1736,20 +1924,18 @@ func _finish_eating() -> void:
 # --- Patio: plantas, lluvia y charcos ------------------------------------------------
 
 func _update_outdoors_and_plants(delta: float) -> void:
-	# En el patio bajo lluvia/tormenta/granizo se moja la piel y la ropa.
+	# En el patio bajo lluvia/tormenta/granizo se moja la piel y la ropa. Por posición y no por
+	# `room`: go_to_room() la adelanta al destino y se mojaría (o secaría) antes de llegar.
+	var outside := mode != "intro" and House.room_at(human.global_position.x) == "patio"
 	if mode != "bath":
-		if room == "patio" and precip != "clear":
-			_wet_goal = 0.85
-		else:
-			_wet_goal = 0.0
-	# Si entra a casa estando mojado, deja marcas/charcos suaves que se secan bajo techo.
-	if room != "patio" and human.wetness > 0.25 and human.is_walking():
-		_puddle_t -= delta
-		if _puddle_t <= 0.0:
-			house.spawn_puddle(human.global_position)
-			_puddle_t = 0.35
-	else:
-		_puddle_t = 0.0
+		_wet_goal = 0.85 if outside and precip != "clear" else 0.0
+	# La suela se empapa en la hierba mojada y se seca bajo techo, dejando huellas más tenues.
+	if outside and (precip != "clear" or house.get_rain() > 0.2):
+		_sole_wet = _approach_exp(_sole_wet, 1.0, SOLE_WET_TAU, delta)
+		if not human.footstep.is_connected(_on_wet_footstep):
+			human.footstep.connect(_on_wet_footstep)
+	elif _sole_wet > 0.0:
+		_sole_wet = _approach_exp(_sole_wet, 0.0, SOLE_DRY_TAU, delta)
 	# Crecimiento REAL por tiempo: la lluvia riega automáticamente si la maceta está seca,
 	# pero ninguna planta avanza etapa hasta cumplirse su timestamp next_stage_at.
 	var changed := false
@@ -1769,6 +1955,27 @@ func _update_outdoors_and_plants(delta: float) -> void:
 		hud.set_plant_states(plants)
 
 
+## Huella mojada donde apoya ese pie (entre tobillo y bola, con su orientación), solo dentro.
+func _on_wet_footstep(side: String) -> void:
+	if _sole_wet < 0.06 or mode == "intro":
+		return
+	var yaw := human.global_rotation.y
+	var lat := 0.09 if side == "l" else -0.09
+	var at := human.global_position + Basis(Vector3.UP, yaw) * Vector3(lat, 0.0, Human.STRIDE * 0.5)
+	var sk := human.skeleton
+	if sk:
+		var ankle := sk.find_bone("foot_" + side)
+		var ball_b := sk.find_bone("ball_" + side)
+		if ankle >= 0 and ball_b >= 0:
+			var a := sk.global_transform * sk.get_bone_global_pose(ankle).origin
+			var b := sk.global_transform * sk.get_bone_global_pose(ball_b).origin
+			at = (a + b) * 0.5
+			if Vector2(b.x - a.x, b.z - a.z).length() > 0.04:
+				yaw = atan2(b.x - a.x, b.z - a.z)
+	if House.room_at(at.x) != "patio":
+		house.spawn_puddle(at, yaw, side, _sole_wet)
+
+
 ## Avanza etapas de todas las plantas regadas cuyo timestamp `next_stage_at` ya se cumplió.
 func _advance_plants_to_now(notify: bool) -> bool:
 	var now: float = SaveStore.now_utc()
@@ -1780,6 +1987,12 @@ func _advance_plants_to_now(notify: bool) -> bool:
 		if not bool(p.get("watered", false)):
 			continue
 		var target: float = float(p.get("next_stage_at", 0.0))
+		# Nunca más de una etapa de espera: aplica la ventaja de Jardinería también al riego de
+		# la lluvia y desatasca la maceta si el reloj se atrasó.
+		var latest: float = now + _plant_seconds()
+		if target > latest:
+			target = latest
+			p["next_stage_at"] = target
 		if target > 0.0 and now >= target:
 			var next_stage: int = mini(stage + 1, Catalog.PLANT_RIPE_STAGE)
 			p["stage"] = next_stage
@@ -1795,6 +2008,10 @@ func _advance_plants_to_now(notify: bool) -> bool:
 				else:
 					hud.say("¡%s creció! Riégala para la siguiente etapa" % pname, 1.4)
 	return changed
+
+
+func _plant_seconds() -> float:
+	return Catalog.plant_stage_seconds(sim.skill_level("gardening"))
 
 
 func on_plant_action(slot: int, op: String) -> void:
@@ -1832,11 +2049,12 @@ func on_plant_action(slot: int, op: String) -> void:
 			return
 		p["watered"] = true
 		p["water"] = 1.0
-		p["next_stage_at"] = now + Catalog.PLANT_STAGE_SECONDS
+		p["next_stage_at"] = now + _plant_seconds()
 		sim.add("fun", 0.025)
 		Sfx.play("plant_water")
-		hud.say("¡Regada! Crece en %ds" % int(Catalog.PLANT_STAGE_SECONDS), 1.4)
+		hud.say("¡Regada! Crece en %ds" % roundi(_plant_seconds()), 1.4)
 		_award_skill_xp("gardening", 3.0)
+		quest_progress("water_2")
 		_complete_milestone("water_plant")
 	house.set_plants(plants)
 	hud.set_plant_states(plants)
@@ -1867,7 +2085,7 @@ func _harvest_plant(slot: int) -> bool:
 		return false
 	var ptype: String = str(p.get("type", "daisy"))
 	var h_mult: float = float(CountriesConfig.get_country(sim.country_id).get("harvest_mult", 1.0))
-	var reward: int = maxi(1, roundi(float(Catalog.harvest_value(ptype)) * h_mult))
+	var reward: int = maxi(1, roundi(float(Catalog.harvest_value(ptype)) * h_mult)) + roundi(sim.skill_perk("gardening"))
 	sim.coins += reward
 	sim.add("fun", 0.04)
 	p["stage"] = 0
@@ -1896,6 +2114,7 @@ func open_pc() -> void:
 		var pc_yaw := PI * 0.78
 		human.position = Vector3(dx, 0.0, House.BACK_Z + 0.86) + Vector3(sin(pc_yaw), 0.0, cos(pc_yaw)) * 0.37
 		human.set_yaw(pc_yaw)
+		_halt_walk(pc_yaw)
 		human.sit_seat = 0.58
 		human.sit = 1.0
 		# Cámara centrada en la X del escritorio: el monitor XP arriba y la chica sentada
@@ -1910,8 +2129,17 @@ func open_pc() -> void:
 		"placed_decor": placed_decor.duplicate(),
 		"installed_apps": _installed_apps(),
 	})
-	_award_skill_xp("work", 2.0)
+	# La experiencia por sentarse a trabajar no se repite abriendo y cerrando.
+	if Time.get_ticks_msec() >= _work_xp_ready_ms:
+		_work_xp_ready_ms = Time.get_ticks_msec() + 60000
+		_award_skill_xp("work", 2.0)
 	_complete_milestone("work_pc")
+
+
+## Corta un paseo a medias: sin esto, seguiría desplazando al personaje ya sentado.
+func _halt_walk(yaw: float) -> void:
+	if human.is_walking():
+		human.walk_to(human.position, yaw)
 
 
 func open_tv() -> void:
@@ -1925,12 +2153,14 @@ func open_tv() -> void:
 		# descansan encima sin atravesarlo.
 		human.position = Vector3(House.room_x("living") + 0.05, 0.0, House.BACK_Z + 1.1)
 		human.set_yaw(-0.35)
+		_halt_walk(-0.35)
 		human.sit_seat = 0.57
 		human.sit = 1.0
 		cam.follow_x = House.room_x("living")
 		cam.define_shot("tv_sit", Vector3(0.15, 1.48, 1.95), Vector3(0.15, 1.44, -0.85), 48.0)
 		cam.set_shot("tv_sit")
 	hud.tv_overlay.open()
+	quest_progress("tv_1")
 
 
 func open_slots(pack := "") -> void:
@@ -1944,14 +2174,17 @@ func open_slots(pack := "") -> void:
 	hud.slots_overlay.open(sim.coins, pack)
 
 
+## Apuestas y premios de las dos tragaperras: solo monedas del juego, nunca dinero real.
 func _on_slots_delta(delta_coins: int, msg: String) -> void:
+	if not CountriesConfig.app_enabled(sim.country_id, "slots"):
+		return
 	sim.coins = maxi(0, sim.coins + delta_coins)
 	if delta_coins > 0:
 		sim.add("fun", 0.06)
 		fx.burst_sparkles(human.chest_global_position())
 	if msg != "":
 		hud.say(msg, 1.8)
-	hud.update_state(sim)
+	_sync_wallets()
 	save()
 	if delta_coins > 0:
 		quest_progress("slot_win")
@@ -1985,6 +2218,24 @@ func close_immersive() -> void:
 	_fit_camera()
 
 
+## Atrás de Android: cierra lo que haya abierto; sin nada abierto, guarda y sale de la app.
+func _on_back_pressed() -> void:
+	if loading_done and hud != null and human != null:
+		if mode in ["pc", "tv", "slots", "dance", "gym", "stargaze", "sofa"]:
+			close_immersive()
+			return
+		if hud.close_top_panel():
+			return
+		if mode == "food":
+			_set_mode("main")
+			return
+		if mode == "wardrobe":
+			close_wardrobe()
+			return
+		save()
+	get_tree().quit()
+
+
 func open_gym(style_id := "workout") -> void:
 	if busy or mode != "main":
 		return
@@ -1996,9 +2247,10 @@ func open_gym(style_id := "workout") -> void:
 		go_to_room("patio", func() -> void: open_gym(style_id))
 		return
 	_gym_coin_t = 0.0
-	_gym_combo = 0
-	_gym_phase = 0.0
+	_gym_reps_paid = _gym_reps
 	_gym_style = style_id
+	if not human.gym_bag_contact.is_connected(_on_gym_bag_contact):
+		human.gym_bag_contact.connect(_on_gym_bag_contact)
 	_set_mode("gym")
 	human.position = Vector3(House.room_x("patio") + 1.48, 0.0, 0.96)
 	human.set_yaw(0.0)
@@ -2011,7 +2263,7 @@ func open_gym(style_id := "workout") -> void:
 
 func _gym_exercise_id(style_id: String) -> String:
 	var low: String = style_id.strip_edges().to_lower()
-	if low in ["curl", "squat", "pullup", "bag"]:
+	if low in Human.GYM_EQUIPMENT:
 		return low
 	return "workout"
 
@@ -2019,37 +2271,76 @@ func _gym_exercise_id(style_id: String) -> String:
 func set_gym_style(id: String) -> void:
 	_gym_style = id
 	var ex: String = _gym_exercise_id(id)
-	if ex in ["curl", "squat", "pullup", "bag"]:
-		human.set_action("")
-		human.set_action("workout")
+	_reset_gym_rhythm()
+	house.set_gym_equipment(ex)
+	human.set_action("")
+	human.set_action("workout")
+	if ex in Human.GYM_EQUIPMENT:
 		var found: Dictionary = DanceLibrary.find(ex)
 		if str(found.get("id", "")) == ex:
 			human.set_dance_style(ex)
 		else:
 			human.dance_style = ex
+		human.gym_bar = house.gym_bar_node()
+		human.gym_hang = house.gym_point(House.GYM_HANG)
+		human.gym_bag_surface = house.punching_bag_surface
+		human.set_gym_style(ex)
 	else:
-		human.set_action("workout")
+		# Los clips no pasan por set_gym_style: allí se apagaba el clip y todos salían como "Rutina".
 		human.set_dance_style(id)
-	if human.has_method("set_gym_style"):
-		human.call("set_gym_style", ex)
-	if human.has_method("set_gym_prop"):
-		human.call("set_gym_prop", "dumbbells" if ex == "curl" else "")
 	if mode == "gym":
-		var gx: float = House.room_x("patio") + 1.56
+		var gx: float = House.room_x("patio") + House.GYM_X
+		var yaw := 0.0
 		match ex:
 			"bag":
-				human.position = Vector3(gx + 0.58, 0.0, 0.38)
-				human.set_yaw(PI)
+				# De perfil a la cámara y a la distancia justa del brazo de cada personaje.
+				human.position = Vector3(gx + House.GYM_BAG.x - House.BAG_RADIUS - human.gym_bag_distance(), 0.0, House.GYM_BAG.z)
+				yaw = PI * 0.5
 			"pullup":
-				human.position = Vector3(gx, 0.0, 0.05)
-				human.set_yaw(0.0)
-			"curl", "squat":
-				human.position = Vector3(gx, 0.0, 0.86)
-				human.set_yaw(0.0)
+				human.position = Vector3(gx, 0.0, House.GYM_HANG.z - human.gym_hang_back())
+			"curl", "press", "squat":
+				human.position = Vector3(gx, 0.0, 0.66)
 			_:
 				human.position = Vector3(gx, 0.0, 0.96)
-				human.set_yaw(0.0)
-	hud.set_gym_style(_gym_style if ex in ["curl", "squat", "pullup", "bag"] else human.dance_style)
+		human.set_yaw(yaw)
+		var base: Dictionary = CameraRig.SHOTS["gym"]
+		if GYM_SHOTS.has(ex):
+			var sh: Array = GYM_SHOTS[ex]
+			var off := Vector3(House.GYM_X, 0.0, 0.0)
+			cam.define_shot("gym", off + (sh[0] as Vector3), off + (sh[1] as Vector3), float(base["fov"]))
+		else:
+			cam.define_shot("gym", base["pos"] as Vector3, base["look"] as Vector3, float(base["fov"]))
+	hud.set_gym_style(_gym_style if ex in Human.GYM_EQUIPMENT else human.dance_style)
+
+
+## Combo y ritmo a cero; el primer pulso llega tras medio recorrido del cursor.
+func _reset_gym_rhythm() -> void:
+	_gym_combo = 0
+	_gym_k = 0.0
+	_gym_phase = -PI * 0.5
+	_gym_judged = -1
+	_gym_hit_beat = -1
+	_gym_boost = 0.0
+	human.gym_phase = _gym_phase
+
+
+func _gym_beat_period() -> float:
+	var b: Array = GYM_BEAT[_gym_exercise_id(_gym_style)]
+	return lerpf(float(b[0]), float(b[1]), _gym_k)
+
+
+func _gym_window() -> float:
+	return lerpf(GYM_WIN_EASY, GYM_WIN_HARD, _gym_k)
+
+
+## El puño acaba de tocar el saco: impulso y sonido en ese mismo fotograma.
+func _on_gym_bag_contact(point: Vector3, dir: Vector3, power: float) -> void:
+	if mode != "gym":
+		return
+	house.hit_punching_bag(power, dir)
+	Sfx.play("ball", -3.0 if power >= 0.9 else -10.0, 0.6)
+	if power >= 0.9:
+		fx.burst_sparkles(point)
 
 
 func play_gesture(id: String) -> void:
@@ -2065,14 +2356,28 @@ func _update_gym(delta: float) -> void:
 	if mode != "gym":
 		return
 	_gym_coin_t += delta
-	_gym_phase += delta * 2.1
-	var u := 0.5 + 0.48 * sin(_gym_phase)
-	hud.set_gym_cursor(u, _gym_reps, _gym_combo)
+	# El ritmo se acelera poco a poco con el combo y se relaja al fallar.
+	_gym_k = move_toward(_gym_k, clampf(float(_gym_combo) / GYM_COMBO_TOP, 0.0, 1.0), delta * 0.25)
+	var rate := PI / _gym_beat_period()
+	_gym_phase += delta * rate
+	human.gym_phase = _gym_phase
+	if _gym_combo > 0 and _gym_phase > float(_gym_hit_beat + 2) * PI + rate * _gym_window():
+		_gym_combo = 0  # dos pulsos seguidos sin acertar
+	if _gym_boost > 0.0:
+		# Empujón al clip: va al doble de velocidad un instante en vez de saltar de pose.
+		var b := minf(_gym_boost, delta)
+		_gym_boost -= b
+		human.dance_t += b
+	hud.set_gym_zone(0.48 * sin(rate * _gym_window()))
+	hud.set_gym_cursor(0.5 + 0.48 * sin(_gym_phase), _gym_reps, _gym_combo)
 	sim.add("fun", delta * 0.025)
 	sim.add("energy", -delta * 0.008)
 	sim.add("hygiene", -delta * 0.004)
 	if _gym_coin_t >= 8.0:
 		_gym_coin_t = 0.0
+		if _gym_reps == _gym_reps_paid:
+			return  # sin repeticiones no hay propina: estar parado no da monedas
+		_gym_reps_paid = _gym_reps
 		var gcoin: int = _game_reward(1)
 		sim.coins += gcoin
 		fx.burst_sparkles(human.chest_global_position())
@@ -2082,11 +2387,20 @@ func _update_gym(delta: float) -> void:
 func _do_gym_pulse() -> void:
 	if mode != "gym":
 		return
-	var u := 0.5 + 0.48 * sin(_gym_phase)
-	if absf(u - 0.5) <= 0.14:
+	# Cada pulso admite un solo toque: el primero lo acierta o lo quema y los demás se ignoran.
+	# Pulsar sin parar siempre llega antes de tiempo, así que no puntúa nunca.
+	var beat := roundi(_gym_phase / PI)
+	if beat <= _gym_judged:
+		return
+	_gym_judged = beat
+	var on_bag := _gym_exercise_id(_gym_style) == "bag"
+	var off := absf(_gym_phase - float(beat) * PI) * _gym_beat_period() / PI
+	if off <= _gym_window():
+		_gym_hit_beat = beat
 		_gym_reps += 1
 		_gym_combo += 1
-		human.dance_t += 0.35
+		_gym_boost = 0.35
+		var praise := "¡PERFECTO" if off <= _gym_window() * 0.5 else "¡BIEN"
 		sim.add("fun", 0.04)
 		sim.add("energy", -0.008)
 		sim.record_gym_rep(24.0)
@@ -2094,35 +2408,36 @@ func _do_gym_pulse() -> void:
 		_sync_health()
 		fx.burst_sparkles(human.chest_global_position())
 		Sfx.play("gym_rep", -2.0, 1.0 + float(mini(_gym_combo, 6)) * 0.03)
-		if _gym_exercise_id(_gym_style) == "bag" and house != null and house.has_method("hit_punching_bag"):
-			house.call("hit_punching_bag", 1.0)
-			Sfx.play("ball", -3.0, 0.6)
+		if on_bag:
+			human.gym_punch(1.0)
 		if _gym_reps % 5 == 0:
 			var g_bonus: int = _game_reward(5)
 			sim.coins += g_bonus
 			Sfx.play("coin", -1.0)
-			hud.say("¡PERFECTO x%d! +$%d" % [_gym_combo, g_bonus], 1.4)
+			hud.say("%s x%d! +$%d" % [praise, _gym_combo, g_bonus], 1.4)
 			save()
 		else:
-			hud.say("¡PERFECTO x%d!" % _gym_combo, 0.7)
+			hud.say("%s x%d!" % [praise, _gym_combo], 0.7)
 		_award_skill_xp("fitness", 4.0)
 		quest_progress("gym_3")
 	else:
 		_gym_combo = 0
+		if on_bag:
+			human.gym_punch(0.3)  # golpe flojo, a destiempo
 		Sfx.play("click_soft", -4.0, 0.7)
 		hud.flash_gym_miss()
-		hud.say("Sigue la zona verde", 0.7)
-	hud.set_gym_cursor(u, _gym_reps, _gym_combo)
+		hud.say("Muy pronto" if _gym_phase < float(beat) * PI else "Muy tarde", 0.7)
+	hud.set_gym_cursor(0.5 + 0.48 * sin(_gym_phase), _gym_reps, _gym_combo)
 	hud.update_state(sim)
 
 
 func close_gym() -> void:
 	if mode != "gym":
 		return
-	if human.has_method("set_gym_prop"):
-		human.call("set_gym_prop", "")
 	human.set_action("")
+	house.set_gym_equipment("")
 	human.position = House.spot("patio")
+	human.set_yaw(0.0)
 	human.set_body_weight(sim.body_weight)
 	_sync_health()
 	_set_mode("main")
@@ -2138,6 +2453,7 @@ func _start_sofa_rest() -> void:
 	_set_mode("sofa")
 	human.position = Vector3(House.room_x("living") + 0.05, 0.0, House.BACK_Z + 1.1)
 	human.set_yaw(-0.15)
+	_halt_walk(-0.15)
 	human.sit_seat = 0.57
 	human.sit = 1.0
 	human.set_pose(Human.Pose.IDLE)
@@ -2159,8 +2475,9 @@ func close_sofa_rest() -> void:
 
 
 func _use_bath_mirror() -> void:
-	if busy or mode != "main" or human == null:
+	if busy or mode != "main" or human == null or Time.get_ticks_msec() < _groom_ready_ms:
 		return
+	_groom_ready_ms = Time.get_ticks_msec() + 1800
 	var mirror_pos := Vector3(House.room_x("bath") + 1.2, 0.0, House.BACK_Z + 0.026)
 	human.set_yaw(_yaw_to(mirror_pos))
 	_groom_seq += 1
@@ -2176,6 +2493,7 @@ func _use_bath_mirror() -> void:
 	if fx != null:
 		fx.burst_sparkles(human.head_global_position())
 	Sfx.play("click_soft", -2.0, 1.15)
+	quest_progress("mirror_1")
 	if hud != null:
 		hud.say("¡Lista para el día!" if human.gender == "f" else "¡Listo para el día!", 1.8)
 		hud.update_state(sim)
@@ -2195,6 +2513,7 @@ func open_stargaze() -> void:
 	# Acostado boca arriba sobre la manta del patio mirando hacia el cielo estrellado.
 	var bx := House.room_x("patio") - 0.85
 	human.set_pose(Human.Pose.IDLE)
+	human.lying = true  # conserva la postura: de pie, la marcha reescribe la rotación
 	human.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), Vector3(bx, 0.14, 1.72))
 	human.set_action("")
 	cam.follow_x = House.room_x("patio")
@@ -2205,6 +2524,7 @@ func open_stargaze() -> void:
 func close_stargaze() -> void:
 	if mode != "stargaze":
 		return
+	human.lying = false
 	human.transform = Transform3D(Basis.IDENTITY, House.spot("patio"))
 	human.set_yaw(0.0)
 	if _prev_time_of_day != time_of_day and precip == "clear":
@@ -2233,6 +2553,7 @@ func open_dance(style_id := "") -> void:
 	cam.set_shot("full")
 	human.position = House.spot("living")
 	human.set_yaw(0.0)
+	_halt_walk(0.0)
 	human.set_pose(Human.Pose.IDLE)
 	human.set_action("dance")
 	if style_id != "":
@@ -2265,13 +2586,15 @@ func _update_dance(delta: float) -> void:
 	_dance_coin_t += delta
 	house.set_dance_mode(true, _dance_t)
 	sim.add("fun", delta * 0.04)
-	sim.add("energy", -delta * 0.005)
+	sim.add("energy", -delta * 0.005 * (1.0 - sim.skill_perk("fitness")))
 	if _dance_coin_t >= 8.0:
 		_dance_coin_t = 0.0
 		var dcoin: int = _game_reward(1)
 		sim.coins += dcoin
 		fx.burst_sparkles(human.chest_global_position())
 		hud.say("¡Qué ritmo! +%d moneda%s" % [dcoin, "" if dcoin == 1 else "s"], 1.2)
+		_award_skill_xp("fitness", 2.0)
+		quest_progress("dance_3")
 
 
 func is_gym_unlocked() -> bool:
@@ -2320,7 +2643,7 @@ func _installed_apps() -> Array[String]:
 
 func _on_pc_app_installed(app_id: String) -> void:
 	var aid := app_id.strip_edges()
-	if aid == "":
+	if aid not in STORE_OPTIONAL_APPS or not CountriesConfig.app_enabled(sim.country_id, str(STORE_APP_KEYS.get(aid, aid))):
 		return
 	var apps: Array[String] = _installed_apps()
 	if aid not in apps:
@@ -2338,6 +2661,12 @@ func _sync_gym_unlock() -> void:
 		house.call("set_gym_unlocked", unlocked)
 	if hud and hud.has_method("set_gym_unlocked"):
 		hud.call("set_gym_unlocked", unlocked)
+
+
+## Muebles de la tienda: los comprados (también en partidas anteriores) se ven en casa.
+func _sync_shop_furniture() -> void:
+	if house:
+		house.set_shop_furniture(owned_items)
 
 
 func _sync_phone_unlock() -> void:
@@ -2459,6 +2788,12 @@ func buy_shop_item(item_id: String, price: int) -> void:
 	elif _is_phone_item(item_id):
 		_sync_phone_unlock()
 		hud.say("¡Celular activo en tu HUD!", 1.8)
+	elif item_id.begins_with("ropa_"):
+		Wardrobe.shop_owned = owned_items.duplicate()
+		hud.say("¡Comprado! Ya está en tu armario", 1.8)
+	elif house and house.has_shop_furniture(item_id):
+		_sync_shop_furniture()
+		hud.say("¡Comprado! Ya está colocado en casa", 1.8)
 	else:
 		hud.say("¡Comprado!", 1.4)
 	hud.pc_overlay.update_wallet(sim.coins, owned_items)
@@ -2471,6 +2806,11 @@ func _on_pc_coins(amount: int, msg: String) -> void:
 	if amount <= 0:
 		return
 	var paid: int = _game_reward(amount)
+	# Ventaja de Trabajo: las fracciones se acumulan para que también cuente en premios pequeños.
+	_work_carry += float(paid) * sim.skill_perk("work")
+	var extra: int = floori(_work_carry + 0.0001)
+	_work_carry = maxf(0.0, _work_carry - float(extra))
+	paid += extra
 	sim.coins += paid
 	sim.add("fun", 0.02)
 	hud.pc_overlay.update_wallet(sim.coins, owned_items)
@@ -2478,11 +2818,14 @@ func _on_pc_coins(amount: int, msg: String) -> void:
 		hud.say(msg if paid == amount else "%s (+$%d)" % [msg, paid], 1.3)
 	hud.update_state(sim)
 	_award_skill_xp("work", 3.0)
+	quest_progress("pc_2")
 	if not _complete_milestone("work_pc"):
 		save()
 
 
 func _on_pc_game(game_id: String) -> void:
+	if game_id != "gym" and not CountriesConfig.app_enabled(sim.country_id, "games"):
+		return
 	if game_id == "ball":
 		close_immersive()
 		do_action("play")
@@ -2750,6 +3093,8 @@ func _go_to_bed() -> void:
 
 func _lie_down() -> void:
 	busy = true
+	_bed_seq += 1
+	var seq := _bed_seq
 	_set_mode("sleep")
 	cam.follow_x = House.room_x("bedroom")
 	_bed_camera(0.0)
@@ -2758,6 +3103,8 @@ func _lie_down() -> void:
 		fx.burst_sparkles(human.chest_global_position())
 		human.wear_set("sleep")
 		await get_tree().create_timer(0.5).timeout
+		if seq != _bed_seq:
+			return
 	sim.asleep = true
 	# Fase 1: se sienta en el borde. Fase 2: se recuesta con la cabeza en la almohada.
 	human.set_pose(Human.Pose.IDLE)
@@ -2767,18 +3114,27 @@ func _lie_down() -> void:
 	_lie_goal = 1.0
 	await _until_lie(1.0)
 	await get_tree().create_timer(0.35).timeout
+	if seq != _bed_seq:
+		return  # la despertaron a medio acostarse: manda _wake
 	_lie_goal = 2.0
 	await _until_lie(2.0)
+	if seq != _bed_seq:
+		return
 	human.set_pose(Human.Pose.SLEEP)
 	# Fase 3: la manta sube poco a poco mientras se apaga la luz del dormitorio.
 	_start_sleep_lights()
 	_stop_sky_blend()
-	var tw := create_tween()
-	tw.tween_method(house.set_cover, house.cover(), 1.0, 2.4).set_trans(Tween.TRANS_SINE)
-	tw.parallel().tween_method(house.set_night, house.get_night(), 1.0, 3.0).set_trans(Tween.TRANS_SINE)
-	tw.parallel().tween_method(house.set_sleep_dim, 0.0, 1.0, 2.4).set_trans(Tween.TRANS_SINE)
-	await tw.finished
+	_cover_tw = create_tween()
+	_cover_tw.tween_method(house.set_cover, house.cover(), 1.0, 2.4).set_trans(Tween.TRANS_SINE)
+	_cover_tw.parallel().tween_method(house.set_night, house.get_night(), 1.0, 3.0).set_trans(Tween.TRANS_SINE)
+	_cover_tw.parallel().tween_method(house.set_sleep_dim, 0.0, 1.0, 2.4).set_trans(Tween.TRANS_SINE)
+	await _cover_tw.finished
+	if seq != _bed_seq:
+		return
 	busy = false
+	if not sim.asleep:
+		# Terminó de descansar mientras se tapaba (el aviso normal exige no estar ocupada).
+		_wake("¡Buenos días! Qué bien he dormido")
 
 
 func _until_lie(v: float) -> void:
@@ -2816,8 +3172,16 @@ func _enter_sleep(instant: bool) -> void:
 	cam.set_shot("sleep", true)
 
 
-## Despertar: secuencia inversa (destaparse con luz, sentarse, levantarse) sin saltos.
+## Despertar: secuencia inversa (destaparse con luz, sentarse, levantarse) sin saltos. Vale
+## también a medio acostarse o taparse (p. ej. al volver a la app): parte de como esté.
 func _wake(msg: String) -> void:
+	if _waking:
+		return
+	_waking = true
+	_bed_seq += 1
+	if _cover_tw:
+		_cover_tw.kill()
+		_cover_tw = null
 	busy = true
 	sim.asleep = false
 	fx.show_zzz(Vector3.ZERO, false)
@@ -2827,15 +3191,19 @@ func _wake(msg: String) -> void:
 	_day_cycle_t = 180.0
 	house.set_dusk(0.0)
 	hud.set_weather(weather_kind())
+	# La penumbra sube a la par que la manta: a medio tapar, ambas valen lo mismo.
+	var covered := house.cover()
 	var tw := create_tween()
-	tw.tween_method(house.set_cover, house.cover(), 0.0, 1.6).set_trans(Tween.TRANS_SINE)
+	tw.tween_method(house.set_cover, covered, 0.0, 1.6).set_trans(Tween.TRANS_SINE)
 	tw.parallel().tween_method(house.set_night, house.get_night(), 0.0, 2.0).set_trans(Tween.TRANS_SINE)
-	tw.parallel().tween_method(house.set_sleep_dim, 1.0, 0.0, 1.8).set_trans(Tween.TRANS_SINE)
-	await tw.finished
+	tw.parallel().tween_method(house.set_sleep_dim, covered, 0.0, 1.8).set_trans(Tween.TRANS_SINE)
+	if covered > 0.0:
+		await tw.finished
 	human.set_pose(Human.Pose.IDLE)
-	_lie_goal = 1.0
-	await _until_lie(1.0)
-	await get_tree().create_timer(0.3).timeout
+	if _lie > 1.0:
+		_lie_goal = 1.0
+		await _until_lie(1.0)
+		await get_tree().create_timer(0.3).timeout
 	_lie_goal = 0.0
 	while human.lying:
 		await get_tree().process_frame
@@ -2844,6 +3212,7 @@ func _wake(msg: String) -> void:
 		fx.burst_sparkles(human.chest_global_position())
 		human.wear_set(_awake_set)
 	busy = false
+	_waking = false
 	_set_mode("main")
 	hud.say(msg)
 	walk_path(_pts(House.spot("bedroom")), 0.0)
@@ -3330,39 +3699,41 @@ func shove(from: Vector2, swipe: Vector2) -> void:
 	hud.say("¡Eh, sin empujar!", 1.2)
 
 
+## Punto del cuerpo bajo el dedo: el de sus colisionadores o, si el gesto empieza justo al lado,
+## el del plano del personaje.
 func _screen_to_body(pos: Vector2) -> Vector3:
+	var body_point := body_hit(pos)
+	if not body_point.is_empty():
+		return body_point["point"]
 	var origin := cam.project_ray_origin(pos)
 	var dir := cam.project_ray_normal(pos)
 	var hit: Variant = Plane(Vector3.BACK, human.global_position.z + 0.1).intersects_ray(origin, dir)
 	return hit if hit != null else human.chest_global_position()
 
 
+## Encuadra todos los planos con la franja libre nominal del HUD: no depende del modo, de los
+## paneles abiertos ni de si las barras ya están colocadas, así que la distancia es siempre la
+## misma en los cinco cuartos y al volver de cualquier acción.
 func _fit_camera() -> void:
-	# Esperar a que los contenedores del HUD calculen su tamaño.
-	await get_tree().process_frame
-	if hud and hud.action_bar and hud.action_bar.visible and hud.action_bar.get_global_rect().position.y <= 1.0:
-		await get_tree().process_frame
-	if mode == "intro" or mode == "origin":
-		return  # sin barras visibles; se encuadra al terminar la bienvenida
 	if mode == "wardrobe":
-		_define_wardrobe_shots()
+		# El panel del armario se mide ya colocado.
+		await get_tree().process_frame
+		if mode == "wardrobe":
+			_define_wardrobe_shots()
 		return
+	if hud == null or hud.overlay_canvas():
+		return  # sin barras visibles (hospital, PC, TV…); se encuadra al salir
 	var h := get_viewport().get_visible_rect().size.y
 	if h <= 1.0:
 		return
-	var bottom := h * 0.72
-	if hud.action_bar and hud.action_bar.visible:
-		var ab_y := hud.action_bar.get_global_rect().position.y
-		if ab_y > h * 0.35:
-			bottom = ab_y
-	if hud.room_bar and hud.room_bar.visible:
-		var rb_y := hud.room_bar.get_global_rect().position.y
-		if rb_y > h * 0.35:
-			bottom = minf(bottom, rb_y)
-	var top_frac := clampf(hud.top_ui_bottom() / h + 0.025, 0.05, 0.35)
-	var bottom_frac := clampf(bottom / h - 0.01, top_frac + 0.3, 0.96)
+	var zone := hud.free_zone("main") / h
+	var top_frac := clampf(zone.x + 0.01, 0.05, 0.35)
+	var bottom_frac := clampf(zone.y - 0.005, top_frac + 0.3, 0.96)
 	var head_top := _stand_head_y + 0.16
 	cam.fit_full(top_frac, bottom_frac, head_top)
+	for shot_name: String in CameraRig.ACTION_KEEP:
+		var az := hud.free_zone(str(CameraRig.ACTION_KEEP[shot_name]["mode"])) / h
+		cam.fit_action(shot_name, az.x + 0.01, az.y - 0.005, head_top)
 	print("PULSE_DEBUG fit_full top=%.3f bottom=%.3f head_top=%.2f pos=%s" % [top_frac, bottom_frac, head_top, cam.shots["full"]["pos"]])
 
 
@@ -3532,6 +3903,8 @@ func toggle_decor_placed(decor_id: String) -> bool:
 
 
 func _on_pc_decor_action(op: String, decor_id: String) -> void:
+	if not CountriesConfig.app_enabled(sim.country_id, "shop"):
+		return
 	if op == "buy":
 		buy_decor(decor_id)
 	elif op == "toggle":
