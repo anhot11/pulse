@@ -34,3 +34,7 @@ game/assets/characters/*.import
 game/assets/gen/
 assets_raw/*
 !assets_raw/README.md
+# Generado por Godot al importar (se recrea solo; los .import de iconos y fuentes sí se versionan)
+game/assets/**/*.import
+game/assets/props/*.png
+game/assets/props/*.jpg

@@ -6,7 +6,7 @@ Guía de convenciones, arquitectura y flujo de trabajo para continuar desarrolla
 - Repositorio oficial: `https://github.com/anhot11/pulse` (cuenta **`anhot11`**).
 - Autor de commits: `hot11 <328625378+anhot11@users.noreply.github.com>`.
 - **No subir secretos ni credenciales:** nunca incluir `config.json` reales, tokens de GitHub, `relay_secret`, keystores privados ni `CLAUDE.local.md` (con rutas locales de VPS).
-- **No subir artefactos temporales de Godot:** no commitear `.godot/`, `*.import` ni `*.uid` generados al correr `--headless --import`.
+- **Archivos de Godot:** versionar los `*.uid` de scripts/shaders y los `*.import` de iconos y fuentes junto a su archivo de origen (así lo recomienda Godot); nunca commitear `.godot/`, `game/assets/gen/` ni los `*.import` y texturas extraídas dentro de `game/assets/` (ya están en `.gitignore`).
 - **Releases limpias:** al empujar una etiqueta `v*` junto con `main`, se lanzan dos workflows; cancela el run duplicado de `main` para ahorrar minutos de CI y publica el APK solo tras validar el autotest.
 
 ## 2. Reglas técnicas obligatorias (Godot 4.7.2 + Android)
@@ -44,6 +44,6 @@ Guía de convenciones, arquitectura y flujo de trabajo para continuar desarrolla
 ## 5. Checklist antes de cada release
 1. Ejecutar `tools/ci/check_local.sh` (`fail=0` y `test_biosim.gd: OK`).
 2. Ejecutar `python3 -m py_compile tools/gen/synth_sfx.py` y `git diff --check`.
-3. Verificar que `game/export_presets.cfg` incrementa `version/code` y `version/name` en ambos presets Android.
+3. Verificar que `game/export_presets.cfg` incrementa `version/code` y `version/name` en ambos presets Android, y que `config/version` de `game/project.godot` coincide.
 4. Revisar en las capturas de CI (`capturas-escritorio`) que `report.json` tenga `ok: true`, `errors: 0`, `sound: 46` y cero artefactos visuales en los 3 personajes.
 5. Instalar y probar el APK en Android real (`tools/device/pulse-device`) antes de publicar la etiqueta/release.

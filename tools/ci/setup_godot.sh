@@ -16,7 +16,11 @@ if [ "${WITH_TEMPLATES:-1}" = 1 ]; then
   ls -la "$TDIR"
 fi
 mkdir -p /tmp/godot
-unzip -q -o "$CACHE/$EDITOR_ZIP" -d /tmp/godot
+if command -v unzip >/dev/null; then
+  unzip -q -o "$CACHE/$EDITOR_ZIP" -d /tmp/godot
+else
+  python3 -m zipfile -e "$CACHE/$EDITOR_ZIP" /tmp/godot
+fi
 GODOT="/tmp/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
 chmod +x "$GODOT"
 "$GODOT" --version

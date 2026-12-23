@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-    paths-ignore: ["docs/**", "README.md", "tools/blender/**"]
+    paths-ignore: ["docs/**", "README.md", "PROJECT_RULES.md", "tools/blender/**"]
   workflow_dispatch:
 
 concurrency:

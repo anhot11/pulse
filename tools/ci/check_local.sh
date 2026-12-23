@@ -4,6 +4,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 GODOT="${GODOT:-/tmp/godot/Godot_v4.7.2-stable_linux.x86_64}"
+# /tmp se vacía al reiniciar: se acepta también una copia persistente.
+[ -x "$GODOT" ] || GODOT="$HOME/.local/bin/godot-4.7.2"
 
 if [ ! -x "$GODOT" ]; then
   echo "Godot no encontrado en $GODOT. Define GODOT=/ruta/al/binario o usa tools/ci/setup_godot.sh." >&2

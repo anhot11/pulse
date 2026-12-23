@@ -37,7 +37,10 @@ shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_disabled, shadows_disabled, unshaded;
 uniform float strength = 0.0;
 vec2 hash2(float n) {
-	return fract(sin(vec2(n * 12.989, n * 78.233)) * 437.585);
+	// Hash aritmético: fract(sin(x) * k) pierde precisión en Mali.
+	vec3 p3 = fract(vec3(n) * vec3(0.1031, 0.1030, 0.0973));
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.xx + p3.yz) * p3.zy);
 }
 void fragment() {
 	vec2 p = (UV - 0.5) * 2.0;
