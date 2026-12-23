@@ -290,6 +290,7 @@ func _bind(root: Node) -> void:
 	if teeth:
 		var tb := teeth.mesh.get_aabb()
 		_mouth_rest = Vector3(0, tb.get_center().y + 0.008, tb.end.z + 0.008)
+	_build_dumbbells()
 
 
 ## Los zapatos de MakeHuman traen un tubo de tela gris hasta media espinilla (unos 21 cm)
@@ -774,23 +775,71 @@ func set_pose(p: Pose) -> void:
 	pose = p
 	if p != Pose.BATH and action in ["rub", "rinse", "dry"]:
 		action = ""
+	if p in [Pose.SLEEP, Pose.BATH, Pose.EAT]:
+		_grooming = false
+		if _gym_prop != "":
+			set_gym_prop("")
 
 
 var dance_style := "pop"
 var dance_bpm := 120.0
 var dance_t := 0.0
+var gym_style := "workout"
+var _gym_prop := ""
+var _dumbbells: Array[Node3D] = []
+var _grooming := false
 var _active_clip_path := ""
 var _clip_active := false
 var _gesture_left := 0.0
 
 func set_action(a: String) -> void:
 	action = a
+	if a != "":
+		_grooming = false
 	if a == "dance":
 		dance_t = 0.0
 	elif a != "workout" and a != "gesture":
 		_active_clip_path = ""
 		_clip_active = false
 		_gesture_left = 0.0
+	if a != "workout":
+		gym_style = "workout"
+		if _gym_prop != "":
+			set_gym_prop("")
+
+
+func set_gym_style(style_id: String) -> void:
+	var s := style_id if style_id in ["curl", "squat", "pullup", "bag", "workout"] else "workout"
+	gym_style = s
+	_grooming = false
+	_active_clip_path = ""
+	_clip_active = false
+	_gesture_left = 0.0
+	action = "workout"
+	dance_t = 0.0
+	set_gym_prop("dumbbells" if s == "curl" else "")
+
+
+func set_gym_prop(prop: String) -> void:
+	_gym_prop = prop
+	var show_db := prop == "dumbbells"
+	if show_db and _dumbbells.is_empty() and skeleton != null:
+		_build_dumbbells()
+	for n: Node3D in _dumbbells:
+		if is_instance_valid(n):
+			n.visible = show_db
+
+
+func set_grooming(on: bool) -> void:
+	_grooming = on
+
+
+func set_sitting(on: bool, seat_h := 0.46) -> void:
+	if on:
+		sit_seat = seat_h
+		sit = 1.0
+	else:
+		sit = 0.0
 
 
 func play_gesture(id: String) -> float:
@@ -807,10 +856,17 @@ func play_gesture(id: String) -> float:
 
 
 func set_dance_style(id: String) -> void:
+	if id in ["curl", "squat", "pullup", "bag"]:
+		set_gym_style(id)
+		return
 	var d := DanceLibrary.find(id)
 	dance_style = str(d.get("id", "pop"))
 	dance_bpm = float(d.get("bpm", 120.0))
 	dance_t = 0.0
+	if id == "workout":
+		gym_style = "workout"
+		if _gym_prop != "":
+			set_gym_prop("")
 	_active_clip_path = str(d.get("path", "")) if str(d.get("kind", "proc")) == "clip" else ""
 	_clip_active = _active_clip_path != ""
 
@@ -1299,6 +1355,91 @@ func food_grip() -> Node3D:
 		var inv := hb.basis.inverse().orthonormalized()
 		_food_grip.transform = Transform3D(inv * Basis(_hold_q), hb.affine_inverse() * (hb.origin + _grip_off))
 	return _food_grip
+
+
+## Construye el par de mancuernas físicas (barra cromada + discos mate oscuros/coral)
+## ancladas a ambas manos; permanecen ocultas fuera de ejercicios con mancuernas.
+func _build_dumbbells() -> void:
+	if not _dumbbells.is_empty() or skeleton == null:
+		return
+	var chrome := StandardMaterial3D.new()
+	chrome.albedo_color = Color("cfd6de")
+	chrome.metallic = 0.9
+	chrome.roughness = 0.2
+	var plate_dark := StandardMaterial3D.new()
+	plate_dark.albedo_color = Color("2c313a")
+	plate_dark.metallic = 0.25
+	plate_dark.roughness = 0.68
+	var plate_coral := StandardMaterial3D.new()
+	plate_coral.albedo_color = Color("e06a4a")
+	plate_coral.metallic = 0.22
+	plate_coral.roughness = 0.45
+	var bar_mesh := CylinderMesh.new()
+	bar_mesh.top_radius = 0.013
+	bar_mesh.bottom_radius = 0.013
+	bar_mesh.height = 0.21
+	bar_mesh.radial_segments = 12
+	var inner_mesh := CylinderMesh.new()
+	inner_mesh.top_radius = 0.044
+	inner_mesh.bottom_radius = 0.044
+	inner_mesh.height = 0.026
+	inner_mesh.radial_segments = 16
+	var outer_mesh := CylinderMesh.new()
+	outer_mesh.top_radius = 0.038
+	outer_mesh.bottom_radius = 0.038
+	outer_mesh.height = 0.020
+	outer_mesh.radial_segments = 16
+	for side: String in ["l", "r"]:
+		var hand_name := "hand_" + side
+		if not _has(hand_name):
+			continue
+		var attach := BoneAttachment3D.new()
+		attach.name = "DumbbellAttach_" + side
+		attach.bone_name = hand_name
+		skeleton.add_child(attach)
+		var hb := skeleton.get_bone_global_rest(_bones[hand_name])
+		var hand_origin := hb.origin
+		var d := _ro("middle_01_" + side) - hand_origin if _has("middle_01_" + side) else -_up * 0.08
+		var across := _fwd
+		if _has("index_01_" + side) and _has("pinky_01_" + side):
+			across = _ro("index_01_" + side) - _ro("pinky_01_" + side)
+		if across.length_squared() < 1e-6:
+			across = _fwd
+		var axis := across.normalized()
+		var palm := axis.cross(d)
+		if palm.length_squared() < 1e-6:
+			palm = _left if side == "r" else -_left
+		else:
+			palm = palm.normalized()
+		var grip_rest := hand_origin + d * 0.65 + palm * 0.018
+		var inv := hb.basis.inverse().orthonormalized()
+		var local_y := (inv * axis).normalized()
+		var ref := (inv * d).normalized()
+		if absf(local_y.dot(ref)) > 0.95:
+			ref = Vector3.RIGHT if absf(local_y.x) < 0.8 else Vector3.FORWARD
+		var local_x := local_y.cross(ref).normalized()
+		var local_z := local_x.cross(local_y).normalized()
+		var holder := Node3D.new()
+		holder.name = "Dumbbell_" + side
+		holder.transform = Transform3D(Basis(local_x, local_y, local_z), hb.affine_inverse() * grip_rest)
+		holder.visible = _gym_prop == "dumbbells"
+		attach.add_child(holder)
+		var bar := MeshInstance3D.new()
+		bar.mesh = bar_mesh
+		bar.material_override = chrome
+		holder.add_child(bar)
+		for ey: float in [-1.0, 1.0]:
+			var inner := MeshInstance3D.new()
+			inner.mesh = inner_mesh
+			inner.material_override = plate_dark
+			inner.position = Vector3(0.0, ey * 0.068, 0.0)
+			holder.add_child(inner)
+			var outer := MeshInstance3D.new()
+			outer.mesh = outer_mesh
+			outer.material_override = plate_coral
+			outer.position = Vector3(0.0, ey * 0.090, 0.0)
+			holder.add_child(outer)
+		_dumbbells.append(holder)
 
 
 ## Punto de bocado de la comida respecto al hueso de la mano (espacio del esqueleto con
@@ -1996,12 +2137,46 @@ func _update_skeleton(delta: float) -> void:
 			_add(own, "pelvis", Quaternion(_fwd, sway * 0.6) * Quaternion(_up, twist * 0.7))
 			_add(own, "spine_03", Quaternion(_fwd, -sway * 0.55) * Quaternion(_up, -twist * 0.85))
 	elif action == "workout":
-		# Sentadilla rítmica y ligera inclinación de pecho al ejercitar.
 		dance_t += delta
 		if not _clip_active:
-			var sq := absf(sin(_t * 2.8))
-			_pelvis_off -= _up * (sq * 0.08)
-			_add(own, "spine_03", Quaternion(_left, sq * 0.08))
+			match gym_style:
+				"curl":
+					var curl_ph := _t * 3.2
+					_pelvis_off -= _up * 0.025
+					_add(own, "spine_02", Quaternion(_left, -0.04 + absf(sin(curl_ph)) * 0.03))
+					_add(own, "spine_03", Quaternion(_up, sin(curl_ph) * 0.03))
+				"squat":
+					var sq_raw := 0.5 - 0.5 * cos(_t * 2.1)
+					var sq_depth := sq_raw * sq_raw * (3.0 - 2.0 * sq_raw)
+					_pelvis_off += -_up * (sq_depth * 0.30) - _fwd * (sq_depth * 0.14)
+					_add(own, "pelvis", Quaternion(_left, sq_depth * 0.18))
+					_add(own, "spine_01", Quaternion(_left, sq_depth * 0.14))
+					_add(own, "spine_02", Quaternion(_left, sq_depth * 0.08))
+					_add(own, "spine_03", Quaternion(_left, -sq_depth * 0.06))
+				"pullup":
+					var pu_raw := 0.5 - 0.5 * cos(_t * 2.2)
+					var pu_pull := pu_raw * pu_raw * (3.0 - 2.0 * pu_raw)
+					_pelvis_off += _up * (0.04 + pu_pull * 0.34)
+					_add(own, "spine_01", Quaternion(_left, -0.06 * pu_pull))
+					_add(own, "spine_03", Quaternion(_left, -0.08 * pu_pull))
+					for cs: String in ["l", "r"]:
+						var cs_s := 1.0 if cs == "l" else -1.0
+						_add(own, "clavicle_" + cs, Quaternion(_fwd, cs_s * (0.14 - 0.10 * pu_pull)))
+				"bag":
+					var bx_ph := _t * 5.2
+					var punch_l := pow(maxf(0.0, sin(bx_ph)), 2.4)
+					var punch_r := pow(maxf(0.0, sin(bx_ph + PI)), 2.4)
+					var twist := (punch_r - punch_l) * 0.26
+					var bob := absf(sin(bx_ph * 0.5)) * 0.032
+					_pelvis_off += -_up * (0.035 + bob) + _fwd * ((punch_l + punch_r) * 0.025)
+					_add(own, "pelvis", Quaternion(_up, -0.22 + twist * 0.45))
+					_add(own, "spine_01", Quaternion(_left, 0.08) * Quaternion(_up, twist * 0.35))
+					_add(own, "spine_03", Quaternion(_left, 0.08) * Quaternion(_up, twist * 0.65))
+				_:
+					# Sentadilla rítmica y ligera inclinación de pecho al ejercitar.
+					var sq := absf(sin(_t * 2.8))
+					_pelvis_off -= _up * (sq * 0.08)
+					_add(own, "spine_03", Quaternion(_left, sq * 0.08))
 	elif action == "gesture":
 		dance_t += delta
 		_gesture_left -= delta
@@ -2031,6 +2206,11 @@ func _update_skeleton(delta: float) -> void:
 		want = (_fwd + _left * sin(_t * 0.37) * 0.16 + _up * sin(_t * 0.23) * 0.06).normalized()
 	if action == "rinse":
 		want = (_fwd * 0.6 + _up * 0.8).normalized()
+	elif action == "workout" and not _clip_active:
+		if gym_style == "pullup":
+			want = (_fwd * 0.85 + _up * 0.52).normalized()
+		elif gym_style == "bag":
+			want = (_fwd + _up * 0.05).normalized()
 	elif action == "dance":
 		var db := dance_t * (dance_bpm / 60.0) * TAU
 		want = (_fwd + _left * sin(db * 0.5) * 0.18 + _up * absf(sin(db * 0.5)) * 0.1).normalized()
@@ -2046,6 +2226,10 @@ func _update_skeleton(delta: float) -> void:
 	var head_rot := Quaternion(_up, yaw) * Quaternion(_left, -pitch + nod)
 	_add(own, "neck_01", Quaternion().slerp(head_rot, 0.35))
 	_add(own, "head", Quaternion().slerp(head_rot, 0.65))
+	if _grooming and not sleeping:
+		var gt := _t * 1.4
+		_add(own, "neck_01", Quaternion(_left, 0.04) * Quaternion(_fwd, sin(gt) * 0.08))
+		_add(own, "head", Quaternion(_fwd, sin(gt * 0.9 + 0.5) * 0.14) * Quaternion(_up, sin(gt * 0.6) * 0.16))
 	var hre := _react_env()
 	if hre > 0.0 and not sleeping:
 		var hs := 1.0 if _react_side == "l" else -1.0
@@ -2668,6 +2852,10 @@ func _wrist_goal(side: String) -> Vector3:
 		var rg := _react_wrist(side, sh, L, s, head)
 		if rg != Vector3.INF:
 			return rg
+	if _grooming and action == "" and pose != Pose.SLEEP and _eat_t < 0.0:
+		if side == "r":
+			return head + _left * -0.14 + _up * (0.02 + sin(_t * 2.2) * 0.04) + _fwd * 0.09
+		return sh + _frame(side, Vector3(0.24, -0.58, 0.30) * L)
 	match action:
 		"rub":
 			# Enjabona en círculos la mano del lado del punto frotado (así el antebrazo
@@ -2718,9 +2906,29 @@ func _wrist_goal(side: String) -> Vector3:
 		"workout":
 			if _clip_active:
 				return sh + _frame(side, Vector3(0.24, -0.82, 0.1) * L)
-			# Press / curl alterno de brazos en el gym del patio.
-			var p := sin(_t * 4.4 + (0.0 if side == "l" else PI))
-			return sh + _frame(side, Vector3(0.3, 0.1 + p * 0.72, 0.34) * L)
+			match gym_style:
+				"curl":
+					var ph_c := _t * 3.2 + (0.0 if side == "l" else PI)
+					var c_raw := 0.5 - 0.5 * cos(ph_c)
+					var c := c_raw * c_raw * (3.0 - 2.0 * c_raw)
+					return sh + _frame(side, Vector3(0.24 - c * 0.04, -0.62 + c * 0.58, 0.24 + sin(c * PI) * 0.24) * L)
+				"squat":
+					var sq_d := 0.5 - 0.5 * cos(_t * 2.1)
+					return sh + _frame(side, Vector3(0.46, 0.08 - sq_d * 0.04, 0.12 + sq_d * 0.08) * L)
+				"pullup":
+					var pu_raw := 0.5 - 0.5 * cos(_t * 2.2)
+					var pu := pu_raw * pu_raw * (3.0 - 2.0 * pu_raw)
+					return sh + _frame(side, Vector3(0.42 + pu * 0.06, 0.90 - pu * 0.64, 0.08 + pu * 0.08) * L)
+				"bag":
+					var bx_ph := _t * 5.2 + (0.0 if side == "l" else PI)
+					var punch := pow(maxf(0.0, sin(bx_ph)), 2.4)
+					var guard := Vector3(0.24, -0.02, 0.38)
+					var ext := Vector3(0.08, 0.06, 0.94)
+					return sh + _frame(side, guard.lerp(ext, punch) * L)
+				_:
+					# Press / curl alterno de brazos en el gym del patio.
+					var p := sin(_t * 4.4 + (0.0 if side == "l" else PI))
+					return sh + _frame(side, Vector3(0.3, 0.1 + p * 0.72, 0.34) * L)
 		"gesture":
 			return sh + _frame(side, Vector3(0.24, -0.82, 0.1) * L)
 		"type":
@@ -2794,7 +3002,9 @@ func _update_arms(own: Dictionary, delta: float) -> void:
 		var cur: Vector3 = _wrist.get(side, goal)
 		var vel: Vector3 = _wrist_vel.get(side, Vector3.ZERO)
 		var omega := 14.0 if _reach_t > 0.0 else 8.5
-		if react_zone == "spank" and _spank_mood != "tired":
+		if action == "workout" and not _clip_active and gym_style == "bag":
+			omega = 16.0
+		elif react_zone == "spank" and _spank_mood != "tired":
 			omega = 11.0
 		# Subpasos: estable y con la misma velocidad aunque el móvil vaya a pocos FPS.
 		var left := minf(delta, 0.5)
@@ -2877,6 +3087,16 @@ func _arm_pole(side: String, target: Vector3) -> Vector3:
 	if _eat_t >= 0.0 and side == "r":
 		# Comiendo: codo fuera y abajo, sin abrirse en alto (no hace de ala).
 		return _left * s * 0.6 - _up * 0.8 - _fwd * 0.05
+	if action == "workout" and not _clip_active:
+		match gym_style:
+			"curl":
+				return _left * s * 0.35 - _up * 0.90 - _fwd * 0.20
+			"squat":
+				return _left * s * 0.55 - _up * 0.82 - _fwd * 0.12
+			"pullup":
+				return _left * s * 0.85 - _up * 0.45 + _fwd * 0.10
+			"bag":
+				return _left * s * 0.42 - _up * 0.86 - _fwd * 0.24
 	var front := smoothstep(0.06, 0.24, v.dot(_fwd))
 	var high := smoothstep(-0.3, 0.0, v.dot(_up))
 	var back_pole := -_fwd * 0.8 + _left * s * 0.45 - _up * 0.2
@@ -2977,6 +3197,11 @@ func _update_legs(own: Dictionary) -> void:
 	var fatigue := _fatigue_amount()
 	var cur_stride := lerpf(STRIDE, RUN_STRIDE, r) * lerpf(1.0, 0.88, fatigue)
 	var stance_w := lerpf(0.018, 0.006, fem)
+	var gym_mode := gym_style if (action == "workout" and not _clip_active) else ""
+	if gym_mode == "squat":
+		stance_w += 0.09
+	elif gym_mode == "bag":
+		stance_w += 0.05
 	for side: String in ["l", "r"]:
 		if not (_has("thigh_" + side) and _has("calf_" + side) and _has("foot_" + side)):
 			continue
@@ -2991,6 +3216,8 @@ func _update_legs(own: Dictionary) -> void:
 		target += _up * lerpf(walk_lift, run_lift, r) * w - _fwd * (kick_tuck * w)
 		# Anchura de apoyo natural (sutilmente más estrecha en silueta femenina).
 		target += _left * (stance_w if side == "l" else -stance_w)
+		if gym_mode == "bag":
+			target += _fwd * (0.11 if side == "l" else -0.11)
 		if react_zone == "leg" and side == _react_side:
 			# Le tocan la pierna: levanta un poco la rodilla.
 			var re := _react_env()
@@ -3003,6 +3230,11 @@ func _update_legs(own: Dictionary) -> void:
 		var walk_roll := 0.36 * _vm_bump(ph, PI * 0.94, 5.8) - 0.25 * _vm_bump(ph, PI * 1.97, 5.0)
 		var run_roll := 0.58 * _vm_bump(ph, PI * 0.92, 5.2) - 0.14 * _vm_bump(ph, PI * 1.95, 5.0)
 		var roll := w * lerpf(walk_roll, run_roll, r) * lerpf(1.0, 0.72, fatigue)
+		if gym_mode == "pullup":
+			var pu_raw := 0.5 - 0.5 * cos(_t * 2.2)
+			var pu_pull := pu_raw * pu_raw * (3.0 - 2.0 * pu_raw)
+			target += _up * (0.12 + pu_pull * 0.34) - _fwd * (0.14 + pu_pull * 0.08)
+			roll = 0.35
 		if react_zone == "spank":
 			# Respingo: talones arriba (de puntillas) y, en lo alto, los pies se despegan.
 			var hop := maxf(0.0, _spank_hop())
@@ -3017,7 +3249,7 @@ func _update_legs(own: Dictionary) -> void:
 					pivot = ball
 			var r_vec := foot_rest - pivot
 			target += Quaternion(_left, roll) * r_vec - r_vec
-		var pole_lat := lerpf(0.12, 0.08, r)
+		var pole_lat := 0.28 if gym_mode == "squat" else lerpf(0.12, 0.08, r)
 		var pole := _fwd + _left * (pole_lat if side == "l" else -pole_lat)
 		_two_bone(own, "thigh_" + side, "calf_" + side, "foot_" + side, target, pole, Vector3.ZERO, 0.0, 0.998)
 		_fk(own, _pelvis_off)

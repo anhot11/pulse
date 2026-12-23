@@ -150,6 +150,7 @@ func _run() -> void:
 	await _check_landscape()
 	await _check_edge_walk()
 	await _check_direct_3d_hits()
+	await _check_v017()
 	main._place_in("living")
 	await _wait(0.6)
 
@@ -1249,7 +1250,9 @@ func _check_direct_3d_hits() -> void:
 	await _wait(0.4)
 	var cx: float = House.room_x("living")
 	var info := {}
-	# 1. PC directa en 3D.
+	# 1. PC directa en 3D (encuadre unificado living_wide == full: paneo en 9:16).
+	main.cam.set_follow_x(cx + 0.9)
+	await _wait(0.25)
 	var pc_pos := Vector3(cx + 1.48, 1.0, House.BACK_Z + 0.23)
 	var pc_sp: Vector2 = main.cam.unproject_position(pc_pos)
 	main.tap(pc_sp)
@@ -1260,7 +1263,9 @@ func _check_direct_3d_hits() -> void:
 	else:
 		main.close_immersive()
 	await _wait(0.2)
-	# 2. TV directa en 3D.
+	# 2. TV directa en 3D (paneo izquierdo para incluir TV y corneta en 9:16).
+	main.cam.set_follow_x(cx - 0.9)
+	await _wait(0.25)
 	var tv_pos := Vector3(cx - 1.12, 0.8, House.BACK_Z + 0.23)
 	var tv_sp: Vector2 = main.cam.unproject_position(tv_pos)
 	main.tap(tv_sp)
@@ -1275,6 +1280,8 @@ func _check_direct_3d_hits() -> void:
 	var has_sp_hit: bool = main.house.has_method("speaker_hit")
 	info["has_speaker_hit"] = has_sp_hit
 	if has_sp_hit:
+		main.cam.set_follow_x(cx - 0.9)
+		await _wait(0.25)
 		var sp_world := Vector3(cx - 1.48, 0.34, House.BACK_Z + 0.62)
 		if main.house.get("speaker_node") != null:
 			sp_world = (main.house.speaker_node as Node3D).global_position + Vector3(0.0, 0.23, 0.0)
@@ -1293,6 +1300,8 @@ func _check_direct_3d_hits() -> void:
 	info["dance_toggle_off"] = main.mode
 	if main.mode != "main":
 		_fail("_start_dance no sale de modo baile al volver a activar (mode=%s)" % main.mode)
+	main.cam.set_follow_x(cx)
+	await _wait(0.25)
 	# 4. Pelota del Patio (patio_ball_hit / set_patio_ball_visible).
 	main._place_in("patio")
 	await _wait(0.35)
@@ -1322,6 +1331,214 @@ func _check_direct_3d_hits() -> void:
 		_fail("al terminar de jugar no vuelve a mostrarse la pelota decorativa del patio")
 	main.sim.needs["energy"] = energy_saved
 	_metrics["direct_3d"] = info
+
+
+## Helper: lee si todos los nodos registrados para un adorno están visibles.
+func _decor_visible_state(decor_id: String) -> Dictionary:
+	var raw_nodes: Variant = main.house.get("_decor_nodes")
+	var found := false
+	var any_vis := false
+	var all_vis := true
+	if raw_nodes is Dictionary:
+		var entry: Variant = (raw_nodes as Dictionary).get(decor_id, null)
+		var nodes: Array = []
+		if entry is Array:
+			nodes = entry as Array
+		elif entry is Node3D:
+			nodes = [entry]
+		for n: Variant in nodes:
+			if n is Node3D:
+				found = true
+				var vis: bool = (n as Node3D).visible
+				any_vis = any_vis or vis
+				all_vis = all_vis and vis
+	return {"found": found, "any": any_vis, "all": found and all_vis}
+
+
+## Verificaciones v0.17.0: luces nocturnas por cuarto, decoración limpia,
+## hits de muebles/saco de boxeo y habilidades/objetivos.
+func _check_v017() -> void:
+	main._place_in("living")
+	var cx: float = House.room_x("living")
+	main.cam.set_follow_x(cx)
+	await _wait(0.35)
+
+	# 1. Iluminación nocturna en los 5 cuartos + interruptor + dormir solo apaga dormitorio.
+	var prev_tod: String = str(main.time_of_day)
+	var saved_lights: Dictionary = (main.room_lights as Dictionary).duplicate()
+	var lights_all_on := true
+	var lights_before := {}
+	for rid: String in House.ROOMS:
+		var on: bool = main.house.is_room_light_on(rid)
+		lights_before[rid] = on
+		if not on:
+			lights_all_on = false
+	if not lights_all_on:
+		_fail("las luces de los 5 cuartos no inician encendidas (%s)" % str(lights_before))
+	main.set_weather_state("night")
+	await _wait(0.45)
+	await _shot("24_noche_luces")
+	var sw_off_ret: bool = main.toggle_room_light("living")
+	var sw_off_state: bool = main.house.is_room_light_on("living")
+	var sw_on_ret: bool = main.toggle_room_light("living")
+	var sw_on_state: bool = main.house.is_room_light_on("living")
+	if sw_off_ret or sw_off_state:
+		_fail("toggle_room_light('living') no apaga la luz de la Sala (ret=%s, state=%s)" % [str(sw_off_ret), str(sw_off_state)])
+	if not sw_on_ret or not sw_on_state:
+		_fail("toggle_room_light('living') no vuelve a encender la luz de la Sala (ret=%s, state=%s)" % [str(sw_on_ret), str(sw_on_state)])
+	main._start_sleep_lights()
+	var bed_sleep_on: bool = main.house.is_room_light_on("bedroom")
+	var living_sleep_on: bool = main.house.is_room_light_on("living")
+	var others_sleep_on: bool = main.house.is_room_light_on("bath") and main.house.is_room_light_on("kitchen") and main.house.is_room_light_on("patio")
+	if bed_sleep_on:
+		_fail("dormir no apaga la luz del dormitorio")
+	if not living_sleep_on or not others_sleep_on:
+		_fail("dormir debe apagar SOLO dormitorio (living=%s, otros=%s)" % [str(living_sleep_on), str(others_sleep_on)])
+	main._end_sleep_lights()
+	var bed_wake_on: bool = main.house.is_room_light_on("bedroom")
+	if not bed_wake_on:
+		_fail("al despertar no se restaura la luz del dormitorio")
+	for rid: String in House.ROOMS:
+		main.room_lights[rid] = bool(saved_lights.get(rid, true))
+	if main.house.has_method("set_room_lights_state"):
+		main.house.call("set_room_lights_state", main.room_lights)
+	main.set_weather_state(prev_tod)
+	await _wait(0.2)
+	_metrics["night_lights"] = {
+		"all_on_night": lights_all_on,
+		"living_toggle_off": not sw_off_state,
+		"living_toggle_on": sw_on_state,
+		"sleep_dims_only_bedroom": (not bed_sleep_on) and living_sleep_on and others_sleep_on,
+		"wake_restores_bedroom": bed_wake_on,
+	}
+
+	# 2. Catálogo de decoración (casa limpia por defecto: cat_statue oculto hasta comprar/colocar).
+	var coins_before: int = main.sim.coins
+	var owned_before: Array[String] = main.owned_decor.duplicate()
+	var placed_before: Array[String] = main.placed_decor.duplicate()
+	var cat_init: Dictionary = _decor_visible_state("cat_statue")
+	var cat_found: bool = bool(cat_init["found"])
+	var cat_vis0: bool = bool(cat_init["any"])
+	var cat_item: Dictionary = Catalog.decor_by_id("cat_statue")
+	var cat_cost: int = CountriesConfig.scaled_price(main.sim.country_id, int(cat_item.get("price", 14)))
+	main.sim.coins = maxi(main.sim.coins, cat_cost)
+	var bought_cat: bool = main.buy_decor("cat_statue")
+	var cat_after_buy: Dictionary = _decor_visible_state("cat_statue")
+	var toggled_off: bool = main.toggle_decor_placed("cat_statue")
+	var cat_after_off: Dictionary = _decor_visible_state("cat_statue")
+	var toggled_on: bool = main.toggle_decor_placed("cat_statue")
+	var cat_after_on: Dictionary = _decor_visible_state("cat_statue")
+	if not cat_found:
+		_fail("house._decor_nodes no registra 'cat_statue'")
+	elif cat_vis0:
+		_fail("cat_statue debe iniciar oculto para mantener la casa limpia")
+	if not bought_cat or not bool(cat_after_buy["all"]):
+		_fail("buy_decor('cat_statue') no muestra el adorno (bought=%s, vis=%s)" % [str(bought_cat), str(cat_after_buy)])
+	if toggled_off or bool(cat_after_off["any"]):
+		_fail("toggle_decor_placed('cat_statue') no oculta el adorno (ret=%s, vis=%s)" % [str(toggled_off), str(cat_after_off)])
+	if not toggled_on or not bool(cat_after_on["all"]):
+		_fail("toggle_decor_placed('cat_statue') no vuelve a mostrar el adorno (ret=%s, vis=%s)" % [str(toggled_on), str(cat_after_on)])
+	main.owned_decor.clear()
+	main.owned_decor.append_array(owned_before)
+	main.placed_decor.clear()
+	main.placed_decor.append_array(placed_before)
+	if main.house.has_method("set_placed_decor"):
+		main.house.call("set_placed_decor", main.placed_decor)
+	main.sim.coins = coins_before
+	main.hud.update_state(main.sim)
+	_metrics["decor"] = {
+		"found": cat_found,
+		"hidden_default": not cat_vis0,
+		"bought": bought_cat,
+		"vis_after_buy": bool(cat_after_buy["all"]),
+		"hidden_after_toggle": (not toggled_off) and (not bool(cat_after_off["any"])),
+		"vis_after_restore": toggled_on and bool(cat_after_on["all"]),
+	}
+
+	# 3. Hits de muebles (sofá, espejo, interruptor) y saco de boxeo.
+	var miss_orig := Vector3(0.0, 5.0, 5.0)
+	var miss_dir := Vector3(0.0, 1.0, 0.0)
+	var has_sofa_hit: bool = main.house.has_method("sofa_hit")
+	var has_mirror_hit: bool = main.house.has_method("mirror_hit")
+	var has_switch_hit: bool = main.house.has_method("light_switch_hit")
+	var has_bag_hit: bool = main.house.has_method("hit_punching_bag")
+	var has_bag_angle: bool = main.house.has_method("get_punching_bag_angle")
+	var sofa_miss_ok := false
+	var mirror_miss_ok := false
+	var switch_hit_val := ""
+	var switch_miss_ok := false
+	var bag_angle := 0.0
+	if not has_sofa_hit:
+		_fail("falta house.sofa_hit")
+	else:
+		var sr: Variant = main.house.call("sofa_hit", miss_orig, miss_dir)
+		sofa_miss_ok = (sr is bool and not bool(sr)) or (sr is String and str(sr) == "")
+		if not sofa_miss_ok:
+			_fail("house.sofa_hit devolvió un resultado inesperado al fallar (%s)" % str(sr))
+	if not has_mirror_hit:
+		_fail("falta house.mirror_hit")
+	else:
+		var mr: Variant = main.house.call("mirror_hit", miss_orig, miss_dir)
+		mirror_miss_ok = (mr is bool and not bool(mr)) or (mr is String and str(mr) == "")
+		if not mirror_miss_ok:
+			_fail("house.mirror_hit devolvió un resultado inesperado al fallar (%s)" % str(mr))
+	if not has_switch_hit:
+		_fail("falta house.light_switch_hit")
+	else:
+		var sw_pos := Vector3(cx - 2.00, 1.28, House.BACK_Z + 0.024)
+		switch_hit_val = str(main.house.call("light_switch_hit", sw_pos + Vector3(0.0, 0.0, 2.0), Vector3(0.0, 0.0, -1.0)))
+		var sw_miss: String = str(main.house.call("light_switch_hit", miss_orig, miss_dir))
+		switch_miss_ok = sw_miss == ""
+		if switch_hit_val != "living" or not switch_miss_ok:
+			_fail("house.light_switch_hit fallo (hit='%s', miss='%s')" % [switch_hit_val, sw_miss])
+	if not has_bag_hit or not has_bag_angle:
+		_fail("faltan métodos del saco de boxeo (hit=%s, angle=%s)" % [str(has_bag_hit), str(has_bag_angle)])
+	else:
+		main.house.call("hit_punching_bag", 1.0)
+		var a0: float = absf(float(main.house.call("get_punching_bag_angle")))
+		await _wait(0.1)
+		var a1: float = absf(float(main.house.call("get_punching_bag_angle")))
+		bag_angle = maxf(a0, a1)
+		if bag_angle <= 0.0001:
+			_fail("house.hit_punching_bag(1.0) no mueve get_punching_bag_angle() (%.5f)" % bag_angle)
+	_metrics["furniture_hits"] = {
+		"sofa_hit": has_sofa_hit and sofa_miss_ok,
+		"mirror_hit": has_mirror_hit and mirror_miss_ok,
+		"light_switch_hit": has_switch_hit and switch_hit_val == "living" and switch_miss_ok,
+		"punching_bag_angle": snappedf(bag_angle, 0.0001),
+	}
+
+	# 4. Habilidades, hitos y captura del panel Objetivos & Habilidades.
+	var orig_fitness_xp: float = float(main.sim.skills.get("fitness", 0.0))
+	var lvl_before: int = main.sim.skill_level("fitness")
+	var xp_res: Dictionary = main.sim.add_skill_xp("fitness", 25.0)
+	var lvl_after: int = main.sim.skill_level("fitness")
+	var skills_ok: bool = lvl_after >= 2 and lvl_after > lvl_before and bool(xp_res.get("leveled_up", false))
+	if not skills_ok:
+		_fail("add_skill_xp('fitness', 25.0) no sube skill_level >= 2 (antes=%d, despues=%d, res=%s)" % [lvl_before, lvl_after, str(xp_res)])
+	_metrics["skills_ok"] = skills_ok
+	_metrics["skills_probe"] = {"before": lvl_before, "after": lvl_after, "xp": float(xp_res.get("xp", 0.0))}
+	main._refresh_quests()
+	main.hud.update_state(main.sim)
+	var saved_ms: Variant = main.hud.get("_milestones_data")
+	var ms_arr: Array = saved_ms as Array if saved_ms is Array else []
+	if main.hud.has_method("set_progress_data"):
+		main.hud.call("set_progress_data", main.sim.skills, ms_arr)
+	main.hud.open_quests(true)
+	if main.hud.has_method("set_quests_tab"):
+		main.hud.call("set_quests_tab", "habilidades")
+	await _wait(0.4)
+	if not main.hud.quests_panel.visible:
+		_fail("el panel Objetivos & Habilidades no se abre")
+	await _shot("25_objetivos_habilidades")
+	if main.hud.has_method("set_quests_tab"):
+		main.hud.call("set_quests_tab", "objetivos")
+	main.hud.open_quests(false)
+	main.sim.skills["fitness"] = orig_fitness_xp
+	main._refresh_quests()
+	if main.hud.has_method("set_progress_data"):
+		main.hud.call("set_progress_data", main.sim.skills, ms_arr)
+	main.hud.update_state(main.sim)
 
 
 ## HUD compacto (sin barra gigante de anillos) y sistema de clima con relámpagos.

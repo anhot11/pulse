@@ -83,6 +83,9 @@ var _bath_probe: ReflectionProbe
 var _mirror_mat: StandardMaterial3D
 var _gym_root: Node3D
 var _gym_unlocked := false
+var _bag_pivot: Node3D
+var _bag_angle := 0.0
+var _bag_vel := 0.0
 var _puddles: Array[Dictionary] = []
 var _puddle_mat: StandardMaterial3D
 const MAX_PUDDLES := 18
@@ -386,6 +389,7 @@ func _process(delta: float) -> void:
 		for i in closet_doors.size():
 			closet_doors[i].rotation.y = (-1.0 if i == 0 else 1.0) * k * deg_to_rad(105.0)
 	_breathe_blanket(delta)
+	_update_punching_bag(delta)
 	_update_puddles(delta)
 	_update_sky_events(delta)
 
@@ -2967,10 +2971,14 @@ func _build_patio_gym(gx: float) -> void:
 	_box(Vector3(0.32, 0.065, 0.42), bench, Vector3(gx - 0.48, 0.58, -0.42), _gym_root).rotation.x = 0.65
 	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.48, 0.21, -0.28), _gym_root)
 	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.48, 0.21, 0.22), _gym_root)
-	# Saco de boxeo colgante a un lado del rack.
-	_cyl(0.012, 0.012, 0.45, chrome, Vector3(gx + 0.58, 1.8, -0.25), _gym_root)
-	_cyl(0.14, 0.14, 0.82, _pbr_mat(Color("b83834"), "wall", 0.55, 0.3, 1.5), Vector3(gx + 0.58, 1.18, -0.25), _gym_root)
+	# Saco de boxeo colgante a un lado del rack (pivote oscilante en el soporte).
 	_box(Vector3(0.34, 0.05, 0.06), steel, Vector3(gx + 0.46, 2.02, -0.25), _gym_root)
+	_bag_pivot = Node3D.new()
+	_bag_pivot.name = "PunchingBagPivot"
+	_bag_pivot.position = Vector3(gx + 0.58, 2.02, -0.25)
+	_gym_root.add_child(_bag_pivot)
+	_cyl(0.012, 0.012, 0.45, chrome, Vector3(0.0, -0.22, 0.0), _bag_pivot)
+	_cyl(0.14, 0.14, 0.82, _pbr_mat(Color("b83834"), "wall", 0.55, 0.3, 1.5), Vector3(0.0, -0.84, 0.0), _bag_pivot)
 	# Rack compacto con par de mancuernas.
 	_box(Vector3(0.46, 0.04, 0.26), steel, Vector3(gx - 0.44, 0.28, 1.04), _gym_root)
 	for sx: float in [-0.2, 0.2]:
@@ -2987,6 +2995,31 @@ func set_gym_unlocked(on: bool) -> void:
 	_gym_unlocked = on
 	if _gym_root:
 		_gym_root.visible = on
+
+
+## Impulso angular sobre el saco de boxeo colgante del gimnasio del patio.
+func hit_punching_bag(impulse := 1.0) -> void:
+	_bag_vel = clampf(_bag_vel + clampf(impulse, -6.0, 6.0) * 2.6, -7.5, 7.5)
+
+
+## Ángulo actual (rad) del péndulo del saco de boxeo.
+func get_punching_bag_angle() -> float:
+	return _bag_angle
+
+
+func _update_punching_bag(delta: float) -> void:
+	if _bag_pivot == null or (absf(_bag_angle) <= 0.0005 and absf(_bag_vel) <= 0.0005):
+		return
+	var omega := 4.2
+	var damping := 0.24
+	var dt := minf(delta, 0.05)
+	var accel := -omega * omega * _bag_angle - 2.0 * damping * omega * _bag_vel
+	_bag_vel += accel * dt
+	_bag_angle = clampf(_bag_angle + _bag_vel * dt, -0.78, 0.78)
+	if absf(_bag_angle) < 0.0008 and absf(_bag_vel) < 0.002:
+		_bag_angle = 0.0
+		_bag_vel = 0.0
+	_bag_pivot.rotation.z = _bag_angle
 
 
 func _build_patio_stargaze(bx: float) -> void:
@@ -3518,6 +3551,37 @@ func speaker_hit(origin: Vector3, dir: Vector3) -> bool:
 	if t < 0.0:
 		return false
 	return (origin + d * t).distance_to(c) < 0.42
+
+
+## Detecta toque/clic sobre el sofá de la Sala (excluye personaje, PC, TV y corneta).
+func sofa_hit(origin: Vector3, dir: Vector3) -> bool:
+	if dir.length_squared() < 1e-8:
+		return false
+	var cx := room_x("living")
+	var box := AABB(Vector3(cx + 0.15 - 0.72, 0.12, BACK_Z + 0.5 - 0.42), Vector3(1.44, 0.76, 0.86))
+	return box.intersects_ray(origin, dir) != null
+
+
+## Detecta toque/clic sobre el espejo redondo del Baño (radio generoso de 0.42 m para táctil).
+func mirror_hit(origin: Vector3, dir: Vector3) -> bool:
+	if dir.length_squared() < 1e-8:
+		return false
+	var center := Vector3(room_x("bath") + 1.2, 1.52, BACK_Z + 0.026)
+	var plane := Plane(Vector3.BACK, center.z)
+	var hit: Variant = plane.intersects_ray(origin, dir)
+	if hit == null:
+		return false
+	var p: Vector3 = hit
+	return p.distance_to(center) <= 0.42
+
+
+## Detecta toque/clic sobre el gimnasio exterior del Patio (false si está oculto/bloqueado).
+func gym_hit(origin: Vector3, dir: Vector3) -> bool:
+	if _gym_root == null or not _gym_root.visible or dir.length_squared() < 1e-8:
+		return false
+	var gx := room_x("patio") + 1.56
+	var box := AABB(Vector3(gx - 0.80, 0.0, -0.72), Vector3(1.80, 2.20, 2.15))
+	return box.intersects_ray(origin, dir) != null
 
 
 ## Detecta toque/clic sobre la pelota del patio (con margen cómodo para móvil).

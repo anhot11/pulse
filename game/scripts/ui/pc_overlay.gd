@@ -8,6 +8,7 @@ extends Control
 signal buy_item(item_id: String, price: int)
 signal buy_wallpaper(wp_id: String, price: int)
 signal apply_wallpaper(wp_id: String)
+signal decor_action(op: String, decor_id: String)
 signal launch_game(game_id: String)
 signal earned_coins(amount: int, msg: String)
 signal closed
@@ -45,7 +46,16 @@ const SHOP_CATS := [
 	["telefono", "Teléfonos"],
 	["mueble", "Muebles"],
 	["deco", "Deco"],
+	["decoracion", "Decoración"],
 ]
+
+const DECOR_ROOMS := {
+	"bath": "Baño",
+	"living": "Sala",
+	"kitchen": "Cocina",
+	"patio": "Patio",
+	"bedroom": "Dormitorio",
+}
 
 ## Distintivo de cada categoría en las tarjetas de la tienda: nombre y color.
 const CAT_BADGES := {
@@ -78,6 +88,8 @@ var _cat := "all"
 var _browser_site := "proveedor"
 var _coins := 0
 var _owned: Array[String] = []
+var _owned_decor: Array[String] = []
+var _placed_decor: Array[String] = []
 var _wp_owned: Array[String] = ["bliss_xp"]
 var _wp_active := "bliss_xp"
 var _wp_tex_cache: Dictionary = {}
@@ -404,13 +416,17 @@ func _ready() -> void:
 	visible = false
 
 
-func open(coins: int, owned: Array, wp_owned: Array = ["bliss_xp"], wp_active := "bliss_xp", health_data: Dictionary = {}) -> void:
+func open(coins: int, owned: Array, wp_owned: Array = ["bliss_xp"], wp_active := "bliss_xp", health_data: Dictionary = {}, state: Dictionary = {}) -> void:
 	_coins = coins
 	_owned.clear()
 	for x in owned:
 		_owned.append(str(x))
 	if not health_data.is_empty():
 		_health_data = health_data.duplicate(true)
+	if state.has("owned_decor") or state.has("placed_decor"):
+		var raw_od: Variant = state.get("owned_decor", [])
+		var raw_pd: Variant = state.get("placed_decor", [])
+		_sync_decor_state(raw_od if raw_od is Array else [], raw_pd if raw_pd is Array else [])
 	_sync_wallpapers_state(wp_owned, wp_active)
 	_stop_brick()
 	_app = ""
@@ -467,6 +483,25 @@ func set_wallpapers_state(wp_owned: Array, wp_active: String) -> void:
 	_sync_wallpapers_state(wp_owned, wp_active)
 	if visible and _app == "wallpapers":
 		_fill_app()
+
+
+func set_decor_state(owned_decor: Array, placed_decor: Array) -> void:
+	_sync_decor_state(owned_decor, placed_decor)
+	if visible and _app == "shop" and _cat == "decoracion":
+		_fill_app()
+
+
+func _sync_decor_state(owned_decor: Array, placed_decor: Array) -> void:
+	_owned_decor.clear()
+	for d in owned_decor:
+		var did: String = str(d)
+		if did != "" and did not in _owned_decor:
+			_owned_decor.append(did)
+	_placed_decor.clear()
+	for p in placed_decor:
+		var pid: String = str(p)
+		if pid != "" and pid not in _placed_decor:
+			_placed_decor.append(pid)
 
 
 func _sync_wallpapers_state(wp_owned: Array, wp_active: String) -> void:
@@ -674,6 +709,9 @@ func _fill_shop() -> void:
 		cb.add_theme_font_size_override("font_size", 18)
 		cr.add_child(cb)
 	_win_body.add_child(cr)
+	if _cat == "decoracion":
+		_fill_shop_decor()
+		return
 	var gr := UiKit.grid(2)
 	var items: Array = Catalog.shop_items_for(_country_id)
 	for item_v: Variant in items:
@@ -743,6 +781,78 @@ func _fill_shop() -> void:
 			_open_app("browser"), XP_BLUE)
 		ext_btn.add_theme_font_size_override("font_size", 18)
 		_win_body.add_child(ext_btn)
+
+
+func _fill_shop_decor() -> void:
+	var gr := UiKit.grid(2)
+	for item: Dictionary in Catalog.DECOR_ITEMS:
+		var did: String = str(item.get("id", ""))
+		var dname: String = str(item.get("name", did))
+		var room_key: String = str(item.get("room", "living"))
+		var room_label: String = str(DECOR_ROOMS.get(room_key, room_key.capitalize()))
+		var desc_txt: String = str(item.get("desc", ""))
+		var base_price: int = int(item.get("price", 0))
+		var price: int = CountriesConfig.scaled_price(_country_id, base_price) if base_price > 0 else 0
+		var is_owned: bool = did in _owned_decor
+		var is_placed: bool = is_owned and (did in _placed_decor)
+		var card := PanelContainer.new()
+		var csb := StyleBoxFlat.new()
+		var accent: Color = Color("2f9464")
+		csb.bg_color = Color("eef8ec") if is_placed else (Color("f0f9ff") if is_owned else Color.WHITE)
+		csb.border_color = Color("4caf7a") if is_placed else (XP_BLUE_LIGHT if is_owned else accent.lerp(Color("aca899"), 0.35))
+		csb.set_border_width_all(2)
+		csb.border_width_left = 6
+		csb.set_content_margin_all(8)
+		card.add_theme_stylebox_override("panel", csb)
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var vb := VBoxContainer.new()
+		vb.add_theme_constant_override("separation", 4)
+		vb.add_child(_cat_badge(room_label, accent if not is_owned else (Color("2e8b57") if is_placed else XP_BLUE)))
+		var nm := Label.new()
+		nm.text = dname
+		nm.add_theme_font_size_override("font_size", 19)
+		nm.add_theme_color_override("font_color", Color.BLACK)
+		nm.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		vb.add_child(nm)
+		if desc_txt != "":
+			var ds := Label.new()
+			ds.text = desc_txt
+			ds.add_theme_font_size_override("font_size", 14)
+			ds.add_theme_color_override("font_color", Color("475569"))
+			ds.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			vb.add_child(ds)
+		var btn_txt := ""
+		var btn_col: Color = XP_GREEN
+		var can_act := true
+		if not is_owned:
+			btn_txt = "Comprar $%d" % price
+			btn_col = XP_GREEN
+			can_act = _coins >= price
+		elif is_placed:
+			btn_txt = "Guardar"
+			btn_col = Color("c2410c")
+		else:
+			btn_txt = "Colocar"
+			btn_col = XP_BLUE
+		var btn := UiKit.chip(btn_txt, can_act, func() -> void:
+			if not is_owned:
+				if _coins >= price:
+					Sfx.play("coin")
+					decor_action.emit("buy", did)
+					_task_notice("¡%s comprado! -$%d" % [dname, price])
+			else:
+				Sfx.play("click_soft")
+				decor_action.emit("toggle", did)
+				_task_notice("%s guardado" % dname if is_placed else "%s colocado" % dname), btn_col)
+		btn.disabled = (not is_owned) and (_coins < price)
+		btn.add_theme_font_size_override("font_size", 17)
+		if btn.disabled:
+			btn.add_theme_stylebox_override("disabled", btn.get_theme_stylebox("normal"))
+			btn.add_theme_color_override("font_disabled_color", Color(UiKit.INK, 0.55))
+		vb.add_child(btn)
+		card.add_child(vb)
+		gr.add_child(card)
+	_win_body.add_child(gr)
 
 
 func _fill_health() -> void:

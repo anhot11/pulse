@@ -31,6 +31,20 @@ const HOLD_RUN_DELAY := 0.35
 const EDGE_HOLD_STOP_DELAY := 0.25
 const EDGE_LEFT_FRAC := 0.16
 const EDGE_RIGHT_FRAC := 0.84
+const MILESTONES: Array[Dictionary] = [
+	{"id": "work_pc", "title": "Trabajar o usar la PC", "reward": 15},
+	{"id": "cook_meal", "title": "Cocinar o comer en casa", "reward": 15},
+	{"id": "water_plant", "title": "Regar una planta", "reward": 15},
+	{"id": "buy_gym", "title": "Comprar el Gym del patio", "reward": 30},
+	{"id": "place_decor", "title": "Amueblar con 1 decoración", "reward": 20},
+]
+const MILESTONE_ICONS := {
+	"work_pc": "coin",
+	"cook_meal": "apple",
+	"water_plant": "drop",
+	"buy_gym": "bolt",
+	"place_decor": "star",
+}
 
 var sim := Biosim.new()
 var house: House
@@ -53,6 +67,8 @@ var _plant_cam_seq := 0
 var _gym_reps := 0
 var _gym_combo := 0
 var _gym_phase := 0.0
+var _gym_style := "workout"
+var _groom_seq := 0
 var _eat_combo := 0
 ## Toques rítmicos durante la comida (cada 2 dan +$1).
 var _eat_taps := 0
@@ -308,6 +324,8 @@ func _boot() -> void:
 	hud.pc_coins.connect(_on_pc_coins)
 	hud.pc_game.connect(_on_pc_game)
 	hud.plant_action.connect(on_plant_action)
+	if hud.pc_overlay != null and hud.pc_overlay.has_signal("decor_action"):
+		hud.pc_overlay.connect("decor_action", _on_pc_decor_action)
 	hud.set_plant_states(plants)
 	_sync_gym_unlock()
 	_sync_phone_unlock()
@@ -544,6 +562,10 @@ func _process_main(delta: float) -> void:
 	if mode == "tv":
 		# Ver la tele relajado en el sofá recupera diversión poco a poco.
 		sim.add("fun", delta * 0.025)
+	elif mode == "sofa":
+		# Descansar en el sofá recupera energía y diversión suavemente.
+		sim.add("energy", delta * 0.018)
+		sim.add("fun", delta * 0.015)
 	_tickle_cd = maxf(0.0, _tickle_cd - delta)
 	if _finger_down:
 		_finger_t += delta
@@ -911,6 +933,9 @@ func _sync_wallets() -> void:
 	elif mode == "pc":
 		hud.pc_overlay.update_wallet(sim.coins, owned_items)
 		hud.pc_overlay.set_wallpapers_state(_wallpapers_owned(), _active_wallpaper())
+		if hud.pc_overlay.has_method("set_decor_state"):
+			hud.pc_overlay.call("set_decor_state", owned_decor, placed_decor)
+	_sync_progress()
 
 
 # --- Misiones del día --------------------------------------------------------------
@@ -931,6 +956,69 @@ func _quest_state() -> Dictionary:
 func _refresh_quests() -> void:
 	var q: Dictionary = _quest_state()
 	hud.set_quests(q["progress"], q["claimed"])
+	_sync_progress()
+
+
+func _build_milestones_view() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for m: Dictionary in MILESTONES:
+		var mid: String = str(m.get("id", ""))
+		var done: bool = sim != null and (mid in sim.goals_done)
+		out.append({
+			"id": mid,
+			"title": str(m.get("title", mid)),
+			"reward": int(m.get("reward", 0)),
+			"icon": str(MILESTONE_ICONS.get(mid, "star")),
+			"goal": 1,
+			"progress": 1 if done else 0,
+			"done": done,
+		})
+	return out
+
+
+func _sync_progress() -> void:
+	if hud != null and sim != null and hud.has_method("set_progress_data"):
+		hud.call("set_progress_data", sim.skills, _build_milestones_view())
+
+
+func _award_skill_xp(skill_id: String, amount: float) -> void:
+	if sim == null or amount <= 0.0:
+		return
+	var res: Dictionary = sim.add_skill_xp(skill_id, amount)
+	if bool(res.get("leveled_up", false)) and hud != null:
+		var lvl: int = int(res.get("level", 1))
+		var info: Dictionary = Catalog.SKILL_INFO.get(skill_id, {}) if Catalog.SKILL_INFO is Dictionary else {}
+		var label: String = str(info.get("label", skill_id.capitalize()))
+		if human != null and fx != null:
+			fx.burst_sparkles(human.chest_global_position())
+		Sfx.play("coin", -1.5, 1.15)
+		hud.say("¡%s subió a nivel %d!" % [label, lvl], 2.2)
+		save()
+	_sync_progress()
+
+
+func _complete_milestone(milestone_id: String) -> bool:
+	if sim == null or milestone_id == "" or milestone_id in sim.goals_done:
+		return false
+	var def: Dictionary = {}
+	for m: Dictionary in MILESTONES:
+		if str(m.get("id", "")) == milestone_id:
+			def = m
+			break
+	if def.is_empty():
+		return false
+	sim.goals_done.append(milestone_id)
+	var reward: int = int(def.get("reward", 0))
+	if reward > 0:
+		sim.coins += reward
+	if human != null and fx != null:
+		fx.burst_sparkles(human.chest_global_position())
+	Sfx.play("coin", -1.0)
+	if hud != null:
+		hud.show_banner("¡Meta completada! +$%d" % reward, str(def.get("title", milestone_id)))
+	_sync_wallets()
+	save()
+	return true
 
 
 ## Suma progreso a una misión de hoy. Al llegar a la meta cobra la recompensa una sola
@@ -1461,6 +1549,8 @@ func do_action(id: String) -> void:
 					_wake("¡Ya estoy despierto!" if sim.get_need("energy") > 0.6 else "Mmm… aún tengo sueño")
 				"eat":
 					_finish_eating()
+				"sofa":
+					close_sofa_rest()
 
 
 func _set_mode(m: String) -> void:
@@ -1564,7 +1654,9 @@ func _finish_eating() -> void:
 	if _food_bites_taken > 0:
 		sim.record_meal()
 		_food_bites_taken = 0
-		save()
+		_award_skill_xp("cooking", 5.0)
+		if not _complete_milestone("cook_meal"):
+			save()
 	human.stop_eating()
 	if food and is_instance_valid(food):
 		food.queue_free()
@@ -1651,6 +1743,7 @@ func on_plant_action(slot: int, op: String) -> void:
 		if not _harvest_plant(slot):
 			hud.say("Aún no está madura · ¡riégala!", 1.2)
 			return
+		_award_skill_xp("gardening", 5.0)
 		quest_progress("harvest_1")
 	elif op == "plant":
 		var next_type := str(Catalog.PLANT_TYPES[(Catalog.PLANT_TYPES.find(str(p.get("type", "daisy"))) + 1) % Catalog.PLANT_TYPES.size()])
@@ -1663,6 +1756,7 @@ func on_plant_action(slot: int, op: String) -> void:
 		Sfx.play("plant_water", -2.0, 0.9)
 		hud.say("Plantaste %s · ¡riégala!" % Catalog.PLANT_NAMES[next_type], 1.4)
 		sim.add("fun", 0.03)
+		_award_skill_xp("gardening", 3.0)
 	elif op == "water":
 		if int(p.get("stage", 0)) <= 0:
 			hud.say("Primero planta una semilla", 1.2)
@@ -1679,6 +1773,8 @@ func on_plant_action(slot: int, op: String) -> void:
 		sim.add("fun", 0.025)
 		Sfx.play("plant_water")
 		hud.say("¡Regada! Crece en %ds" % int(Catalog.PLANT_STAGE_SECONDS), 1.4)
+		_award_skill_xp("gardening", 3.0)
+		_complete_milestone("water_plant")
 	house.set_plants(plants)
 	hud.set_plant_states(plants)
 	save()
@@ -1746,11 +1842,16 @@ func open_pc() -> void:
 		cam.set_shot("pc_sit")
 		human.set_action("type")
 	_sync_health()
-	hud.pc_overlay.open(sim.coins, owned_items, _wallpapers_owned(), _active_wallpaper(), build_health_data())
+	hud.pc_overlay.open(sim.coins, owned_items, _wallpapers_owned(), _active_wallpaper(), build_health_data(), {
+		"owned_decor": owned_decor.duplicate(),
+		"placed_decor": placed_decor.duplicate(),
+	})
+	_award_skill_xp("work", 2.0)
+	_complete_milestone("work_pc")
 
 
 func open_tv() -> void:
-	if busy or mode != "main":
+	if busy or mode not in ["main", "sofa"]:
 		return
 	_set_mode("tv")
 	# Sentada relajada en el sofá de la sala mirando la Smart TV (mitad superior).
@@ -1802,6 +1903,9 @@ func close_immersive() -> void:
 	if mode == "stargaze":
 		close_stargaze()
 		return
+	if mode == "sofa":
+		close_sofa_rest()
+		return
 	if mode not in ["pc", "tv", "slots"]:
 		return
 	if mode in ["pc", "tv"]:
@@ -1830,6 +1934,7 @@ func open_gym(style_id := "workout") -> void:
 	_gym_coin_t = 0.0
 	_gym_combo = 0
 	_gym_phase = 0.0
+	_gym_style = style_id
 	_set_mode("gym")
 	human.position = Vector3(House.room_x("patio") + 1.48, 0.0, 0.96)
 	human.set_yaw(0.0)
@@ -1840,10 +1945,47 @@ func open_gym(style_id := "workout") -> void:
 	cam.set_shot("gym")
 
 
+func _gym_exercise_id(style_id: String) -> String:
+	var low: String = style_id.strip_edges().to_lower()
+	if low in ["curl", "squat", "pullup", "bag"]:
+		return low
+	return "workout"
+
+
 func set_gym_style(id: String) -> void:
-	human.set_action("workout")
-	human.set_dance_style(id)
-	hud.set_gym_style(human.dance_style)
+	_gym_style = id
+	var ex: String = _gym_exercise_id(id)
+	if ex in ["curl", "squat", "pullup", "bag"]:
+		human.set_action("")
+		human.set_action("workout")
+		var found: Dictionary = DanceLibrary.find(ex)
+		if str(found.get("id", "")) == ex:
+			human.set_dance_style(ex)
+		else:
+			human.dance_style = ex
+	else:
+		human.set_action("workout")
+		human.set_dance_style(id)
+	if human.has_method("set_gym_style"):
+		human.call("set_gym_style", ex)
+	if human.has_method("set_gym_prop"):
+		human.call("set_gym_prop", "dumbbells" if ex == "curl" else "")
+	if mode == "gym":
+		var gx: float = House.room_x("patio") + 1.56
+		match ex:
+			"bag":
+				human.position = Vector3(gx + 0.58, 0.0, 0.38)
+				human.set_yaw(PI)
+			"pullup":
+				human.position = Vector3(gx, 0.0, 0.05)
+				human.set_yaw(0.0)
+			"curl", "squat":
+				human.position = Vector3(gx, 0.0, 0.86)
+				human.set_yaw(0.0)
+			_:
+				human.position = Vector3(gx, 0.0, 0.96)
+				human.set_yaw(0.0)
+	hud.set_gym_style(_gym_style if ex in ["curl", "squat", "pullup", "bag"] else human.dance_style)
 
 
 func play_gesture(id: String) -> void:
@@ -1888,6 +2030,8 @@ func _do_gym_pulse() -> void:
 		_sync_health()
 		fx.burst_sparkles(human.chest_global_position())
 		Sfx.play("gym_rep", -2.0, 1.0 + float(mini(_gym_combo, 6)) * 0.03)
+		if _gym_exercise_id(_gym_style) == "bag" and house != null and house.has_method("hit_punching_bag"):
+			house.call("hit_punching_bag", 1.0)
 		if _gym_reps % 5 == 0:
 			var g_bonus: int = _game_reward(5)
 			sim.coins += g_bonus
@@ -1896,6 +2040,7 @@ func _do_gym_pulse() -> void:
 			save()
 		else:
 			hud.say("¡PERFECTO x%d!" % _gym_combo, 0.7)
+		_award_skill_xp("fitness", 4.0)
 		quest_progress("gym_3")
 	else:
 		_gym_combo = 0
@@ -1909,12 +2054,67 @@ func _do_gym_pulse() -> void:
 func close_gym() -> void:
 	if mode != "gym":
 		return
+	if human.has_method("set_gym_prop"):
+		human.call("set_gym_prop", "")
 	human.set_action("")
 	human.position = House.spot("patio")
 	human.set_body_weight(sim.body_weight)
 	_sync_health()
 	_set_mode("main")
 	_fit_camera()
+
+
+func _start_sofa_rest() -> void:
+	if busy or mode != "main":
+		return
+	if room != "living":
+		go_to_room("living", _start_sofa_rest)
+		return
+	_set_mode("sofa")
+	human.position = Vector3(House.room_x("living") + 0.05, 0.0, House.BACK_Z + 1.1)
+	human.set_yaw(-0.15)
+	human.sit_seat = 0.57
+	human.sit = 1.0
+	human.set_pose(Human.Pose.IDLE)
+	human.set_action("")
+	cam.follow_x = House.room_x("living")
+	cam.define_shot("sofa_rest", Vector3(0.18, 1.32, 2.35), Vector3(0.12, 0.85, -0.55), 46.0)
+	cam.set_shot("sofa_rest")
+
+
+func close_sofa_rest() -> void:
+	if mode != "sofa":
+		return
+	human.set_action("")
+	human.sit = 0.0
+	human.position = House.spot("living")
+	human.set_yaw(0.0)
+	_set_mode("main")
+	_fit_camera()
+
+
+func _use_bath_mirror() -> void:
+	if busy or mode != "main" or human == null:
+		return
+	var mirror_pos := Vector3(House.room_x("bath") + 1.2, 0.0, House.BACK_Z + 0.026)
+	human.set_yaw(_yaw_to(mirror_pos))
+	_groom_seq += 1
+	var seq: int = _groom_seq
+	if human.has_method("set_grooming"):
+		human.call("set_grooming", true)
+		get_tree().create_timer(1.8).timeout.connect(func() -> void:
+			if seq == _groom_seq and is_instance_valid(human) and human.has_method("set_grooming"):
+				human.call("set_grooming", false))
+	sim.add("hygiene", 0.04)
+	sim.add("fun", 0.03)
+	_flush = maxf(_flush, 0.15)
+	if fx != null:
+		fx.burst_sparkles(human.head_global_position())
+	Sfx.play("click_soft", -2.0, 1.15)
+	if hud != null:
+		hud.say("¡Lista para el día!" if human.gender == "f" else "¡Listo para el día!", 1.8)
+		hud.update_state(sim)
+	save()
 
 
 func open_stargaze() -> void:
@@ -2142,6 +2342,7 @@ func buy_shop_item(item_id: String, price: int) -> void:
 		settings["gym_unlocked"] = true
 		_sync_gym_unlock()
 		hud.say("¡Gym del patio desbloqueado!", 1.8)
+		_complete_milestone("buy_gym")
 	elif item_id == "celular_pulse":
 		_sync_phone_unlock()
 		hud.say("¡Celular Pulse activo en tu HUD!", 1.8)
@@ -2163,7 +2364,9 @@ func _on_pc_coins(amount: int, msg: String) -> void:
 	if msg != "":
 		hud.say(msg if paid == amount else "%s (+$%d)" % [msg, paid], 1.3)
 	hud.update_state(sim)
-	save()
+	_award_skill_xp("work", 3.0)
+	if not _complete_milestone("work_pc"):
+		save()
 
 
 func _on_pc_game(game_id: String) -> void:
@@ -2869,6 +3072,15 @@ func tap(pos: Vector2) -> void:
 					_cancel_manual_nav()
 					open_tv()
 					return
+				if house.has_method("sofa_hit") and bool(house.call("sofa_hit", ray_orig, ray_dir)):
+					_cancel_manual_nav()
+					_start_sofa_rest()
+					return
+			if room == "bath" and not busy:
+				if house.has_method("mirror_hit") and bool(house.call("mirror_hit", ray_orig, ray_dir)):
+					_cancel_manual_nav()
+					_use_bath_mirror()
+					return
 			if room == "patio" and not busy:
 				if house.has_method("patio_ball_hit") and bool(house.call("patio_ball_hit", ray_orig, ray_dir)):
 					_cancel_manual_nav()
@@ -3167,7 +3379,8 @@ func buy_decor(decor_id: String) -> bool:
 	if hud:
 		hud.say("¡%s comprado y colocado!" % str(item.get("name", "Adorno")), 1.6)
 	_sync_wallets()
-	save()
+	if not _complete_milestone("place_decor"):
+		save()
 	return true
 
 
@@ -3188,5 +3401,18 @@ func toggle_decor_placed(decor_id: String) -> bool:
 	Sfx.play("click_soft", -2.0)
 	if hud:
 		hud.say("%s colocado" % dname if now_placed else "%s guardado" % dname, 1.2)
-	save()
+	_sync_wallets()
+	if not (now_placed and _complete_milestone("place_decor")):
+		save()
 	return now_placed
+
+
+func _on_pc_decor_action(op: String, decor_id: String) -> void:
+	if op == "buy":
+		buy_decor(decor_id)
+	elif op == "toggle":
+		toggle_decor_placed(decor_id)
+	if hud != null and hud.pc_overlay != null:
+		hud.pc_overlay.update_wallet(sim.coins, owned_items)
+		if hud.pc_overlay.has_method("set_decor_state"):
+			hud.pc_overlay.call("set_decor_state", owned_decor, placed_decor)

@@ -30,6 +30,7 @@ signal order_food(item_id: String, price: int)
 signal pc_coins(amount: int, msg: String)
 signal pc_game(game_id: String)
 signal plant_action(slot: int, op: String)
+signal decor_action(op: String, decor_id: String)
 signal immersive_closed
 
 const INK := UiKit.INK
@@ -75,6 +76,17 @@ var _quests_badge_lbl: Label
 var _quests_badge_sb: StyleBoxFlat
 ## Misión -> {bar, fill, status, check, bg} para refrescar su fila sin reconstruir el panel.
 var _quest_rows := {}
+var _quests_tab := "objetivos"
+var _quests_tab_obj_btn: Button
+var _quests_tab_skills_btn: Button
+var _quests_obj_box: VBoxContainer
+var _quests_skills_box: VBoxContainer
+var _milestones_box: VBoxContainer
+var _milestones_empty_lbl: Label
+## Habilidad -> {lvl, bar, fill, pct} para refrescar sin reconstruir.
+var _skill_rows := {}
+var _skills_data: Dictionary = {}
+var _milestones_data: Array = []
 ## Aviso destacado (misión cumplida, bono): por encima de los overlays a pantalla completa.
 var banner: PanelContainer
 var _banner_title: Label
@@ -99,6 +111,8 @@ var _last_plants: Array = []
 var dance_bar: PanelContainer
 var patio_exit_bar: PanelContainer
 var _patio_exit_lbl: Label
+var _patio_exit_btn: Button
+var _sofa_tv_btn: Button
 var _gym_top_bar: PanelContainer
 var _gym_reps_lbl: Label
 var _gym_combo_val_lbl: Label
@@ -200,6 +214,7 @@ func _ready() -> void:
 	quests_panel = _build_quests_panel()
 	col.add_child(quests_panel)
 	set_quests({}, {})
+	set_progress_data({}, [])
 	score_label = Label.new()
 	score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	score_label.add_theme_font_size_override("font_size", 84)
@@ -250,6 +265,7 @@ func _ready() -> void:
 	pc_overlay.buy_item.connect(func(id: String, price: int) -> void: shop_buy.emit(id, price))
 	pc_overlay.buy_wallpaper.connect(func(id: String, price: int) -> void: buy_wallpaper.emit(id, price))
 	pc_overlay.apply_wallpaper.connect(func(id: String) -> void: apply_wallpaper.emit(id))
+	pc_overlay.decor_action.connect(func(op: String, id: String) -> void: decor_action.emit(op, id))
 	pc_overlay.launch_game.connect(func(id: String) -> void: pc_game.emit(id))
 	pc_overlay.earned_coins.connect(func(amount: int, msg: String) -> void: pc_coins.emit(amount, msg))
 	pc_overlay.closed.connect(func() -> void: immersive_closed.emit())
@@ -563,7 +579,14 @@ func open_gestures(on: bool) -> void:
 		settings_panel.visible = false
 
 
-# --- Misiones del día ----------------------------------------------------------------
+# --- Objetivos, Metas & Habilidades --------------------------------------------------
+
+const GYM_EQUIPMENT_ROUTINES: Array[Dictionary] = [
+	{"id": "curl", "name": "Mancuernas"},
+	{"id": "squat", "name": "Sentadillas"},
+	{"id": "pullup", "name": "Dominadas"},
+	{"id": "bag", "name": "Saco"},
+]
 
 func open_quests(on: bool) -> void:
 	if quests_panel == null:
@@ -575,12 +598,48 @@ func open_quests(on: bool) -> void:
 		open_weather(false)
 		open_gestures(false)
 		settings_panel.visible = false
+		_sync_quests_tab()
+
+
+func set_quests_tab(tab: String) -> void:
+	_quests_tab = "habilidades" if tab == "habilidades" else "objetivos"
+	_sync_quests_tab()
+
+
+func _sync_quests_tab() -> void:
+	var show_skills: bool = (_quests_tab == "habilidades")
+	if _quests_obj_box:
+		_quests_obj_box.visible = not show_skills
+	if _quests_skills_box:
+		_quests_skills_box.visible = show_skills
+	if _quests_tab_obj_btn:
+		_style_quests_tab(_quests_tab_obj_btn, not show_skills, Color("d98b1c"))
+	if _quests_tab_skills_btn:
+		_style_quests_tab(_quests_tab_skills_btn, show_skills, Color("2e90d1"))
+
+
+func _style_quests_tab(btn: Button, active: bool, accent: Color) -> void:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = accent if active else Color("f3e5d7")
+	sb.set_corner_radius_all(18)
+	sb.content_margin_left = 14
+	sb.content_margin_right = 14
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	sb.border_width_bottom = 2 if active else 0
+	sb.border_color = accent.darkened(0.2)
+	for st: String in ["normal", "hover", "pressed", "focus"]:
+		btn.add_theme_stylebox_override(st, sb)
+	var fc: Color = Color.WHITE if active else Color("6e564c")
+	btn.add_theme_color_override("font_color", fc)
+	btn.add_theme_color_override("font_hover_color", fc)
+	btn.add_theme_color_override("font_pressed_color", fc)
 
 
 ## Botón redondo con un trofeo dibujado por código y contador discreto "k/4".
 func _build_quests_button() -> Button:
 	var b := UiKit.icon_button(null, TOP_BTN)
-	b.tooltip_text = "Misiones del día"
+	b.tooltip_text = "Objetivos y habilidades"
 	b.pressed.connect(func() -> void: open_quests(not quests_panel.visible))
 	var art := Control.new()
 	art.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -637,29 +696,286 @@ func _build_quests_panel() -> PanelContainer:
 	var card := PanelContainer.new()
 	card.visible = false
 	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 10)
+	col.add_theme_constant_override("separation", 8)
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 10)
-	var t := UiKit.small("Misiones del día")
-	t.add_theme_font_size_override("font_size", 26)
+	var t := UiKit.small("Objetivos & Habilidades")
+	t.add_theme_font_size_override("font_size", 25)
 	t.add_theme_color_override("font_color", INK)
 	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(t)
 	_quests_count_lbl = UiKit.small("")
-	_quests_count_lbl.add_theme_font_size_override("font_size", 22)
+	_quests_count_lbl.add_theme_font_size_override("font_size", 21)
 	head.add_child(_quests_count_lbl)
 	var x := UiKit.icon_button(Catalog.icon("close"), 44)
 	x.pressed.connect(func() -> void: open_quests(false))
 	head.add_child(x)
 	col.add_child(head)
+
+	# Dos pestañas limpias: Objetivos / Habilidades.
+	var tabs := HBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 8)
+	_quests_tab_obj_btn = Button.new()
+	_quests_tab_obj_btn.text = "Objetivos"
+	_quests_tab_obj_btn.focus_mode = Control.FOCUS_NONE
+	_quests_tab_obj_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_quests_tab_obj_btn.add_theme_font_size_override("font_size", 20)
+	_quests_tab_obj_btn.pressed.connect(func() -> void: set_quests_tab("objetivos"))
+	tabs.add_child(_quests_tab_obj_btn)
+	_quests_tab_skills_btn = Button.new()
+	_quests_tab_skills_btn.text = "Habilidades"
+	_quests_tab_skills_btn.focus_mode = Control.FOCUS_NONE
+	_quests_tab_skills_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_quests_tab_skills_btn.add_theme_font_size_override("font_size", 20)
+	_quests_tab_skills_btn.pressed.connect(func() -> void: set_quests_tab("habilidades"))
+	tabs.add_child(_quests_tab_skills_btn)
+	col.add_child(tabs)
+
+	var sc := ScrollContainer.new()
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.custom_minimum_size.y = 260
+	var sc_inner := VBoxContainer.new()
+	sc_inner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc_inner.add_theme_constant_override("separation", 8)
+	sc.add_child(sc_inner)
+	col.add_child(sc)
+
+	# Pestaña 1: Objetivos (misiones del día + metas a medio plazo).
+	_quests_obj_box = VBoxContainer.new()
+	_quests_obj_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_quests_obj_box.add_theme_constant_override("separation", 8)
+	var daily_hdr := UiKit.small("Misiones del día")
+	daily_hdr.add_theme_font_size_override("font_size", 19)
+	daily_hdr.add_theme_color_override("font_color", Color("7a5f54"))
+	_quests_obj_box.add_child(daily_hdr)
 	for q: Dictionary in Catalog.DAILY_QUESTS:
-		col.add_child(_quest_row(q))
+		_quests_obj_box.add_child(_quest_row(q))
 	var foot := UiKit.small("El premio se cobra solo · mañana habrá misiones nuevas")
-	foot.add_theme_font_size_override("font_size", 18)
+	foot.add_theme_font_size_override("font_size", 16)
 	foot.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	col.add_child(foot)
+	_quests_obj_box.add_child(foot)
+
+	var meta_hdr := UiKit.small("Metas")
+	meta_hdr.add_theme_font_size_override("font_size", 19)
+	meta_hdr.add_theme_color_override("font_color", Color("7a5f54"))
+	_quests_obj_box.add_child(meta_hdr)
+	_milestones_box = VBoxContainer.new()
+	_milestones_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_milestones_box.add_theme_constant_override("separation", 6)
+	_quests_obj_box.add_child(_milestones_box)
+	_milestones_empty_lbl = UiKit.small("Completa actividades para avanzar en tus metas.")
+	_milestones_empty_lbl.add_theme_font_size_override("font_size", 17)
+	_milestones_empty_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_milestones_box.add_child(_milestones_empty_lbl)
+	sc_inner.add_child(_quests_obj_box)
+
+	# Pestaña 2: Habilidades (Trabajo, Cocina, Físico, Jardinería).
+	_quests_skills_box = VBoxContainer.new()
+	_quests_skills_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_quests_skills_box.add_theme_constant_override("separation", 10)
+	_quests_skills_box.visible = false
+	for sid: String in Catalog.SKILL_IDS:
+		var sinfo_raw: Variant = Catalog.SKILL_INFO.get(sid, {})
+		var sinfo: Dictionary = sinfo_raw if sinfo_raw is Dictionary else {}
+		_quests_skills_box.add_child(_skill_row(sid, sinfo))
+	var sfoot := UiKit.small("Sube de nivel trabajando, cocinando, entrenando y cuidando el patio.")
+	sfoot.add_theme_font_size_override("font_size", 16)
+	sfoot.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sfoot.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_quests_skills_box.add_child(sfoot)
+	sc_inner.add_child(_quests_skills_box)
+
+	_sync_quests_tab()
 	card.add_child(col)
 	return card
+
+
+func _skill_row(sid: String, info: Dictionary) -> PanelContainer:
+	var box := PanelContainer.new()
+	var bsb := StyleBoxFlat.new()
+	bsb.bg_color = Color("fff6ec")
+	bsb.set_corner_radius_all(20)
+	bsb.content_margin_left = 12
+	bsb.content_margin_right = 14
+	bsb.content_margin_top = 10
+	bsb.content_margin_bottom = 10
+	box.add_theme_stylebox_override("panel", bsb)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	var accent: Color = info.get("color", GOLD) as Color
+	var ic := TextureRect.new()
+	ic.texture = Catalog.icon(str(info.get("icon", "star")))
+	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	ic.custom_minimum_size = Vector2(38, 38)
+	ic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(ic)
+	var mid := VBoxContainer.new()
+	mid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mid.add_theme_constant_override("separation", 6)
+	var line := HBoxContainer.new()
+	line.add_theme_constant_override("separation", 8)
+	var nm := Label.new()
+	nm.text = str(info.get("label", sid))
+	nm.add_theme_font_size_override("font_size", 22)
+	nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	line.add_child(nm)
+	var lvl_lbl := Label.new()
+	lvl_lbl.text = "Nv. 1"
+	lvl_lbl.add_theme_font_size_override("font_size", 19)
+	lvl_lbl.add_theme_color_override("font_color", accent.darkened(0.28))
+	line.add_child(lvl_lbl)
+	var pct_lbl := UiKit.small("0%")
+	pct_lbl.add_theme_font_size_override("font_size", 17)
+	pct_lbl.custom_minimum_size.x = 54
+	pct_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	line.add_child(pct_lbl)
+	mid.add_child(line)
+	var bar := ProgressBar.new()
+	bar.min_value = 0.0
+	bar.max_value = 1.0
+	bar.step = 0.005
+	bar.value = 0.0
+	bar.show_percentage = false
+	bar.custom_minimum_size.y = 12
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color("ecd9ca")
+	bg.set_corner_radius_all(6)
+	var fg := StyleBoxFlat.new()
+	fg.bg_color = accent
+	fg.set_corner_radius_all(6)
+	bar.add_theme_stylebox_override("background", bg)
+	bar.add_theme_stylebox_override("fill", fg)
+	mid.add_child(bar)
+	row.add_child(mid)
+	box.add_child(row)
+	_skill_rows[sid] = {"lvl": lvl_lbl, "bar": bar, "fill": fg, "pct": pct_lbl}
+	return box
+
+
+func _milestone_row(m: Dictionary) -> PanelContainer:
+	var title_txt: String = str(m.get("title", m.get("name", "Meta")))
+	var icon_key: String = str(m.get("icon", "star"))
+	var goal_val: float = maxf(1.0, float(m.get("goal", 1)))
+	var prog_val: float = clampf(float(m.get("progress", 0)), 0.0, goal_val)
+	var done: bool = bool(m.get("done", prog_val >= goal_val))
+	if done:
+		prog_val = goal_val
+	var reward_val: int = int(m.get("reward", 0))
+	var box := PanelContainer.new()
+	var bsb := StyleBoxFlat.new()
+	bsb.bg_color = Color("e8f5e6") if done else Color("fff6ec")
+	bsb.set_corner_radius_all(18)
+	bsb.content_margin_left = 12
+	bsb.content_margin_right = 14
+	bsb.content_margin_top = 8
+	bsb.content_margin_bottom = 8
+	box.add_theme_stylebox_override("panel", bsb)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	var ic := TextureRect.new()
+	ic.texture = Catalog.icon(icon_key)
+	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	ic.custom_minimum_size = Vector2(34, 34)
+	ic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(ic)
+	var mid := VBoxContainer.new()
+	mid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mid.add_theme_constant_override("separation", 4)
+	var line := HBoxContainer.new()
+	var nm := Label.new()
+	nm.text = title_txt
+	nm.add_theme_font_size_override("font_size", 20)
+	nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nm.clip_text = true
+	nm.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	line.add_child(nm)
+	var status := UiKit.small("¡Hecha!" if done else "%d/%d" % [int(roundf(prog_val)), int(roundf(goal_val))])
+	status.add_theme_font_size_override("font_size", 18)
+	line.add_child(status)
+	mid.add_child(line)
+	var bar := ProgressBar.new()
+	bar.min_value = 0.0
+	bar.max_value = goal_val
+	bar.step = 0.01
+	bar.value = prog_val
+	bar.show_percentage = false
+	bar.custom_minimum_size.y = 8
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color("ecd9ca")
+	bg.set_corner_radius_all(4)
+	var fg := StyleBoxFlat.new()
+	fg.bg_color = DONE_GREEN if done else Color("d98b1c")
+	fg.set_corner_radius_all(4)
+	bar.add_theme_stylebox_override("background", bg)
+	bar.add_theme_stylebox_override("fill", fg)
+	mid.add_child(bar)
+	row.add_child(mid)
+	if reward_val > 0:
+		var prize := Label.new()
+		prize.text = "$%d" % reward_val
+		prize.add_theme_font_size_override("font_size", 21)
+		prize.add_theme_color_override("font_color", Color("b87400"))
+		prize.custom_minimum_size.x = 46
+		prize.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		prize.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(prize)
+	var check := Control.new()
+	check.custom_minimum_size = Vector2(28, 28)
+	check.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	check.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	check.draw.connect(func() -> void: _draw_check(check))
+	check.visible = done
+	row.add_child(check)
+	box.add_child(row)
+	return box
+
+
+## Actualiza habilidades (Trabajo, Cocina, Físico, Jardinería) y lista de metas a medio plazo.
+## Compatible con skills como Dictionary de XP cruda {work: float} o {work: {level, progress}}.
+func set_progress_data(skills: Dictionary, milestones: Array) -> void:
+	_skills_data = skills.duplicate(true)
+	_milestones_data = milestones.duplicate(true)
+	for sid: String in Catalog.SKILL_IDS:
+		if not _skill_rows.has(sid):
+			continue
+		var row: Dictionary = _skill_rows[sid]
+		var entry: Variant = skills.get(sid, 0.0)
+		var lvl := 1
+		var frac := 0.0
+		var is_max := false
+		if entry is Dictionary:
+			var ed: Dictionary = entry as Dictionary
+			lvl = maxi(1, int(ed.get("level", 1)))
+			if ed.has("progress"):
+				frac = clampf(float(ed.get("progress", 0.0)), 0.0, 1.0)
+				is_max = bool(ed.get("is_max", lvl >= Biosim.SKILL_MAX_LEVEL and frac >= 0.999))
+			else:
+				var xp_d: float = clampf(float(ed.get("xp", 0.0)), Biosim.SKILL_MIN_XP, Biosim.SKILL_MAX_XP)
+				lvl = clampi(1 + int(xp_d / Biosim.SKILL_XP_PER_LEVEL), 1, Biosim.SKILL_MAX_LEVEL)
+				is_max = xp_d >= Biosim.SKILL_MAX_XP
+				frac = 1.0 if is_max else clampf(fmod(xp_d, Biosim.SKILL_XP_PER_LEVEL) / Biosim.SKILL_XP_PER_LEVEL, 0.0, 1.0)
+		else:
+			var xp_v: float = clampf(float(entry) if (entry is float or entry is int) else 0.0, Biosim.SKILL_MIN_XP, Biosim.SKILL_MAX_XP)
+			lvl = clampi(1 + int(xp_v / Biosim.SKILL_XP_PER_LEVEL), 1, Biosim.SKILL_MAX_LEVEL)
+			is_max = xp_v >= Biosim.SKILL_MAX_XP
+			frac = 1.0 if is_max else clampf(fmod(xp_v, Biosim.SKILL_XP_PER_LEVEL) / Biosim.SKILL_XP_PER_LEVEL, 0.0, 1.0)
+		(row["lvl"] as Label).text = "Nv. %d" % lvl
+		(row["bar"] as ProgressBar).value = frac
+		(row["pct"] as Label).text = "MAX" if is_max else "%d%%" % roundi(frac * 100.0)
+	if _milestones_box != null:
+		UiKit.clear(_milestones_box)
+		var added := 0
+		for mv: Variant in milestones:
+			if mv is Dictionary:
+				_milestones_box.add_child(_milestone_row(mv as Dictionary))
+				added += 1
+		if added == 0:
+			var empty_l := UiKit.small("Completa actividades para avanzar en tus metas.")
+			empty_l.add_theme_font_size_override("font_size", 17)
+			empty_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			_milestones_box.add_child(empty_l)
 
 
 func _quest_row(q: Dictionary) -> PanelContainer:
@@ -1250,14 +1566,14 @@ func update_state(sim: Biosim) -> void:
 	_set_nav_highlight("sleep", sim.get_need("energy") < 0.3 or sim.get_need("sleep") < 0.3)
 
 
-## Modos: main, food, bath, play, sleep, wardrobe, origin, intro, pc, tv, dance, gym, stargaze, busy.
+## Modos: main, food, bath, play, sleep, wardrobe, origin, intro, pc, tv, dance, gym, stargaze, sofa, busy.
 func set_mode(mode: String) -> void:
 	_mode = mode
-	var immersive := mode in ["pc", "tv", "slots", "dance", "gym", "stargaze", "origin"]
+	var immersive := mode in ["pc", "tv", "slots", "dance", "gym", "stargaze", "sofa", "origin"]
 	action_bar.visible = mode == "main" or mode == "food"
 	room_bar.visible = mode == "main"
 	dance_bar.visible = mode == "dance"
-	patio_exit_bar.visible = mode in ["gym", "stargaze"]
+	patio_exit_bar.visible = mode in ["gym", "stargaze", "sofa"]
 	if _gym_top_bar:
 		_gym_top_bar.visible = mode == "gym"
 	if _phone_btn:
@@ -1266,12 +1582,30 @@ func set_mode(mode: String) -> void:
 		_phone_overlay.visible = false
 	if mode == "gym":
 		_patio_exit_lbl.text = "Gym exterior · ¡Sigue la zona verde!"
+		if _patio_exit_btn:
+			_patio_exit_btn.text = "Salir"
+		if _sofa_tv_btn:
+			_sofa_tv_btn.visible = false
 		if _gym_scroll:
 			_gym_scroll.visible = true
 		if _gym_meter_box:
 			_gym_meter_box.visible = true
 	elif mode == "stargaze":
 		_patio_exit_lbl.text = "Mirando las estrellas…"
+		if _patio_exit_btn:
+			_patio_exit_btn.text = "Salir"
+		if _sofa_tv_btn:
+			_sofa_tv_btn.visible = false
+		if _gym_scroll:
+			_gym_scroll.visible = false
+		if _gym_meter_box:
+			_gym_meter_box.visible = false
+	elif mode == "sofa":
+		_patio_exit_lbl.text = "Descansando en el sofá"
+		if _patio_exit_btn:
+			_patio_exit_btn.text = "Levantarse"
+		if _sofa_tv_btn:
+			_sofa_tv_btn.visible = true
 		if _gym_scroll:
 			_gym_scroll.visible = false
 		if _gym_meter_box:
@@ -1284,7 +1618,7 @@ func set_mode(mode: String) -> void:
 	pc_overlay.visible = mode == "pc"
 	tv_overlay.visible = mode == "tv"
 	slots_overlay.visible = mode == "slots"
-	if mode in ["wardrobe", "origin", "intro", "pc", "tv", "slots", "dance", "gym", "stargaze"]:
+	if mode in ["wardrobe", "origin", "intro", "pc", "tv", "slots", "dance", "gym", "stargaze", "sofa"]:
 		hide_toast()
 		open_stats(false)
 		open_weather(false)
@@ -1440,9 +1774,13 @@ func _build_patio_exit_bar() -> PanelContainer:
 	_patio_exit_lbl.add_theme_font_size_override("font_size", 24)
 	_patio_exit_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(_patio_exit_lbl)
-	var out := UiKit.chip("Salir", true, func() -> void: immersive_closed.emit(), Color("d96b59"))
-	out.size_flags_horizontal = Control.SIZE_SHRINK_END
-	row.add_child(out)
+	_sofa_tv_btn = UiKit.chip("Ver TV", true, func() -> void: enter_tv.emit(), Color("3a82c4"))
+	_sofa_tv_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_sofa_tv_btn.visible = false
+	row.add_child(_sofa_tv_btn)
+	_patio_exit_btn = UiKit.chip("Salir", true, func() -> void: immersive_closed.emit(), Color("d96b59"))
+	_patio_exit_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+	row.add_child(_patio_exit_btn)
 	col.add_child(row)
 	_gym_scroll = ScrollContainer.new()
 	_gym_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -2211,8 +2549,20 @@ func set_gym_style(id: String) -> void:
 	if _gym_row == null:
 		return
 	UiKit.clear(_gym_row)
+	var seen := {}
+	for eq: Dictionary in GYM_EQUIPMENT_ROUTINES:
+		var eid: String = str(eq["id"])
+		seen[eid] = true
+		var eb := UiKit.chip(str(eq["name"]), eid == id, func() -> void: gym_picked.emit(eid), Color("e07b5a"))
+		eb.size_flags_horizontal = Control.SIZE_FILL
+		eb.mouse_filter = Control.MOUSE_FILTER_PASS
+		eb.add_theme_font_size_override("font_size", 21)
+		_gym_row.add_child(eb)
 	for g: Dictionary in DanceLibrary.list_gym():
-		var gid := str(g["id"])
+		var gid: String = str(g["id"])
+		if seen.has(gid):
+			continue
+		seen[gid] = true
 		var b := UiKit.chip(str(g["name"]), gid == id, func() -> void: gym_picked.emit(gid), Color("e07b5a"))
 		b.size_flags_horizontal = Control.SIZE_FILL
 		b.mouse_filter = Control.MOUSE_FILTER_PASS
