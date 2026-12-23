@@ -985,8 +985,13 @@ func show_origin_intro() -> void:
 		intro_origin.queue_free()
 		intro_origin = null
 	hud.set_mode("origin")
+	if house:
+		house.visible = false
+	if human:
+		human.visible = false
 	intro_origin = IntroOrigin.new()
 	intro_origin.name = "IntroOrigin"
+	intro_origin.position = Vector3(0.0, -40.0, 0.0)
 	intro_origin.country_chosen.connect(_on_origin_country_chosen)
 	add_child(intro_origin)
 	intro_origin.start()
@@ -1002,6 +1007,10 @@ func _on_origin_country_chosen(country_id: String) -> void:
 	if intro_origin and is_instance_valid(intro_origin):
 		intro_origin.queue_free()
 		intro_origin = null
+	if house:
+		house.visible = true
+	if human:
+		human.visible = true
 	if cam:
 		cam.make_current()
 	show_intro()
@@ -1011,6 +1020,10 @@ func show_intro() -> void:
 	if intro_origin and is_instance_valid(intro_origin):
 		intro_origin.queue_free()
 		intro_origin = null
+	if house:
+		house.visible = true
+	if human:
+		human.visible = true
 	if cam:
 		cam.make_current()
 	mode = "intro"

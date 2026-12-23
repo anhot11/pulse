@@ -1300,6 +1300,7 @@ func set_mode(mode: String) -> void:
 	tv_overlay.visible = mode == "tv"
 	slots_overlay.visible = mode == "slots"
 	if mode in ["wardrobe", "origin", "intro", "pc", "tv", "slots", "dance", "gym", "stargaze"]:
+		hide_toast()
 		open_stats(false)
 		open_weather(false)
 		open_gestures(false)

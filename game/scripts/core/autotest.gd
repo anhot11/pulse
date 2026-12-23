@@ -906,7 +906,11 @@ func _check_sound() -> void:
 	probe.pressed.emit()
 	probe.queue_free()
 	var c: Dictionary = sx.counts
-	var steps := int(c.get("step_1", 0)) + int(c.get("step_2", 0)) + int(c.get("step_3", 0))
+	var steps := (int(c.get("step_1", 0)) + int(c.get("step_2", 0)) + int(c.get("step_3", 0))
+		+ int(c.get("step_wood_1", 0)) + int(c.get("step_wood_2", 0)) + int(c.get("step_wood_3", 0))
+		+ int(c.get("step_tile_1", 0)) + int(c.get("step_tile_2", 0)) + int(c.get("step_tile_3", 0))
+		+ int(c.get("step_grass_1", 0)) + int(c.get("step_grass_2", 0)) + int(c.get("step_grass_3", 0))
+		+ int(c.get("step_wet_1", 0)) + int(c.get("step_wet_2", 0)))
 	var giggles := int(c.get("giggle_hi", 0)) + int(c.get("giggle_lo", 0))
 	var res := {"loaded": Sfx.loaded(), "counts": c.duplicate(), "steps": steps, "ambient": Sfx.ambient_name()}
 	if Sfx.loaded() != Sfx.NAMES.size():
@@ -1174,7 +1178,7 @@ func _check_edge_walk() -> void:
 	var x0: float = main.human.position.x
 	var cam_x0: float = main.cam.follow_x
 	main._start_edge_walk(1)
-	await _wait(0.75)
+	await _wait(1.05)
 	var x1: float = main.human.position.x
 	var cam_x1: float = main.cam.follow_x
 	var ran: bool = bool(main._nav_running)
