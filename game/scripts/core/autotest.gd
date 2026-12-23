@@ -146,6 +146,12 @@ func _run() -> void:
 	await _shot("01_sala")
 	await _check_hud_and_weather()
 	await _check_quests()
+	await _check_nav_bar_v016()
+	await _check_landscape()
+	await _check_edge_walk()
+	await _check_direct_3d_hits()
+	main._place_in("living")
+	await _wait(0.6)
 
 	# Toques por zona: cada región del cuerpo responde distinto y los brazos nunca
 	# atraviesan el torso.
@@ -1100,6 +1106,192 @@ func _bath_zones() -> void:
 	for k: String in res:
 		if float(res[k]["head_motion"]) < 0.004:
 			_fail("ducha: pose estática al frotar %s" % k)
+
+
+## Verificaciones v0.16.0: sin barra flotante de sala, barra inferior transparente con
+## 5 iconos nuevos y etiqueta "Vestir".
+func _check_nav_bar_v016() -> void:
+	if main.hud.get("living_bar") != null:
+		_fail("la barra flotante living_bar (Bailar/Tragaperras/Toca la PC o TV) no debe existir")
+	var ab_sb: StyleBox = main.hud.action_bar.get_theme_stylebox("panel")
+	if not (ab_sb is StyleBoxEmpty):
+		_fail("la barra inferior no debe tener fondo blanco (panel=%s)" % str(ab_sb))
+	var vest_lbl: String = main.hud.nav_button_label("style")
+	if vest_lbl != "Vestir":
+		_fail("el botón de armario debe llamarse 'Vestir' (actual='%s')" % vest_lbl)
+	var ids: Array[String] = ["eat", "play", "bath", "sleep", "style"]
+	var icons_info := {}
+	var labels_info := {}
+	for nid: String in ids:
+		labels_info[nid] = main.hud.nav_button_label(nid)
+		if not main.hud.buttons.has(nid):
+			_fail("falta el botón inferior '%s'" % nid)
+			continue
+		var tex: Texture2D = main.hud.nav_button_texture(nid)
+		if tex == null:
+			_fail("falta la textura del icono inferior '%s'" % nid)
+		else:
+			icons_info[nid] = "%dx%d" % [tex.get_width(), tex.get_height()]
+			if tex.get_width() < 64 or tex.get_height() < 64:
+				_fail("icono inferior '%s' demasiado pequeño (%dx%d)" % [nid, tex.get_width(), tex.get_height()])
+	_metrics["nav_bar"] = {"transparent_bg": ab_sb is StyleBoxEmpty, "labels": labels_info, "icons": icons_info}
+
+
+## Captura y verificación en orientación horizontal (landscape), restaurando el tamaño original.
+func _check_landscape() -> void:
+	main._place_in("living")
+	var orig_size: Vector2i = DisplayServer.window_get_size()
+	var can_resize: bool = DisplayServer.get_name() != "headless"
+	var target := Vector2i(1170, 540)
+	if can_resize:
+		DisplayServer.window_set_size(target)
+	await _wait(0.25)
+	main.hud._apply_responsive_layout()
+	await main._fit_camera()
+	await _wait(0.55)
+	var vp: Vector2 = get_viewport().get_visible_rect().size
+	var is_land_vp: bool = vp.x > vp.y
+	if is_land_vp and not main.hud.is_landscape():
+		_fail("el HUD no se adaptó al modo horizontal (vp=%s)" % str(vp))
+	_metrics["landscape"] = {
+		"orig_window": [orig_size.x, orig_size.y],
+		"viewport": [vp.x, vp.y],
+		"hud_landscape": main.hud.is_landscape(),
+	}
+	await _shot("01e_sala_horizontal")
+	if can_resize and orig_size.x > 0 and orig_size.y > 0:
+		DisplayServer.window_set_size(orig_size)
+		await _wait(0.25)
+		main.hud._apply_responsive_layout()
+		await main._fit_camera()
+		await _wait(0.4)
+
+
+## Caminata continua lateral tocando bordes (mantener activa correr) + seguimiento de cámara.
+func _check_edge_walk() -> void:
+	main._place_in("living")
+	await _wait(0.25)
+	var x0: float = main.human.position.x
+	var cam_x0: float = main.cam.follow_x
+	main._start_edge_walk(1)
+	await _wait(0.75)
+	var x1: float = main.human.position.x
+	var cam_x1: float = main.cam.follow_x
+	var ran: bool = bool(main._nav_running)
+	var dx: float = x1 - x0
+	var dcam: float = cam_x1 - cam_x0
+	_metrics["edge_walk"] = {
+		"x0": snappedf(x0, 0.01),
+		"x1": snappedf(x1, 0.01),
+		"dx": snappedf(dx, 0.01),
+		"cam_dx": snappedf(dcam, 0.01),
+		"running": ran,
+		"room_during": main.room,
+	}
+	if dx < 0.35:
+		_fail("caminar hacia el borde derecho casi no desplaza al personaje (dx=%.2f m)" % dx)
+	if dcam < 0.25:
+		_fail("la cámara no sigue al personaje al caminar hacia el borde (cam_dx=%.2f m)" % dcam)
+	if not ran:
+		_fail("mantener el borde > 0.35 s no activa correr")
+	await _shot("01f_caminata_borde")
+	main._stop_edge_walk()
+	await _wait(0.4)
+	if bool(main._nav_running):
+		_fail("al soltar el borde sigue corriendo")
+	if main.human.position.x < House.room_x("bath") - 0.01 or main.human.position.x > House.room_x("patio") + 0.01:
+		_fail("la caminata se salió de los límites bath..patio (%.2f)" % main.human.position.x)
+	# Cambio de cuarto con flecha: no teletransporta en el primer fotograma.
+	main._place_in("living")
+	await _wait(0.2)
+	var sx0: float = main.human.position.x
+	main.step_room(-1)
+	await get_tree().process_frame
+	var jump_step: float = absf(main.human.position.x - sx0)
+	if jump_step > 0.25:
+		_fail("step_room teletransportó al personaje (%.2f m en 1 frame)" % jump_step)
+	main._cancel_manual_nav()
+
+
+## Interacciones directas 3D en Sala (corneta, PC, TV) y Patio (pelota).
+func _check_direct_3d_hits() -> void:
+	main._place_in("living")
+	await _wait(0.4)
+	var cx: float = House.room_x("living")
+	var info := {}
+	# 1. PC directa en 3D.
+	var pc_pos := Vector3(cx + 1.48, 1.0, House.BACK_Z + 0.23)
+	var pc_sp: Vector2 = main.cam.unproject_position(pc_pos)
+	main.tap(pc_sp)
+	await _wait(0.15)
+	info["pc_tap_mode"] = main.mode
+	if main.mode != "pc":
+		_fail("tocar la PC en 3D no abre la PC (mode=%s)" % main.mode)
+	else:
+		main.close_immersive()
+	await _wait(0.2)
+	# 2. TV directa en 3D.
+	var tv_pos := Vector3(cx - 1.12, 0.8, House.BACK_Z + 0.23)
+	var tv_sp: Vector2 = main.cam.unproject_position(tv_pos)
+	main.tap(tv_sp)
+	await _wait(0.15)
+	info["tv_tap_mode"] = main.mode
+	if main.mode != "tv":
+		_fail("tocar la TV en 3D no abre la TV (mode=%s)" % main.mode)
+	else:
+		main.close_immersive()
+	await _wait(0.2)
+	# 3. Corneta 3D (speaker_hit si existe + toggle de baile).
+	var has_sp_hit: bool = main.house.has_method("speaker_hit")
+	info["has_speaker_hit"] = has_sp_hit
+	if has_sp_hit:
+		var sp_world := Vector3(cx - 1.48, 0.34, House.BACK_Z + 0.62)
+		if main.house.get("speaker_node") != null:
+			sp_world = (main.house.speaker_node as Node3D).global_position + Vector3(0.0, 0.23, 0.0)
+		var sp_screen: Vector2 = main.cam.unproject_position(sp_world)
+		var sp_orig: Vector3 = main.cam.project_ray_origin(sp_screen)
+		var sp_dir: Vector3 = main.cam.project_ray_normal(sp_screen)
+		var sp_ok: bool = bool(main.house.call("speaker_hit", sp_orig, sp_dir))
+		info["speaker_hit_probe"] = sp_ok
+		if not sp_ok:
+			_fail("house.speaker_hit no detecta la corneta 3D de la Sala")
+	main._start_dance()
+	info["dance_toggle_on"] = main.mode
+	if main.mode != "dance":
+		_fail("_start_dance no entra en modo baile (mode=%s)" % main.mode)
+	main._start_dance()
+	info["dance_toggle_off"] = main.mode
+	if main.mode != "main":
+		_fail("_start_dance no sale de modo baile al volver a activar (mode=%s)" % main.mode)
+	# 4. Pelota del Patio (patio_ball_hit / set_patio_ball_visible).
+	main._place_in("patio")
+	await _wait(0.35)
+	var has_pb_hit: bool = main.house.has_method("patio_ball_hit")
+	var has_pb_vis: bool = main.house.has_method("set_patio_ball_visible")
+	info["has_patio_ball_hit"] = has_pb_hit
+	info["has_set_patio_ball_visible"] = has_pb_vis
+	var energy_saved: float = main.sim.get_need("energy")
+	main.sim.needs["energy"] = 0.8
+	if has_pb_hit and main.house.get("patio_ball") != null:
+		var pb_world: Vector3 = (main.house.patio_ball as Node3D).global_position
+		var pb_screen: Vector2 = main.cam.unproject_position(pb_world)
+		var pb_orig: Vector3 = main.cam.project_ray_origin(pb_screen)
+		var pb_dir: Vector3 = main.cam.project_ray_normal(pb_screen)
+		var pb_ok: bool = bool(main.house.call("patio_ball_hit", pb_orig, pb_dir))
+		info["patio_ball_hit_probe"] = pb_ok
+		if not pb_ok:
+			_fail("house.patio_ball_hit no detecta la pelota 3D del patio")
+	main._start_play()
+	await _wait(0.15)
+	if has_pb_vis and main.house.get("patio_ball") != null and (main.house.patio_ball as Node3D).visible:
+		_fail("al jugar a la pelota en el patio no se oculta la pelota decorativa")
+	if main.mode != "play":
+		_fail("no se pudo iniciar el juego de la pelota en el patio")
+	main._end_play(0)
+	if has_pb_vis and main.house.get("patio_ball") != null and not (main.house.patio_ball as Node3D).visible:
+		_fail("al terminar de jugar no vuelve a mostrarse la pelota decorativa del patio")
+	main.sim.needs["energy"] = energy_saved
+	_metrics["direct_3d"] = info
 
 
 ## HUD compacto (sin barra gigante de anillos) y sistema de clima con relámpagos.

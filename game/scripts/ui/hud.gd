@@ -7,6 +7,7 @@ extends CanvasLayer
 signal action(name: String)
 signal food_chosen(id: String)
 signal room_step(dir: int)
+signal room_hold_changed(dir: int)
 signal setting(key: String, value: Variant)
 signal wardrobe_event(kind: String, value: Variant)
 signal intro_changed(identity: Dictionary)
@@ -94,7 +95,6 @@ var intro_panel: PanelContainer
 var pc_overlay: PcOverlay
 var tv_overlay: TvOverlay
 var slots_overlay: SlotsOverlay
-var living_bar: PanelContainer
 var plant_bar: PanelContainer
 var _plants_drawer: HBoxContainer
 var _plants_open := false
@@ -132,7 +132,6 @@ var _outage_on := false
 var _country_name_lbl: Label
 var _country_sub_lbl: Label
 var _country_effects_lbl: Label
-var _living_slots_btn: Button
 var _health_data: Dictionary = {}
 var _dance_row: HBoxContainer
 var _dance_style := "pop"
@@ -147,6 +146,25 @@ var top_row: Control
 var _confirm_new := false
 var _transition: Control
 var _transition_label: Label
+var _margin: MarginContainer
+var _col: VBoxContainer
+var _action_row: HBoxContainer
+var _room_row: HBoxContainer
+var _room_left_btn: Button
+var _room_right_btn: Button
+var _room_card_sb: StyleBoxFlat
+var _nav_tex_cache := {}
+var _nav_items := {}
+var _nav_t := 0.0
+var _nav_icon_size := 88.0
+var _landscape := false
+var _hold_dir := 0
+var _top_insets := Vector2.ZERO
+var _coin_tex_rect: TextureRect
+var _coin_pill_sb: StyleBoxFlat
+var _top_icon_btns: Array[Button] = []
+var _top_row_hbox: HBoxContainer
+var _room_lbl_min_w := 230.0
 
 
 func _ready() -> void:
@@ -162,6 +180,8 @@ func _ready() -> void:
 	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var insets := _safe_insets()
+	_top_insets = insets
+	_margin = margin
 	margin.add_theme_constant_override("margin_left", 18)
 	margin.add_theme_constant_override("margin_right", 18)
 	margin.add_theme_constant_override("margin_top", 16 + int(insets.x))
@@ -169,6 +189,7 @@ func _ready() -> void:
 	root.add_child(margin)
 
 	var col := VBoxContainer.new()
+	_col = col
 	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	col.add_theme_constant_override("separation", 10)
 	margin.add_child(col)
@@ -202,8 +223,6 @@ func _ready() -> void:
 	col.add_child(spacer)
 	food_tray = _build_food_tray()
 	col.add_child(food_tray)
-	living_bar = _build_living_bar()
-	col.add_child(living_bar)
 	plant_bar = _build_plant_bar()
 	col.add_child(plant_bar)
 	dance_bar = _build_dance_bar()
@@ -265,6 +284,8 @@ func _ready() -> void:
 	root.add_child(_led_rect)
 	set_weather(_weather_kind)
 	set_mode("main")
+	get_viewport().size_changed.connect(_apply_responsive_layout)
+	_apply_responsive_layout()
 
 
 func _process(delta: float) -> void:
@@ -276,6 +297,32 @@ func _process(delta: float) -> void:
 		if _plant_lbl_t >= 1.0:
 			_plant_lbl_t = 0.0
 			set_plant_states(_last_plants)
+	if _hold_dir == -1 and _room_left_btn and not _room_left_btn.is_pressed():
+		_release_room_hold()
+	elif _hold_dir == 1 and _room_right_btn and not _room_right_btn.is_pressed():
+		_release_room_hold()
+	if action_bar and action_bar.visible:
+		_nav_t += delta
+		var pulse: float = 0.5 + 0.5 * sin(_nav_t * 4.5)
+		for id: String in _nav_items:
+			var item: Dictionary = _nav_items[id]
+			var btn: Button = item["btn"] as Button
+			var ic: TextureRect = item["icon"] as TextureRect
+			var sh: TextureRect = item["shadow"] as TextureRect
+			var glow: TextureRect = item["glow"] as TextureRect
+			var hi: bool = bool(item.get("highlight", false))
+			var press_k: float = 0.90 if (btn != null and btn.is_pressed()) else 1.0
+			var target_s: Vector2 = Vector2(press_k, press_k)
+			if ic != null:
+				ic.pivot_offset = ic.size * 0.5
+				ic.scale = ic.scale.lerp(target_s, clampf(delta * 18.0, 0.0, 1.0))
+			if sh != null:
+				sh.pivot_offset = sh.size * 0.5
+				sh.scale = ic.scale if ic != null else target_s
+			if glow != null:
+				glow.visible = hi
+				if hi:
+					glow.modulate.a = 0.28 + 0.36 * pulse
 
 
 func _safe_insets() -> Vector2:
@@ -334,6 +381,7 @@ func _make_theme() -> Theme:
 
 func _build_top_row() -> Control:
 	var row := HBoxContainer.new()
+	_top_row_hbox = row
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_theme_constant_override("separation", 6)
 	# Texto único limpio: "Lía · Feliz" (sin la barra gigante de anillos).
@@ -359,6 +407,7 @@ func _build_top_row() -> Control:
 	var pill := PanelContainer.new()
 	# Chip de monedas: cristal cacao con filo dorado (contraste alto con cualquier fondo).
 	var pill_sb := UiKit.glass(0.86, 26, 8)
+	_coin_pill_sb = pill_sb
 	pill_sb.bg_color = Color(0.2, 0.13, 0.1, 0.72)
 	pill_sb.set_border_width_all(2)
 	pill_sb.border_color = Color(1.0, 0.8, 0.36, 0.6)
@@ -369,6 +418,7 @@ func _build_top_row() -> Control:
 	var pill_box := HBoxContainer.new()
 	pill_box.add_theme_constant_override("separation", 6)
 	var coin := TextureRect.new()
+	_coin_tex_rect = coin
 	coin.texture = Catalog.icon("coin")
 	coin.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	coin.custom_minimum_size = Vector2(34, 34)
@@ -404,6 +454,7 @@ func _build_top_row() -> Control:
 	gear_button.tooltip_text = "Ajustes"
 	gear_button.pressed.connect(func() -> void: open_settings(not settings_panel.visible))
 	row.add_child(gear_button)
+	_top_icon_btns = [weather_button, quests_button, stats_button, gest_btn, gear_button]
 	return row
 
 
@@ -859,24 +910,148 @@ func _build_toast() -> PanelContainer:
 	return p
 
 
+func _load_nav_icon(file_name: String, fallback_key: String) -> Texture2D:
+	if _nav_tex_cache.has(file_name):
+		return _nav_tex_cache[file_name] as Texture2D
+	var path: String = "res://assets/ui/icons/" + file_name
+	var tex: Texture2D = null
+	if ResourceLoader.exists(path):
+		tex = load(path) as Texture2D
+	if tex == null and FileAccess.file_exists(path):
+		var bytes: PackedByteArray = FileAccess.get_file_as_bytes(path)
+		if not bytes.is_empty():
+			var img := Image.new()
+			if img.load_png_from_buffer(bytes) == OK:
+				tex = ImageTexture.create_from_image(img)
+	if tex == null:
+		tex = Catalog.icon(fallback_key)
+	if tex != null:
+		_nav_tex_cache[file_name] = tex
+	return tex
+
+
+func _make_glow_tex(col: Color) -> GradientTexture2D:
+	var g := Gradient.new()
+	g.offsets = PackedFloat32Array([0.0, 0.55, 1.0])
+	g.colors = PackedColorArray([Color(col.r, col.g, col.b, 0.72), Color(col.r, col.g, col.b, 0.25), Color(col.r, col.g, col.b, 0.0)])
+	var gt := GradientTexture2D.new()
+	gt.fill = GradientTexture2D.FILL_RADIAL
+	gt.fill_from = Vector2(0.5, 0.5)
+	gt.fill_to = Vector2(0.5, 0.0)
+	gt.gradient = g
+	gt.width = 96
+	gt.height = 96
+	return gt
+
+
+func _set_nav_highlight(id: String, on: bool) -> void:
+	if not _nav_items.has(id):
+		return
+	var item: Dictionary = _nav_items[id]
+	item["highlight"] = on
+	_nav_items[id] = item
+	var glow: TextureRect = item["glow"] as TextureRect
+	if glow != null and not on:
+		glow.visible = false
+
+
 func _build_action_bar() -> PanelContainer:
 	var card := PanelContainer.new()
+	# Barra completamente transparente: sin recuadro blanco detrás de los 5 botones.
+	card.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var row := HBoxContainer.new()
+	_action_row = row
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_theme_constant_override("separation", 4)
 	var defs := [
-		["eat", "apple", Color("ff9a76"), "Comer"],
-		["play", "ball", Color("8fd3a8"), "Jugar"],
-		["bath", "bath", Color("8fd0f5"), "Bañar"],
-		["sleep", "moon", Color("9a9cf0"), "Dormir"],
-		["style", "shirt", Color("ffb7d0"), "Estilo"],
+		["eat", "nav_eat.png", "apple", Color("ff9a76"), "Comer"],
+		["play", "nav_play.png", "ball", Color("8fd3a8"), "Jugar"],
+		["bath", "nav_bath.png", "bath", Color("8fd0f5"), "Bañar"],
+		["sleep", "nav_sleep.png", "moon", Color("9a9cf0"), "Dormir"],
+		["style", "nav_dress.png", "shirt", Color("ffb7d0"), "Vestir"],
 	]
-	for d in defs:
-		var b := RoundButton.new(Catalog.icon(d[1]), d[2], d[3], 98.0)
+	for d: Array in defs:
+		var id: String = str(d[0])
+		var icon_file: String = str(d[1])
+		var fallback_key: String = str(d[2])
+		var col: Color = d[3] as Color
+		var label_txt: String = str(d[4])
+		var tex: Texture2D = _load_nav_icon(icon_file, fallback_key)
+		var b := Button.new()
+		b.focus_mode = Control.FOCUS_NONE
+		b.action_mode = BaseButton.ACTION_MODE_BUTTON_RELEASE
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var id: String = d[0]
+		var empty_sb := StyleBoxEmpty.new()
+		for st: String in ["normal", "hover", "pressed", "focus", "disabled"]:
+			b.add_theme_stylebox_override(st, empty_sb)
+		var vb := VBoxContainer.new()
+		vb.alignment = BoxContainer.ALIGNMENT_CENTER
+		vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		vb.set_anchors_preset(Control.PRESET_FULL_RECT)
+		vb.add_theme_constant_override("separation", 2)
+		var wrap := Control.new()
+		wrap.custom_minimum_size = Vector2(_nav_icon_size, _nav_icon_size)
+		wrap.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var glow := TextureRect.new()
+		glow.texture = _make_glow_tex(col)
+		glow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		glow.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		glow.set_anchors_preset(Control.PRESET_FULL_RECT)
+		glow.offset_left = -12
+		glow.offset_right = 12
+		glow.offset_top = -12
+		glow.offset_bottom = 12
+		glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		glow.visible = false
+		wrap.add_child(glow)
+		var sh := TextureRect.new()
+		sh.texture = tex
+		sh.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		sh.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		sh.set_anchors_preset(Control.PRESET_FULL_RECT)
+		sh.offset_top = 5
+		sh.offset_bottom = 5
+		sh.modulate = Color(0.06, 0.03, 0.01, 0.42)
+		sh.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		wrap.add_child(sh)
+		var ic := TextureRect.new()
+		ic.texture = tex
+		ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		ic.set_anchors_preset(Control.PRESET_FULL_RECT)
+		ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		wrap.add_child(ic)
+		vb.add_child(wrap)
+		var lbl := Label.new()
+		lbl.text = label_txt
+		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lbl.add_theme_font_size_override("font_size", 24)
+		lbl.add_theme_color_override("font_color", Color("fffaf5"))
+		lbl.add_theme_color_override("font_outline_color", Color(0.16, 0.09, 0.05, 0.88))
+		lbl.add_theme_constant_override("outline_size", 6)
+		lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.50))
+		lbl.add_theme_constant_override("shadow_offset_x", 0)
+		lbl.add_theme_constant_override("shadow_offset_y", 2)
+		lbl.add_theme_constant_override("shadow_outline_size", 4)
+		vb.add_child(lbl)
+		b.add_child(vb)
+		b.custom_minimum_size = Vector2(_nav_icon_size + 12, _nav_icon_size + 34)
 		b.pressed.connect(func() -> void: action.emit(id))
 		buttons[id] = b
+		_nav_items[id] = {
+			"btn": b,
+			"icon_wrap": wrap,
+			"icon": ic,
+			"shadow": sh,
+			"glow": glow,
+			"label": lbl,
+			"color": col,
+			"highlight": false,
+		}
 		row.add_child(b)
 	card.add_child(row)
 	return card
@@ -1041,13 +1216,15 @@ func _update_header_text() -> void:
 	mood_label.text = _mood_text
 
 
-## Reduce la letra de la cabecera (36 -> 22) hasta que "Nombre · Estado" quepa entero.
+## Reduce la letra de la cabecera hasta que "Nombre · Estado" quepa entero.
 func _fit_name() -> void:
 	var room_w := name_label.size.x - 10.0
 	if room_w < 40.0:
 		return
-	var w := UiKit.font().get_string_size(name_label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 36).x
-	var fs := clampi(int(36.0 * room_w / maxf(w, 1.0)), 22, 36)
+	var max_fs: int = 28 if _landscape else 36
+	var min_fs: int = 18 if _landscape else 22
+	var w := UiKit.font().get_string_size(name_label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, max_fs).x
+	var fs := clampi(int(float(max_fs) * room_w / maxf(w, 1.0)), min_fs, max_fs)
 	if name_label.get_theme_font_size("font_size") != fs:
 		name_label.add_theme_font_size_override("font_size", fs)
 
@@ -1081,10 +1258,10 @@ func update_state(sim: Biosim) -> void:
 		(food_cards[id] as Button).modulate.a = 1.0 if sim.coins >= eff_price else 0.45
 		if food_price_labels.has(id):
 			(food_price_labels[id] as Label).text = str(eff_price)
-	(buttons["eat"] as RoundButton).set_highlight(sim.get_need("hunger") < 0.3)
-	(buttons["play"] as RoundButton).set_highlight(sim.get_need("fun") < 0.3)
-	(buttons["bath"] as RoundButton).set_highlight(sim.get_need("hygiene") < 0.3)
-	(buttons["sleep"] as RoundButton).set_highlight(sim.get_need("energy") < 0.3 or sim.get_need("sleep") < 0.3)
+	_set_nav_highlight("eat", sim.get_need("hunger") < 0.3)
+	_set_nav_highlight("play", sim.get_need("fun") < 0.3)
+	_set_nav_highlight("bath", sim.get_need("hygiene") < 0.3)
+	_set_nav_highlight("sleep", sim.get_need("energy") < 0.3 or sim.get_need("sleep") < 0.3)
 
 
 ## Modos: main, food, bath, play, sleep, wardrobe, origin, intro, pc, tv, dance, gym, stargaze, busy.
@@ -1093,7 +1270,6 @@ func set_mode(mode: String) -> void:
 	var immersive := mode in ["pc", "tv", "slots", "dance", "gym", "stargaze", "origin"]
 	action_bar.visible = mode == "main" or mode == "food"
 	room_bar.visible = mode == "main"
-	living_bar.visible = mode == "main" and _room == "living"
 	plant_bar.visible = mode == "main" and _room == "patio"
 	dance_bar.visible = mode == "dance"
 	patio_exit_bar.visible = mode in ["gym", "stargaze"]
@@ -1165,7 +1341,6 @@ func set_room(room_name: String, can_left: bool, can_right: bool, room_id := "")
 	room_label.text = room_name
 	if room_id != "":
 		_room = room_id
-	living_bar.visible = _mode == "main" and _room == "living"
 	plant_bar.visible = _mode == "main" and _room == "patio"
 	if _room != "patio" and _plants_drawer:
 		_plants_open = false
@@ -1251,32 +1426,10 @@ func top_ui_bottom() -> float:
 
 func bottom_ui_top() -> float:
 	var y := 1e9
-	for c: Control in [room_bar, action_bar, living_bar, plant_bar, dance_bar, patio_exit_bar, food_tray, mode_bar, wardrobe_panel, hospital_panel]:
+	for c: Control in [room_bar, action_bar, plant_bar, dance_bar, patio_exit_bar, food_tray, mode_bar, wardrobe_panel, hospital_panel]:
 		if c.visible:
 			y = minf(y, c.get_global_rect().position.y)
 	return y
-
-
-func _build_living_bar() -> PanelContainer:
-	var card := PanelContainer.new()
-	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	card.add_theme_stylebox_override("panel", UiKit.glass(0.76, 24, 6))
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 6)
-	var b_da := UiKit.chip("Bailar", true, func() -> void: enter_dance.emit(), Color("e070a8"))
-	b_da.add_theme_font_size_override("font_size", 21)
-	var b_sl := UiKit.chip("Tragaperras", true, func() -> void: enter_slots.emit(), Color("f0a038"))
-	b_sl.add_theme_font_size_override("font_size", 21)
-	_living_slots_btn = b_sl
-	var hint := UiKit.small("Toca la PC o TV")
-	hint.add_theme_font_size_override("font_size", 18)
-	hint.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	row.add_child(b_da)
-	row.add_child(b_sl)
-	row.add_child(hint)
-	card.add_child(row)
-	card.visible = false
-	return card
 
 
 func _build_dance_bar() -> PanelContainer:
@@ -1676,8 +1829,6 @@ func set_country(country_id: String) -> void:
 		pc_overlay.set_country(_country_id)
 	if tv_overlay:
 		tv_overlay.set_country(_country_id)
-	if _living_slots_btn:
-		_living_slots_btn.visible = CountriesConfig.app_enabled(_country_id, "slots")
 	for id: String in food_price_labels:
 		var f: Dictionary = Catalog.food(id)
 		if not f.is_empty():
@@ -2226,17 +2377,194 @@ func set_gym_cursor(u: float, reps: int, combo: int) -> void:
 
 # --- Barra de cuartos --------------------------------------------------------------
 
+func _start_room_hold(dir: int) -> void:
+	_hold_dir = dir
+	room_hold_changed.emit(dir)
+
+
+func _release_room_hold() -> void:
+	if _hold_dir == 0:
+		return
+	_hold_dir = 0
+	room_hold_changed.emit(0)
+
+
+func is_landscape() -> bool:
+	return _landscape
+
+
+func nav_button_label(id: String) -> String:
+	if not _nav_items.has(id):
+		return ""
+	var item: Dictionary = _nav_items[id]
+	var lbl: Label = item["label"] as Label
+	return lbl.text if lbl != null else ""
+
+
+func nav_button_texture(id: String) -> Texture2D:
+	if not _nav_items.has(id):
+		return null
+	var item: Dictionary = _nav_items[id]
+	var ic: TextureRect = item["icon"] as TextureRect
+	return ic.texture if ic != null else null
+
+
+func _apply_responsive_layout() -> void:
+	if root == null or _margin == null:
+		return
+	var vp: Vector2 = get_viewport().get_visible_rect().size
+	_landscape = vp.x > vp.y
+	var insets: Vector2 = _safe_insets()
+	_top_insets = insets
+	if _landscape:
+		var side_m: int = clampi(int(vp.x * 0.03), 24, 52)
+		_margin.add_theme_constant_override("margin_left", side_m)
+		_margin.add_theme_constant_override("margin_right", side_m)
+		_margin.add_theme_constant_override("margin_top", 8 + int(insets.x))
+		_margin.add_theme_constant_override("margin_bottom", 8 + int(insets.y))
+		if _col:
+			_col.add_theme_constant_override("separation", 4)
+		var tb_sz := 44
+		for tb: Button in _top_icon_btns:
+			if tb != null:
+				tb.custom_minimum_size = Vector2(tb_sz, tb_sz)
+				UiKit.set_icon_button_on(tb, tb == stats_button and stats_panel.visible
+					or tb == weather_button and weather_panel.visible
+					or tb == quests_button and quests_panel.visible)
+		if _coin_tex_rect:
+			_coin_tex_rect.custom_minimum_size = Vector2(26, 26)
+		if coins_label:
+			coins_label.add_theme_font_size_override("font_size", 22)
+		if _coin_pill_sb:
+			_coin_pill_sb.content_margin_top = 4
+			_coin_pill_sb.content_margin_bottom = 4
+			_coin_pill_sb.content_margin_left = 10
+			_coin_pill_sb.content_margin_right = 12
+		if _phone_btn:
+			_phone_btn.custom_minimum_size = Vector2(52, 54)
+			_phone_btn.offset_right = -side_m
+			_phone_btn.offset_left = -side_m - 52
+			_phone_btn.offset_top = 58 + insets.x
+			_phone_btn.offset_bottom = 112 + insets.x
+			_phone_btn.add_theme_font_size_override("font_size", 24)
+		_nav_icon_size = 52.0
+		if _action_row:
+			_action_row.add_theme_constant_override("separation", 18)
+		if action_bar:
+			var ab_sb := StyleBoxEmpty.new()
+			var pad_x: float = clampf(vp.x * 0.14, 40.0, 220.0)
+			ab_sb.content_margin_left = pad_x
+			ab_sb.content_margin_right = pad_x
+			action_bar.add_theme_stylebox_override("panel", ab_sb)
+		if _room_card_sb:
+			_room_card_sb.content_margin_left = 10
+			_room_card_sb.content_margin_right = 10
+			_room_card_sb.content_margin_top = 4
+			_room_card_sb.content_margin_bottom = 4
+		if _room_row:
+			_room_row.add_theme_constant_override("separation", 10)
+		if _room_left_btn:
+			_room_left_btn.custom_minimum_size = Vector2(56, 40)
+		if _room_right_btn:
+			_room_right_btn.custom_minimum_size = Vector2(56, 40)
+		_room_lbl_min_w = 170.0
+		if room_label:
+			room_label.custom_minimum_size.x = _room_lbl_min_w
+			room_label.add_theme_font_size_override("font_size", 24)
+	else:
+		_margin.add_theme_constant_override("margin_left", 18)
+		_margin.add_theme_constant_override("margin_right", 18)
+		_margin.add_theme_constant_override("margin_top", 16 + int(insets.x))
+		_margin.add_theme_constant_override("margin_bottom", 18 + int(insets.y))
+		if _col:
+			_col.add_theme_constant_override("separation", 10)
+		for tb: Button in _top_icon_btns:
+			if tb != null:
+				tb.custom_minimum_size = Vector2(TOP_BTN, TOP_BTN)
+				UiKit.set_icon_button_on(tb, tb == stats_button and stats_panel.visible
+					or tb == weather_button and weather_panel.visible
+					or tb == quests_button and quests_panel.visible)
+		if _coin_tex_rect:
+			_coin_tex_rect.custom_minimum_size = Vector2(34, 34)
+		if coins_label:
+			coins_label.add_theme_font_size_override("font_size", 28)
+		if _coin_pill_sb:
+			_coin_pill_sb.content_margin_top = 8
+			_coin_pill_sb.content_margin_bottom = 8
+			_coin_pill_sb.content_margin_left = 12
+			_coin_pill_sb.content_margin_right = 14
+		if _phone_btn:
+			_phone_btn.custom_minimum_size = Vector2(62, 68)
+			_phone_btn.offset_right = -18
+			_phone_btn.offset_left = -80
+			_phone_btn.offset_top = 86 + insets.x
+			_phone_btn.offset_bottom = 154 + insets.x
+			_phone_btn.add_theme_font_size_override("font_size", 30)
+		_nav_icon_size = 88.0
+		if _action_row:
+			_action_row.add_theme_constant_override("separation", 4)
+		if action_bar:
+			action_bar.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+		if _room_card_sb:
+			_room_card_sb.content_margin_left = 14
+			_room_card_sb.content_margin_right = 14
+			_room_card_sb.content_margin_top = 10
+			_room_card_sb.content_margin_bottom = 10
+		if _room_row:
+			_room_row.add_theme_constant_override("separation", 18)
+		if _room_left_btn:
+			_room_left_btn.custom_minimum_size = Vector2(76, 64)
+		if _room_right_btn:
+			_room_right_btn.custom_minimum_size = Vector2(76, 64)
+		_room_lbl_min_w = 230.0
+		if room_label:
+			room_label.custom_minimum_size.x = _room_lbl_min_w
+			room_label.add_theme_font_size_override("font_size", 32)
+	var lbl_fs: int = 17 if _landscape else 24
+	var btn_h_pad: float = 22.0 if _landscape else 34.0
+	for id: String in _nav_items:
+		var item: Dictionary = _nav_items[id]
+		var wrap: Control = item["icon_wrap"] as Control
+		var lbl: Label = item["label"] as Label
+		var b: Button = item["btn"] as Button
+		if wrap != null:
+			wrap.custom_minimum_size = Vector2(_nav_icon_size, _nav_icon_size)
+		if lbl != null:
+			lbl.add_theme_font_size_override("font_size", lbl_fs)
+		if b != null:
+			b.custom_minimum_size = Vector2(_nav_icon_size + (8.0 if _landscape else 12.0), _nav_icon_size + btn_h_pad)
+	_fit_name()
+
+
 func _build_room_bar() -> PanelContainer:
 	var card := PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_room_card_sb = StyleBoxFlat.new()
+	_room_card_sb.bg_color = Color(1.0, 0.958, 0.925, 0.88)
+	_room_card_sb.set_corner_radius_all(34)
+	_room_card_sb.set_border_width_all(2)
+	_room_card_sb.border_color = Color(0.93, 0.82, 0.73, 0.88)
+	_room_card_sb.shadow_color = Color(0.16, 0.08, 0.04, 0.22)
+	_room_card_sb.shadow_size = 12
+	_room_card_sb.shadow_offset = Vector2(0, 5)
+	_room_card_sb.content_margin_left = 14
+	_room_card_sb.content_margin_right = 14
+	_room_card_sb.content_margin_top = 10
+	_room_card_sb.content_margin_bottom = 10
+	card.add_theme_stylebox_override("panel", _room_card_sb)
 	var row := HBoxContainer.new()
+	_room_row = row
 	row.add_theme_constant_override("separation", 18)
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	var arrow: Texture2D = load("res://ui/icons/arrow.svg")
 	var left := _arrow_button(arrow, false)
-	left.pressed.connect(func() -> void: room_step.emit(-1))
+	left.button_down.connect(func() -> void: _start_room_hold(-1))
+	left.button_up.connect(func() -> void: _release_room_hold())
 	var right := _arrow_button(arrow, true)
-	right.pressed.connect(func() -> void: room_step.emit(1))
+	right.button_down.connect(func() -> void: _start_room_hold(1))
+	right.button_up.connect(func() -> void: _release_room_hold())
+	_room_left_btn = left
+	_room_right_btn = right
 	room_label = Label.new()
 	room_label.custom_minimum_size.x = 230
 	room_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

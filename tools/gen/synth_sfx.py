@@ -140,13 +140,148 @@ def write_wav(path, x):
 
 # --- Sonidos ---------------------------------------------------------------------------
 
+def _modal_hit(n, modes, pitch_drop=0.0, drop_tau=0.011):
+    """Suma de modos amortiguados (madera, cerámica, piedra) con caída de tono al impacto."""
+    out = [0.0] * n
+    for freq, amp, tau in modes:
+        ph = 0.0
+        for i in range(n):
+            t = i / SR
+            f = freq * (1.0 + pitch_drop * math.exp(-t / drop_tau))
+            ph += TAU * f / SR
+            env = math.exp(-t / tau) * min(1.0, i / 12.0)
+            out[i] += math.sin(ph) * amp * env
+    return out
+
+
+def _dry_knock_burst(rng, dur_sec, freq, bw, tau, amp):
+    """Transitorio muy corto filtrado (sin cola de ruido arenoso)."""
+    m = max(8, int(dur_sec * SR))
+    src = pink_band(m, rng, max(80.0, freq - bw * 0.6), min(SR * 0.45, freq + bw * 0.6))
+    filt = bandpass(src, freq, bw)
+    e = env_ad(m, 0.0005, tau)
+    return [v * e[i] * amp for i, v in enumerate(filt)]
+
+
+def _toe_settle(base, at_sec, src, gain):
+    """Pequeño apoyo de puntera tras el talón para realismo."""
+    return place(base, src, at_sec, gain)
+
+
+def step_wood(rng, variant=0):
+    """Pisada cálida y hueca sobre tabla de madera (140-240 Hz, sin ruido arenoso)."""
+    dur = 0.18 + 0.01 * (variant % 2)
+    n = int(dur * SR)
+    # Frecuencias distintas por variante (como pisar tablas ligeramente distintas).
+    base_f = (152.0, 178.0, 206.0)[variant % 3] * rng.uniform(0.97, 1.03)
+    modes = [
+        (base_f * 0.56, 0.30, 0.022),   # cavidad grave bajo la tarima
+        (base_f, 0.85, 0.036),          # resonancia principal de la tabla (140-240 Hz)
+        (base_f * 1.44, 0.52, 0.024),   # cuerpo hueco de tabla (220-310 Hz)
+        (base_f * 2.45, 0.30, 0.011),   # golpe seco de madera dura (370-520 Hz)
+    ]
+    body = _modal_hit(n, modes, pitch_drop=0.28, drop_tau=0.009)
+    # Ligero ataque de tacón/suela seco y corto (15 ms, filtrado en medios-graves).
+    heel = _dry_knock_burst(rng, 0.016, 480.0 + 70.0 * variant, 360.0, 0.0032, 3.2)
+    out = mix(body, heel)
+    # Micro apoyo de la puntera unos ms después.
+    toe_modes = [
+        (base_f * 1.10, 0.36, 0.022),
+        (base_f * 1.65, 0.24, 0.014),
+    ]
+    toe = _modal_hit(int(0.085 * SR), toe_modes, pitch_drop=0.18, drop_tau=0.007)
+    _toe_settle(out, 0.044 + rng.uniform(0.0, 0.008), toe, 0.42)
+    out = lowpass(lowpass(highpass(out, 45), 1850), 2100)
+    return normalize(fade(out[:n], 0.001, 0.025), 0.58)
+
+
+def step_tile(rng, variant=0):
+    """Pisada seca y nítida sobre baldosa/cerámica/piedra (650-1800 Hz, caída ~0.05 s)."""
+    dur = 0.145 + 0.008 * (variant % 2)
+    n = int(dur * SR)
+    base_f = (760.0, 890.0, 1020.0)[variant % 3] * rng.uniform(0.97, 1.03)
+    modes = [
+        (240.0 + 28.0 * variant, 0.34, 0.013),      # peso compacto de piedra/suela
+        (base_f, 0.72, 0.014),                      # golpe cristalino principal
+        (base_f * 1.37, 0.56, 0.010),               # brillo cerámico corto
+        (min(1790.0, base_f * 1.72), 0.36, 0.007),  # borde agudo que cae rapidísimo
+    ]
+    body = _modal_hit(n, modes, pitch_drop=0.10, drop_tau=0.004)
+    # Clic seco de suela dura (9 ms, sin cola sibilante).
+    tap = _dry_knock_burst(rng, 0.009, 1380.0 + 130.0 * variant, 700.0, 0.0018, 2.2)
+    out = mix(body, tap)
+    # Leve toque secundario de puntera.
+    toe_modes = [
+        (base_f * 1.12, 0.28, 0.009),
+        (min(1780.0, base_f * 1.52), 0.18, 0.006),
+    ]
+    toe = _modal_hit(int(0.055 * SR), toe_modes, pitch_drop=0.08, drop_tau=0.003)
+    _toe_settle(out, 0.036 + rng.uniform(0.0, 0.007), toe, 0.28)
+    out = lowpass(lowpass(highpass(out, 110), 2600), 2900)
+    return normalize(fade(out[:n], 0.0005, 0.028), 0.56)
+
+
+def step_grass(rng, variant=0):
+    """Pisada suave sobre césped/tierra: grave sordo (90-180 Hz) + mínimo roce < 1800 Hz."""
+    dur = 0.185 + 0.01 * (variant % 2)
+    n = int(dur * SR)
+    base_f = (98.0, 122.0, 148.0)[variant % 3] * rng.uniform(0.96, 1.04)
+    # Cuerpo grave sordo y acolchado.
+    body = _modal_hit(n, [
+        (base_f, 0.85, 0.038),
+        (base_f * 1.42, 0.24, 0.022),
+    ], pitch_drop=0.22, drop_tau=0.014)
+    att = env_ad(n, 0.008, 0.055)
+    body = [v * att[i] for i, v in enumerate(body)]
+    # Roce orgánico suave con ruido rosa filtrado (cero ruido blanco, siempre < 1800 Hz).
+    rustle = normalize(pink_band(n, rng, 220.0, 1280.0 + 160.0 * variant), 0.42)
+    r_env = env_ad(n, 0.014, 0.032 + 0.006 * variant)
+    out = [b + r * r_env[i] * 0.72 for i, (b, r) in enumerate(zip(body, rustle))]
+    # Micro-crujidos muy tenues de briznas de hierba (siempre < 1700 Hz).
+    for _ in range(5):
+        at = rng.uniform(0.012, 0.075)
+        blade = _dry_knock_burst(rng, 0.018, rng.uniform(620.0, 1420.0), 420.0, 0.0045, rng.uniform(0.9, 1.6))
+        place(out, blade, at)
+    out = lowpass(lowpass(highpass(out, 45), 1600), 1750)
+    return normalize(fade(out[:n], 0.004, 0.035), 0.52)
+
+
+def step_wet(rng, variant=0):
+    """Pisada húmeda con leve chapoteo sobre césped o piedra mojada (lluvia)."""
+    dur = 0.205 + 0.012 * (variant % 2)
+    n = int(dur * SR)
+    base_f = (106.0, 132.0)[variant % 2] * rng.uniform(0.96, 1.04)
+    # Golpe sordo amortiguado.
+    thump = _modal_hit(n, [
+        (base_f, 0.72, 0.032),
+        (base_f * 2.1, 0.16, 0.012),
+    ], pitch_drop=0.20, drop_tau=0.011)
+    # Chapoteo suave: ruido rosa por formante móvil (efecto líquido/squish).
+    src = pink_band(n, rng, 280.0, 2900.0)
+    res = Resonator(900.0, 620.0)
+    splash = []
+    for i, v in enumerate(src):
+        t = i / SR
+        u = min(1.0, t / 0.12)
+        f = 760.0 + 980.0 * math.sin(math.pi * u) + 180.0 * variant
+        res.set(f, 640.0)
+        env = min(1.0, t / 0.007) * math.exp(-t / 0.046)
+        splash.append(res(v) * env)
+    out = [t_v * 0.78 + s_v * 0.85 for t_v, s_v in zip(thump, splash)]
+    # Micro-gotas / burbujitas que saltan al pisar el charco.
+    drops = 6 + variant
+    for k in range(drops):
+        at = 0.014 + k * 0.013 + rng.uniform(0.0, 0.010)
+        drop = rain_drop_sample(rng, 950.0, 2350.0, 0.003, 0.0085, click_gain=0.14)
+        place(out, drop, at, rng.uniform(0.22, 0.42))
+    out = lowpass(lowpass(highpass(out, 55), 3200), 3600)
+    return normalize(fade(out[:n], 0.002, 0.035), 0.56)
+
+
 def footstep(rng, bright):
-    n = int(0.16 * SR)
-    e = env_ad(n, 0.003, 0.03)
-    thump = [math.sin(TAU * (70 + 40 * math.exp(-i / 300)) * i / SR) * e[i] for i in range(n)]
-    scuff = lowpass(noise(n, rng), 900 + 700 * bright)
-    scuff = [v * e[i] * 0.9 for i, v in enumerate(scuff)]
-    return fade(normalize(mix([v * 0.8 for v in thump], scuff), 0.55))
+    """Compatibilidad con step_1/2/3: pisada cálida realista sin ruido arenoso."""
+    variant = int(round(bright * 2.0))
+    return step_wood(rng, variant)
 
 
 def key_jingle(rng):
@@ -1141,7 +1276,14 @@ def main():
     rng = random.Random(20261220)
     sounds = {}
     for k in range(3):
-        sounds["step_%d" % (k + 1)] = footstep(rng, k / 2.0)
+        sounds["step_%d" % (k + 1)] = footstep(random.Random(20270110 + k), k / 2.0)
+    # v0.16.0: pisadas reales por superficie (semillas propias, sin ruido arenoso).
+    for k in range(3):
+        sounds["step_wood_%d" % (k + 1)] = step_wood(random.Random(20270120 + k), k)
+        sounds["step_tile_%d" % (k + 1)] = step_tile(random.Random(20270130 + k), k)
+        sounds["step_grass_%d" % (k + 1)] = step_grass(random.Random(20270140 + k), k)
+    for k in range(2):
+        sounds["step_wet_%d" % (k + 1)] = step_wet(random.Random(20270150 + k), k)
     sounds["key"] = key_jingle(rng)
     sounds["door_open"] = door_open(rng)
     sounds["door_close"] = door_close(rng)

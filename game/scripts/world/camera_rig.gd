@@ -41,27 +41,59 @@ var follow_x := 0.0
 const ZOOM_MIN := 0.8
 const ZOOM_MAX := 2.0
 var zoom := 1.0
+## Últimos parámetros de fit_full y aspecto aplicado (para reencuadrar al rotar).
+var _full_params: Dictionary = {}
+var _last_aspect := -1.0
+## Planos de cuarto a los que se ajusta suavemente FOV/distancia en horizontal.
+const WIDE_SHOTS := {"living_wide": 6.0, "bath": 5.0, "kitchen": 5.0, "play": 5.0, "gym": 5.0, "sleep": 4.0}
 
 
 func _ready() -> void:
-	var s: Dictionary = shots[shot]
-	_pos = s["pos"] + Vector3(follow_x, 0, 0)
-	_look = s["look"] + Vector3(follow_x, 0, 0)
-	_fov = s["fov"]
+	_last_aspect = _aspect()
+	_pos = _goal("pos")
+	_look = _goal("look")
+	_fov = _goal_fov()
 	_apply()
+
+
+## Aspecto actual del viewport (ancho / alto). Seguro antes de entrar al árbol.
+func _aspect() -> float:
+	var vp := get_viewport()
+	if vp == null:
+		return 9.0 / 16.0
+	var sz := vp.get_visible_rect().size
+	return sz.x / maxf(sz.y, 1.0)
+
+
+## Verdadero cuando el viewport está en horizontal (landscape).
+func is_landscape() -> bool:
+	return _aspect() > 1.05
+
+
+## Factor suave 0..1 desde vertical (<= 1.05) hasta horizontal panorámico (~1.8).
+func _landscape_k() -> float:
+	return clampf((_aspect() - 1.05) / 0.75, 0.0, 1.0)
+
+
+## Actualiza el objetivo lateral X que la cámara sigue suavemente.
+func set_follow_x(world_x: float) -> void:
+	follow_x = world_x
 
 
 ## Ajusta el plano de cuerpo entero para que el personaje (de los pies a lo alto de
 ## la cabeza) quepa entre la tarjeta de necesidades y la barra inferior. Esa zona
-## libre cambia con la proporción de la pantalla (16:9, 20:9, tableta).
-## La cámara mantiene la altura (KEEP_HEIGHT), así que basta con la fracción vertical.
+## libre cambia con la proporción de la pantalla (16:9, 20:9, tableta, horizontal).
 func fit_full(top_frac: float, bottom_frac: float, top_y: float, bottom_y := -0.04) -> void:
+	_full_params = {"top_frac": top_frac, "bottom_frac": bottom_frac, "top_y": top_y, "bottom_y": bottom_y}
 	var free := clampf(bottom_frac - top_frac, 0.3, 0.95)
-	var fov_deg: float = SHOTS["full"]["fov"]
+	var k := _landscape_k()
+	var base_fov: float = SHOTS["full"]["fov"]
+	var fov_deg := base_fov + 7.0 * k
 	var span := (top_y - bottom_y) / free  # alto del mundo visible en el plano del personaje
 	var dist := span / (2.0 * tan(deg_to_rad(fov_deg) * 0.5))
 	var center_y := top_y - (0.5 - top_frac) * span
-	shots["full"] = {"pos": Vector3(0.0, center_y + 0.1, dist), "look": Vector3(0.0, center_y, 0.0), "fov": fov_deg}
+	shots["full"] = {"pos": Vector3(0.0, center_y + 0.1 + 0.04 * k, dist), "look": Vector3(0.0, center_y, 0.0), "fov": fov_deg}
+	_last_aspect = _aspect()
 	if shot == "full":
 		set_shot("full", true)
 
@@ -95,7 +127,16 @@ func settled(eps := 0.02) -> bool:
 	return _pos.distance_to(_goal("pos")) < eps and _look.distance_to(_goal("look")) < eps
 
 
-## Posición o punto de mira del plano actual, con el zoom y el cuarto aplicados.
+## FOV objetivo del plano actual (amplía suavemente en horizontal para mostrar más cuarto).
+func _goal_fov() -> float:
+	var s: Dictionary = shots[shot]
+	var base_fov: float = float(s["fov"])
+	if s.has("focus") or not WIDE_SHOTS.has(shot):
+		return base_fov
+	return base_fov + float(WIDE_SHOTS[shot]) * _landscape_k()
+
+
+## Posición o punto de mira del plano actual, con el zoom, horizontal y cuarto aplicados.
 func _goal(key: String) -> Vector3:
 	var s: Dictionary = shots[shot]
 	var p: Vector3 = s[key]
@@ -104,6 +145,21 @@ func _goal(key: String) -> Vector3:
 		p = f + (p - f) / zoom
 		if key == "pos":
 			p.y = maxf(p.y, 0.12)  # nunca bajo el suelo
+	elif WIDE_SHOTS.has(shot):
+		var k := _landscape_k()
+		if k > 0.0:
+			var base_fov: float = float(s["fov"])
+			var adj_fov: float = base_fov + float(WIDE_SHOTS[shot]) * k
+			var l: Vector3 = s["look"]
+			if shot == "living_wide":
+				if key == "look":
+					p = Vector3(lerpf(p.x, p.x * 0.4, k), p.y + 0.04 * k, p.z - 0.1 * k)
+				elif key == "pos":
+					var ratio := tan(deg_to_rad(base_fov) * 0.5) / tan(deg_to_rad(adj_fov) * 0.5)
+					p = Vector3(p.x, p.y + 0.06 * k, l.z + (p.z - l.z) * ratio)
+			elif key == "pos":
+				var ratio := tan(deg_to_rad(base_fov) * 0.5) / tan(deg_to_rad(adj_fov) * 0.5)
+				p = Vector3(p.x, p.y + 0.04 * k, l.z + (p.z - l.z) * ratio)
 	return p + Vector3(follow_x, 0, 0)
 
 
@@ -113,17 +169,22 @@ func set_shot(shot_name: String, instant := false) -> void:
 		_sway_k = float(STILL_SHOTS.get(shot, 1.0))
 		_pos = _goal("pos")
 		_look = _goal("look")
-		_fov = shots[shot]["fov"]
+		_fov = _goal_fov()
 		_vel_pos = Vector3.ZERO
 		_vel_look = Vector3.ZERO
 		_apply()
 
 
 func _process(delta: float) -> void:
+	var asp := _aspect()
+	if _last_aspect > 0.0 and absf(asp - _last_aspect) > 0.02:
+		_last_aspect = asp
+		if not _full_params.is_empty():
+			fit_full(float(_full_params["top_frac"]), float(_full_params["bottom_frac"]),
+					float(_full_params["top_y"]), float(_full_params["bottom_y"]))
 	# Subpasos de MAX_DT como mucho (y un pico de más de 4 pasos se descarta): el muelle
 	# es estable en cualquier fotograma y conserva su velocidad aunque el móvil vaya lento.
 	var dt := clampf(delta, 0.0, MAX_DT * 4.0)
-	var s: Dictionary = shots[shot]
 	var goal_pos := _goal("pos")
 	var goal_look := _goal("look")
 	var left := dt
@@ -132,7 +193,7 @@ func _process(delta: float) -> void:
 		_pos = _smooth(_pos, goal_pos, h, true)
 		_look = _smooth(_look, goal_look, h, false)
 		left -= h
-	var goal_fov: float = s["fov"]
+	var goal_fov := _goal_fov()
 	_fov = lerpf(_fov, goal_fov, 1.0 - exp(-dt * 3.0))
 	var sway_goal: float = float(STILL_SHOTS.get(shot, 1.0))
 	_sway_k = lerpf(_sway_k, sway_goal, 1.0 - exp(-dt * 2.5))

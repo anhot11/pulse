@@ -44,6 +44,8 @@ var bed: Node3D
 var blanket: Node3D
 var plate: Node3D
 var shower_head: Node3D
+var speaker_node: Node3D
+var patio_ball: Node3D
 var closet_doors: Array[Node3D] = []
 var watch: Node3D  # el personaje: las puertas se abren cuando se acerca
 var front_door: Node3D
@@ -175,6 +177,16 @@ static func room_at(x: float) -> String:
 			d = e
 			best = id
 	return best
+
+
+## Superficie del suelo bajo `world_x` para sonidos de pisadas reales.
+static func surface_at(world_x: float) -> String:
+	var id := room_at(world_x)
+	if id == "bath" or id == "kitchen":
+		return "tile"
+	if id == "patio":
+		return "grass"
+	return "wood"
 
 
 func bed_center() -> Vector3:
@@ -1923,12 +1935,30 @@ func _build_living(cx: float) -> void:
 	chair_back.position = Vector3(dx, 0.72, BACK_Z + 1.05)
 	add_child(chair_back)
 	_box(Vector3(0.05, 0.3, 0.02), dark, Vector3(dx, 0.58, BACK_Z + 1.09))
-	# Props 3D reales DENTRO del encuadre vertical: monstera a la izquierda del sofá,
-	# planta en maceta a su derecha (adelantada: entre brazo y escritorio solo hay 12 cm)
-	# y altavoz delante del mueble de la tele (detrás se atravesaría con él).
+	# Props 3D reales: monstera a la izquierda del sofá, planta a su derecha y corneta
+	# sobre soporte bajo de nogal a la izquierda del mueble de la tele (sin tapar la pantalla).
 	_place_prop("res://assets/props/monstera.glb", Vector3(cx - 0.88, 0.0, BACK_Z + 0.62), 0.85, 0.0)
 	_place_prop("res://assets/props/potted_plant.glb", Vector3(cx + 0.94, 0.0, BACK_Z + 1.16), 0.58, 0.0)
-	_place_prop("res://assets/props/speaker.glb", Vector3(cx - 1.48, 0.0, BACK_Z + 0.62), 0.68, 18.0)
+	var spk_pos := Vector3(cx - 1.86, 0.0, BACK_Z + 0.38)
+	var spk_stand := Node3D.new()
+	spk_stand.name = "SpeakerStand"
+	spk_stand.position = spk_pos
+	spk_stand.rotation_degrees.y = 22.0
+	add_child(spk_stand)
+	_wood_box(Vector3(0.34, 0.032, 0.32), shelf_wood, Vector3(0.0, 0.204, 0.0), spk_stand)
+	_box(Vector3(0.30, 0.01, 0.012), brass, Vector3(0.0, 0.204, 0.162), spk_stand)
+	for lx_s: float in [-0.13, 0.13]:
+		for lz_s: float in [-0.12, 0.12]:
+			_cyl(0.017, 0.011, 0.19, legs, Vector3(lx_s, 0.095, lz_s), spk_stand, 8)
+	speaker_node = _place_prop("res://assets/props/speaker.glb", spk_pos + Vector3(0.0, 0.22, 0.0), 0.68, 22.0)
+	if speaker_node == null:
+		speaker_node = Node3D.new()
+		speaker_node.position = spk_pos + Vector3(0.0, 0.22, 0.0)
+		speaker_node.rotation_degrees.y = 22.0
+		add_child(speaker_node)
+		_box(Vector3(0.28, 0.62, 0.26), _mat(Color("26282e"), 0.5), Vector3(0.0, 0.31, 0.0), speaker_node)
+		_cyl(0.095, 0.095, 0.02, _mat(Color("181a1f"), 0.65), Vector3(0.0, 0.22, 0.132), speaker_node, 16).rotation.x = PI * 0.5
+		_cyl(0.055, 0.055, 0.02, _mat(Color("181a1f"), 0.65), Vector3(0.0, 0.46, 0.132), speaker_node, 16).rotation.x = PI * 0.5
 	# Luces suaves de baile (apagadas normalmente; en Ultra Bajo no se encienden).
 	_dance_lights.clear()
 	for pair: Array in [[Vector3(cx - 1.1, 2.35, 0.35), Color("ff7eb6")], [Vector3(cx + 1.1, 2.35, 0.35), Color("7cb8ff")]]:
@@ -2617,6 +2647,7 @@ func _build_patio(cx: float) -> void:
 		_cat_look_t = randf_range(1.2, 2.4)
 		_cat_leaving = false
 	_place_prop("res://assets/props/cat_statue.glb", Vector3(cx - 1.72, 0.0, 0.42), 0.42, 32.0)
+	patio_ball = _build_patio_ball(Vector3(cx + 0.12, 0.14, 0.42))
 	# Matas de hierba estilizadas suaves (sin el GLB negro/espinoso).
 	var tuft_m := _pbr_mat(Color("4c8f47"), "stone", 0.95, 1.8, 0.25)
 	for gp: Array in [
@@ -3352,6 +3383,45 @@ func _build_precip_fx(cx: float, is_hail: bool) -> CPUParticles3D:
 	return p
 
 
+## Pelota de playa colorida apoyada en el césped del patio (textura de gajos, sin luces extra).
+func _build_patio_ball(pos: Vector3) -> Node3D:
+	var root := Node3D.new()
+	root.name = "PatioBall"
+	root.position = pos
+	root.rotation_degrees = Vector3(18.0, -25.0, 22.0)
+	add_child(root)
+	var img := Image.create(64, 32, false, Image.FORMAT_RGB8)
+	var stripes: Array[Color] = [
+		Color("ef5350"), Color("fff8f0"),
+		Color("ffd54f"), Color("42a5f5"),
+		Color("fff8f0"), Color("66bb6a"),
+	]
+	var cap_col := Color("fff8f0")
+	for y in 32:
+		var is_cap := y < 4 or y >= 28
+		for x in 64:
+			var idx := mini(int(float(x) * float(stripes.size()) / 64.0), stripes.size() - 1)
+			img.set_pixel(x, y, cap_col if is_cap else stripes[idx])
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = ImageTexture.create_from_image(img)
+	mat.roughness = 0.28
+	mat.metallic_specular = 0.65
+	var sm := SphereMesh.new()
+	sm.radius = 0.14
+	sm.height = 0.28
+	sm.radial_segments = 24
+	sm.rings = 16
+	var mi := _add(sm, mat, Vector3.ZERO, root)
+	mi.name = "BallMesh"
+	return root
+
+
+## Muestra u oculta la pelota de playa en el patio (p. ej. mientras se juega con ella).
+func set_patio_ball_visible(on: bool) -> void:
+	if patio_ball:
+		patio_ball.visible = on
+
+
 ## Raycast rápido en la Sala para tocar directamente la PC o la TV en 3D.
 func living_hit(origin: Vector3, dir: Vector3) -> String:
 	var cx := room_x("living")
@@ -3367,6 +3437,35 @@ func living_hit(origin: Vector3, dir: Vector3) -> String:
 	if absf(p.x - tv_x) < 0.62 and p.y > 0.35 and p.y < 1.25:
 		return "tv"
 	return ""
+
+
+## Detecta toque/clic sobre la corneta de la Sala (con margen cómodo para móvil).
+func speaker_hit(origin: Vector3, dir: Vector3) -> bool:
+	if speaker_node == null or dir.length_squared() < 1e-8:
+		return false
+	var c := speaker_node.global_position + Vector3(0.0, 0.23, 0.0)
+	var box := AABB(c - Vector3(0.30, 0.56, 0.28), Vector3(0.60, 1.12, 0.56))
+	if box.intersects_ray(origin, dir) != null:
+		return true
+	var d := dir.normalized()
+	var to_c := c - origin
+	var t := to_c.dot(d)
+	if t < 0.0:
+		return false
+	return (origin + d * t).distance_to(c) < 0.42
+
+
+## Detecta toque/clic sobre la pelota del patio (con margen cómodo para móvil).
+func patio_ball_hit(origin: Vector3, dir: Vector3) -> bool:
+	if patio_ball == null or not patio_ball.visible or dir.length_squared() < 1e-8:
+		return false
+	var c := patio_ball.global_position
+	var d := dir.normalized()
+	var to_c := c - origin
+	var t := to_c.dot(d)
+	if t < 0.0:
+		return false
+	return (origin + d * t).distance_to(c) < 0.30
 
 
 ## Raycast rápido en el Patio para detectar si el usuario tocó una maceta (0..2).

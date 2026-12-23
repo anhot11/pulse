@@ -13,6 +13,7 @@ signal bite_taken(index: int)
 signal food_grabbed
 signal eat_finished
 signal arrived
+signal footstep(side: String)
 
 const SKIN_SHADER := preload("res://shaders/skin.gdshader")
 const SKIN_LITE_SHADER := preload("res://shaders/skin_lite.gdshader")
@@ -48,7 +49,9 @@ const SPRING_BONES := ["spine_01", "spine_02", "spine_03", "neck_01", "head",
 	"upperarm_l", "lowerarm_l", "upperarm_r", "lowerarm_r"]
 const ARM_SPRINGS := ["upperarm_l", "lowerarm_l", "upperarm_r", "lowerarm_r"]
 const WALK_SPEED := 1.25
+const RUN_SPEED := 2.40
 const STRIDE := 0.56
+const RUN_STRIDE := 0.82
 
 enum Pose { IDLE, EAT, HAPPY, BATH, PLAY, SLEEP }
 
@@ -175,7 +178,12 @@ var jiggle_peak := {"chest": 0.0, "glute": 0.0, "drape": 0.0, "hair": 0.0}
 var _last_pos := Vector3.ZERO
 var _a_pose_deg := 90.0
 
-# Caminar.
+# Caminar y correr.
+var run_amount := 0.0  # 0 = caminar, 1 = correr (mezcla fluida)
+var _run_goal := false
+var _mood_energy := 0.8
+var _mood_hunger := 0.8
+var _walk_hand_w := {"l": 0.0, "r": 0.0}
 var _walk_from := Vector3.ZERO
 var _walk_to := Vector3.ZERO
 var _walk_t := -1.0
@@ -1096,6 +1104,44 @@ func is_walking() -> bool:
 	return _walk_stage != 0
 
 
+## Activa o desactiva el modo correr (mezcla suave entre walk y run).
+func set_running(on: bool) -> void:
+	_run_goal = on
+
+
+func is_running() -> bool:
+	return _run_goal
+
+
+## Ajusta el vigor de la marcha según energía y hambre (por defecto 0.8, 0.8).
+func set_energy_mood(energy: float, hunger: float) -> void:
+	_mood_energy = clampf(energy, 0.0, 1.0)
+	_mood_hunger = clampf(hunger, 0.0, 1.0)
+
+
+## Factor de fatiga suave [0..1] cuando energy < 0.35 o hunger < 0.25.
+func _fatigue_amount() -> float:
+	var e_fat := smoothstep(0.35, 0.05, _mood_energy)
+	var h_fat := smoothstep(0.25, 0.05, _mood_hunger)
+	return clampf(maxf(e_fat, h_fat), 0.0, 1.0)
+
+
+func _mood_speed_mult() -> float:
+	return lerpf(1.0, 0.78, _fatigue_amount())
+
+
+## True si el personaje lleva calzado equipado (para sonido descalzo vs. calzado).
+func has_shoes_equipped() -> bool:
+	if outfit != null:
+		for id: String in outfit.equipped():
+			var it: Dictionary = Wardrobe.item(id)
+			if str(it.get("slot", "")) == "footwear":
+				return true
+		return false
+	var st: Dictionary = current_set_state()
+	return str(st.get("footwear", "")) != ""
+
+
 ## Comer: la mano va del plato a la boca varias veces (con señales para el bocado). Con
 ## la comida (FoodModel) su punto de bocado, no la mano, es lo que llega a la boca.
 ## Si `manual` es true, coge la comida del plato y espera sosteniéndola hasta cada llamada
@@ -1348,42 +1394,55 @@ func _process_body(delta: float) -> void:
 
 
 func _update_walk(delta: float) -> void:
-	var turn_speed := 5.5
+	var fatigue := _fatigue_amount()
+	var mood_mult := _mood_speed_mult()
+	var run_target := 1.0 if _run_goal else 0.0
+	run_amount = move_toward(run_amount, run_target, delta * (3.6 if run_target > run_amount else 3.1))
+	var turn_speed := lerpf(5.5, 7.2, run_amount) * lerpf(1.0, 0.82, fatigue)
+	var move_mult := lerpf(1.0, RUN_SPEED / WALK_SPEED, run_amount) * mood_mult
 	match _walk_stage:
 		1:
 			_yaw = lerp_angle(_yaw, _yaw_goal, clampf(delta * turn_speed, 0.0, 1.0))
-			_walk_amount = move_toward(_walk_amount, 0.35, delta * 2.0)
+			_walk_amount = move_toward(_walk_amount, 0.35, delta * lerpf(2.0, 3.0, run_amount))
 			if absf(angle_difference(_yaw, _yaw_goal)) < 0.12:
 				_walk_stage = 2
 				_walk_t = 0.0
 		2:
-			_walk_t += delta
+			_walk_t += delta * move_mult
 			var k := clampf(_walk_t / _walk_dur, 0.0, 1.0)
 			# Arranque y frenada suaves.
 			var e := k * k * (3.0 - 2.0 * k)
 			position = _walk_from.lerp(_walk_to, e)
-			_walk_amount = move_toward(_walk_amount, 1.0 if k < 0.85 else 0.3, delta * 3.0)
+			_walk_amount = move_toward(_walk_amount, 1.0 if k < 0.85 else 0.3, delta * lerpf(3.0, 4.4, run_amount))
 			_yaw = lerp_angle(_yaw, _yaw_goal, clampf(delta * turn_speed, 0.0, 1.0))
 			if k >= 1.0:
 				_walk_stage = 3
 				_yaw_goal = _end_yaw
 		3:
 			_yaw = lerp_angle(_yaw, _yaw_goal, clampf(delta * turn_speed, 0.0, 1.0))
-			_walk_amount = move_toward(_walk_amount, 0.0, delta * 2.0)
+			_walk_amount = move_toward(_walk_amount, 0.0, delta * lerpf(2.0, 2.8, run_amount))
 			if absf(angle_difference(_yaw, _yaw_goal)) < 0.03:
 				_yaw = _yaw_goal
 				_walk_stage = 0
 				arrived.emit()
 		_:
-			_walk_amount = move_toward(_walk_amount, 0.0, delta * 2.0)
+			_walk_amount = move_toward(_walk_amount, 0.0, delta * lerpf(2.0, 2.8, run_amount))
 	if not lying:
 		rotation = Vector3(0, _yaw, 0)
-	var speed := WALK_SPEED * (1.0 if _walk_stage == 2 else 0.45)
+	var cadence_mult := lerpf(1.0, 1.62, run_amount) * mood_mult
+	var speed := WALK_SPEED * (1.0 if _walk_stage == 2 else 0.45) * cadence_mult
+	var can_step := not lying and pose != Pose.SLEEP and sit < 0.25 and _walk_amount > 0.35
 	if _walk_amount > 0.01:
 		var foot := floori(_walk_phase / PI)
 		_walk_phase += delta * PI * speed / STRIDE * (0.6 + 0.4 * _walk_amount)
-		if floori(_walk_phase / PI) != foot and _walk_amount > 0.35:
-			Sfx.step()
+		var step_idx := floori(_walk_phase / PI)
+		if step_idx != foot and can_step:
+			# ph_l = _walk_phase (contacto en múltiplos pares de PI),
+			# ph_r = _walk_phase + PI (contacto en múltiplos impares de PI).
+			var step_side := "l" if (step_idx % 2 == 0) else "r"
+			footstep.emit(step_side)
+			if footstep.get_connections().is_empty():
+				Sfx.step()
 
 
 func set_yaw(y: float) -> void:
@@ -1757,7 +1816,10 @@ func _update_skeleton(delta: float) -> void:
 	_breath_ph = fmod(_breath_ph + delta / period, 1.0)
 	var breath := _breath_wave(_breath_ph)
 	var w := _walk_amount
+	var r := run_amount
 	var ph := _walk_phase
+	var fem := 1.0 if gender == "f" else 0.0
+	var fatigue := _fatigue_amount()
 	_pelvis_off = Vector3.ZERO
 	if sit > 0.0:
 		_pelvis_off = _skel_xf().basis.inverse() * _sit_off_node(sit)
@@ -1766,27 +1828,48 @@ func _update_skeleton(delta: float) -> void:
 		# que no parezca un péndulo, y rodillas sueltas.
 		var shift_raw := 0.72 * sin(_t * TAU / 9.0) + 0.28 * sin(_t * TAU / 4.1 + 1.3)
 		var shift := shift_raw * (1.0 - w) * (0.0 if lying else 1.0 - sit)
-		var sw := sin(ph) * w  # > 0: apoyo en la pierna izquierda al andar
+		var sw := sin(ph) * w  # > 0: apoyo en la pierna izquierda al andar/correr
+		var cph := cos(ph) * w  # > 0: pierna izquierda adelantada
 		_pelvis_off += _left * shift * 0.022 - _up * (0.012 + absf(shift) * 0.006)
-		_pelvis_off += _up * (absf(sin(ph)) * 0.022 - 0.012) * w
-		# Al andar, la pelvis se desplaza sobre la pierna de apoyo.
-		_pelvis_off += _left * sw * 0.016
-		# Contrapposto: la cadera de la pierna que carga sube y la libre cae (al andar, cae
-		# unos grados la del lado en vuelo).
-		var p_roll := shift * 0.045 + sw * 0.045
-		_add(own, "pelvis", Quaternion(_fwd, p_roll) * Quaternion(_up, sin(ph) * 0.08 * w))
-		# La columna compensa para que el torso quede vertical.
-		var s1_roll := -(shift * 0.03 + sw * 0.03)
-		_add(own, "spine_01", Quaternion(_fwd, s1_roll) * Quaternion(_up, -sin(ph) * 0.06 * w))
-		_add(own, "spine_02", Quaternion(_left, -breath * 0.012 - 0.015 * w) * Quaternion(_fwd, -shift * 0.012))
-		# Cuello: anula la inclinación y el giro residuales del tronco (mirada estable).
-		var rest_roll := p_roll + s1_roll - shift * 0.012
-		_add(own, "neck_01", Quaternion(_fwd, -rest_roll * 0.8) * Quaternion(_up, -sin(ph) * 0.02 * w))
-		# Respiración torácica: al inspirar, los hombros suben y se abren un poco.
+		# Rebote vertical (walk: péndulo invertido; run: mayor vuelo y descenso al amortiguar).
+		var bob_walk := absf(sin(ph)) * 0.024 - 0.012
+		var bob_run := absf(sin(ph - 0.35)) * 0.052 - 0.024
+		_pelvis_off += _up * lerpf(bob_walk, bob_run, r) * (1.0 - 0.22 * fatigue) * w
+		# Desplazamiento lateral de peso sobre la pierna de apoyo (sutilmente mayor en silueta femenina).
+		var lat_amp := lerpf(lerpf(0.016, 0.028, fem), lerpf(0.012, 0.018, fem), r) * (1.0 - 0.15 * fatigue)
+		_pelvis_off += _left * sw * lat_amp
+		_pelvis_off += _fwd * cos(2.0 * ph) * lerpf(0.004, 0.012, r) * w
+		# Pelvic list (inclinación vertical) + pelvic yaw (rotación axial sincronizada con el paso:
+		# cuando la pierna izquierda adelanta, cph > 0, la cadera izquierda gira hacia delante: -cph).
+		var list_amp := lerpf(lerpf(0.038, 0.072, fem), lerpf(0.034, 0.058, fem), r) * (1.0 - 0.18 * fatigue)
+		var p_roll := shift * 0.045 + sw * list_amp
+		var p_yaw_amp := lerpf(lerpf(0.075, 0.115, fem), lerpf(0.115, 0.14, fem), r) * (1.0 - 0.2 * fatigue)
+		var p_yaw := -cph * p_yaw_amp
+		var p_pitch := lerpf(0.012, 0.05, r) * w
+		_add(own, "pelvis", Quaternion(_fwd, p_roll) * Quaternion(_up, p_yaw) * Quaternion(_left, p_pitch))
+		# Contrarrotación natural de columna y hombros opuesta a la pelvis.
+		var chest_yaw_amp := lerpf(lerpf(0.095, 0.088, fem), lerpf(0.15, 0.135, fem), r) * (1.0 - 0.2 * fatigue)
+		var counter_yaw := cph * chest_yaw_amp
+		var s1_roll := -(shift * 0.03 + sw * list_amp * lerpf(0.55, 0.65, fem))
+		var s2_roll := -(shift * 0.012 + sw * list_amp * lerpf(0.25, 0.28, fem))
+		var s3_roll := -sw * list_amp * 0.12
+		# Ligero peralte lateral al girar en marcha.
+		var bank := -clampf(angle_difference(_yaw, _yaw_goal), -0.9, 0.9) * lerpf(0.035, 0.085, r) * w
+		var gait_lean := lerpf(0.045, 0.145, r) * w
+		var fatigue_lean := 0.085 * fatigue * (0.0 if lying else (1.0 - sit))
+		_add(own, "spine_01", Quaternion(_fwd, s1_roll + bank * 0.45) * Quaternion(_up, counter_yaw * 0.25))
+		_add(own, "spine_02", Quaternion(_left, -breath * 0.012 - lerpf(0.015, 0.024, r) * w) * Quaternion(_fwd, s2_roll + bank * 0.35) * Quaternion(_up, counter_yaw * 0.38))
+		_add(own, "spine_03", Quaternion(_fwd, s3_roll + bank * 0.2) * Quaternion(_up, counter_yaw * 0.37))
+		# Cuello: estabiliza inclinación y giro residuales para mantener la mirada firme.
+		var rest_roll := p_roll + s1_roll + s2_roll + s3_roll
+		var rest_yaw := p_yaw + counter_yaw
+		_add(own, "neck_01", Quaternion(_fwd, -rest_roll * 0.85) * Quaternion(_up, -rest_yaw * 0.82))
+		# Respiración torácica, protracción/retracción escapular en contrarrotación y hombros caídos si hay fatiga.
 		for cs: String in ["l", "r"]:
 			var cs_s := 1.0 if cs == "l" else -1.0
-			_add(own, "clavicle_" + cs, Quaternion(_fwd, cs_s * breath * 0.011) * Quaternion(_up, cs_s * breath * 0.006))
-		var lean := 0.0
+			var clav_drop := -0.065 * fatigue * (0.0 if lying else (1.0 - sit))
+			_add(own, "clavicle_" + cs, Quaternion(_fwd, cs_s * (breath * 0.011 + clav_drop)) * Quaternion(_up, cs_s * breath * 0.006 + counter_yaw * 0.28))
+		var lean := gait_lean + fatigue_lean
 		if _eat_t >= 0.0 and _eat_stage() == "reach":
 			lean = 0.26
 		elif pose == Pose.PLAY:
@@ -1812,9 +1895,9 @@ func _update_skeleton(delta: float) -> void:
 				# Encoge el hombro tocado (el otro un poco).
 				var lift := 0.24 if react_zone == "shoulders" else 0.1
 				_add(own, "clavicle_" + _react_side, Quaternion(_fwd, rs * lift * re))
-		_add(own, "spine_01", Quaternion(_left, lean * 0.5 + 0.04 * w))
-		_add(own, "spine_02", Quaternion(_left, lean * 0.5) * Quaternion(_fwd, roll * 0.6))
-		_add(own, "spine_03", Quaternion(_fwd, roll * 0.4))
+		_add(own, "spine_01", Quaternion(_left, lean * 0.45))
+		_add(own, "spine_02", Quaternion(_left, lean * 0.35) * Quaternion(_fwd, roll * 0.6))
+		_add(own, "spine_03", Quaternion(_left, lean * 0.20) * Quaternion(_fwd, roll * 0.4))
 	_add(own, "spine_03", Quaternion(_left, -breath * lerpf(0.02, 0.03, _sleep_w)))
 	if sleeping:
 		# Respiración profunda: el pecho se abre y los hombros ceden; el cuello deshace el giro
@@ -2597,10 +2680,31 @@ func _wrist_goal(side: String) -> Vector3:
 		Pose.SLEEP:
 			# Brazos a lo largo del cuerpo, bajo la manta (sin asomar hacia el techo).
 			return sh + _frame(side, Vector3(0.14, -0.97, -0.06) * L)
-	# Relajados: casi rectos junto al cuerpo, con el balanceo al andar.
-	var swing := cos(_walk_phase + (0.0 if side == "l" else PI)) * 0.28 * _walk_amount
+	# Relajados junto al cuerpo, en fase opuesta a las piernas, con codos flexionados
+	# (~0.22-0.38 rad en walk, ~1.1-1.35 rad en run) y transición fluida Idle <-> Walk <-> Run.
+	var w := _walk_amount
+	var r := run_amount
+	var fem := 1.0 if gender == "f" else 0.0
+	var fatigue := _fatigue_amount()
+	var opp_ph := _walk_phase + (PI if side == "l" else 0.0)
+	var arm_sw := cos(opp_ph)
 	var idle := sin(_t * TAU / 7.0 + (0.0 if side == "l" else PI)) * 0.02
-	var relaxed := sh + _frame(side, Vector3(0.24, -0.9, 0.08 + swing + idle) * L)
+	var walk_sw := arm_sw * lerpf(0.32, 0.28, fem) * (1.0 - 0.25 * fatigue)
+	var x_idle := lerpf(0.22, 0.20, fem)
+	var dir_idle := Vector3(x_idle, -0.94, 0.06 + idle).normalized()
+	var dir_walk := Vector3(lerpf(0.19, 0.165, fem) - 0.028 * maxf(0.0, arm_sw), -0.94, 0.07 + walk_sw).normalized()
+	var walk_flex := 0.30 + 0.07 * maxf(0.0, arm_sw) - 0.06 * maxf(0.0, -arm_sw)
+	var d_walk := minf(cos(walk_flex * 0.5), 0.984)
+	var run_sw := arm_sw * 0.56 * (1.0 - 0.15 * fatigue)
+	var run_flex := clampf(1.22 + 0.12 * arm_sw, 1.10, 1.35)
+	var d_run := cos(run_flex * 0.5)
+	var dir_run := Vector3(lerpf(0.195, 0.17, fem) - 0.055 * maxf(0.0, arm_sw), -0.46 + 0.34 * arm_sw, 0.58 + 0.44 * run_sw).normalized()
+	var dir_move := dir_walk.lerp(dir_run, r).normalized()
+	var d_move := lerpf(d_walk, d_run, r)
+	var d_idle := 0.955
+	var arm_dir := dir_idle.lerp(dir_move, w).normalized()
+	var arm_dist := lerpf(d_idle, d_move, w) * L
+	var relaxed := sh + _frame(side, arm_dir * arm_dist)
 	if sit > 0.0:
 		# Sentada: las manos se apoyan en el colchón, junto a las caderas.
 		var pel := _P[_bones.get("pelvis", 0)]
@@ -2655,8 +2759,37 @@ func _update_arms(own: Dictionary, delta: float) -> void:
 			target = sh + _qv(_spr_th["upperarm_" + side]) * (cur - sh)
 			target += _torso_push(target, 0.035)
 		_solve_arm(own, side, target, _arm_pole(side, target))
-		if side == "r":
+		if side == "r" and (_eat_t >= 0.0 or _hand_w > 0.0):
 			_orient_hand(own, delta)
+		else:
+			_orient_walk_hand(own, side, delta)
+
+
+## Desfase natural en muñeca y mano durante walk/run para sensación de peso e inercia.
+func _orient_walk_hand(own: Dictionary, side: String, delta: float) -> void:
+	if not (_has("hand_" + side) and _has("lowerarm_" + side)):
+		return
+	var active := _walk_amount > 0.01 and action == "" and pose != Pose.SLEEP and _reach_t <= 0.0 and _react_t <= 0.0 and sit < 0.2
+	var cur_w: float = _walk_hand_w.get(side, 0.0)
+	cur_w = move_toward(cur_w, _walk_amount if active else 0.0, delta * 5.0)
+	_walk_hand_w[side] = cur_w
+	if cur_w <= 0.001:
+		if side == "r" and _eat_t < 0.0 and _hand_w <= 0.0:
+			_wrist_deg = 0.0
+		return
+	var hd: int = _bones["hand_" + side]
+	var lo: int = _bones["lowerarm_" + side]
+	var s := 1.0 if side == "l" else -1.0
+	var lag_ph := _walk_phase + (PI if side == "l" else 0.0) - 0.55
+	var r := run_amount
+	var pitch := sin(lag_ph) * lerpf(0.11, 0.19, r) * cur_w
+	var roll := s * lerpf(0.06, 0.13, r) * cur_w
+	var lo_left := (_T[lo] * _left).normalized()
+	var lo_fwd := (_T[lo] * _fwd).normalized()
+	var dq := (Quaternion(lo_left, pitch) * Quaternion(lo_fwd, roll)).normalized()
+	own[hd] = dq
+	if side == "r":
+		_wrist_deg = rad_to_deg(dq.get_angle())
 
 
 ## Límites del hombro: poco hacia atrás y sin cruzar demasiado por delante del cuerpo.
@@ -2665,8 +2798,9 @@ func _limit_reach(side: String, p: Vector3) -> Vector3:
 	var sh := _P[_bones["upperarm_" + side]]
 	var v := p - sh
 	var back := v.dot(-_fwd)
-	if back > 0.12:
-		v += _fwd * (back - 0.12)
+	var back_lim := lerpf(0.12, 0.22, run_amount * _walk_amount)
+	if back > back_lim:
+		v += _fwd * (back - back_lim)
 	var medial_dir := -_left * s
 	var medial := v.dot(medial_dir)
 	# La mano puede cruzar la línea media lo justo (boca, mejilla), nunca hasta el otro hombro.
@@ -2687,7 +2821,12 @@ func _arm_pole(side: String, target: Vector3) -> Vector3:
 	var high := smoothstep(-0.3, 0.0, v.dot(_up))
 	var back_pole := -_fwd * 0.8 + _left * s * 0.45 - _up * 0.2
 	var out_pole := _left * s * 0.75 - _up * 0.6 - _fwd * 0.05
-	return back_pole.lerp(out_pole, front) + _left * s * 0.35 * high
+	var base_pole := back_pole.lerp(out_pole, front) + _left * s * 0.35 * high
+	var run_w := run_amount * _walk_amount
+	if run_w > 0.001 and action == "" and _eat_t < 0.0 and _react_t <= 0.0:
+		var run_pole := _left * s * 0.32 - _up * 0.78 - _fwd * 0.48
+		return base_pole.lerp(run_pole, run_w)
+	return base_pole
 
 
 ## IK del brazo con comprobación de colisión: si el codo o el antebrazo quedan dentro del
@@ -2772,16 +2911,26 @@ func _measure_a_pose() -> void:
 # --- Piernas: pies apoyados (IK) y ciclo de paso -------------------------------------------
 
 func _update_legs(own: Dictionary) -> void:
+	var w := _walk_amount
+	var r := run_amount
+	var fem := 1.0 if gender == "f" else 0.0
+	var fatigue := _fatigue_amount()
+	var cur_stride := lerpf(STRIDE, RUN_STRIDE, r) * lerpf(1.0, 0.88, fatigue)
+	var stance_w := lerpf(0.018, 0.006, fem)
 	for side: String in ["l", "r"]:
 		if not (_has("thigh_" + side) and _has("calf_" + side) and _has("foot_" + side)):
 			continue
 		var foot_rest := _ro("foot_" + side)
 		var ph := _walk_phase + (0.0 if side == "l" else PI)
-		var w := _walk_amount
-		var target := foot_rest + _fwd * (STRIDE * 0.5 * cos(ph) * w)
-		target += _up * maxf(0.0, -sin(ph)) * 0.075 * w
-		# Pies algo más abiertos que el reposo para una postura natural.
-		target += _left * (0.012 if side == "l" else -0.012)
+		var target := foot_rest + _fwd * (cur_stride * 0.5 * cos(ph) * w)
+		# Elevación de rodilla en balanceo: suave en walk, mayor flexión y recogida de talón en run.
+		var walk_lift := maxf(0.0, -sin(ph)) * 0.075 * lerpf(1.0, 0.85, fatigue)
+		var run_sin := maxf(0.0, -sin(ph + 0.18))
+		var run_lift := pow(run_sin, 0.78) * 0.21
+		var kick_tuck := _vm_bump(ph, PI * 1.28, 4.5) * 0.055 * r
+		target += _up * lerpf(walk_lift, run_lift, r) * w - _fwd * (kick_tuck * w)
+		# Anchura de apoyo natural (sutilmente más estrecha en silueta femenina).
+		target += _left * (stance_w if side == "l" else -stance_w)
 		if react_zone == "leg" and side == _react_side:
 			# Le tocan la pierna: levanta un poco la rodilla.
 			var re := _react_env()
@@ -2791,7 +2940,9 @@ func _update_legs(own: Dictionary) -> void:
 		# e impulso con el talón levantado al despegar (ph ≈ π). Campanas periódicas (von Mises)
 		# de derivada continua; el tobillo pivota sobre el talón o sobre la bola del pie, así la
 		# punta no se clava en el suelo ni el talón lo atraviesa.
-		var roll := w * (0.34 * _vm_bump(ph, PI * 0.95, 6.0) - 0.22 * _vm_bump(ph, PI * 1.97, 5.0))
+		var walk_roll := 0.36 * _vm_bump(ph, PI * 0.94, 5.8) - 0.25 * _vm_bump(ph, PI * 1.97, 5.0)
+		var run_roll := 0.58 * _vm_bump(ph, PI * 0.92, 5.2) - 0.14 * _vm_bump(ph, PI * 1.95, 5.0)
+		var roll := w * lerpf(walk_roll, run_roll, r) * lerpf(1.0, 0.72, fatigue)
 		if react_zone == "spank":
 			# Respingo: talones arriba (de puntillas) y, en lo alto, los pies se despegan.
 			var hop := maxf(0.0, _spank_hop())
@@ -2804,9 +2955,10 @@ func _update_legs(own: Dictionary) -> void:
 				pivot = Vector3(foot_rest.x, ball.y, foot_rest.z) - _fwd * 0.045
 				if roll > 0.0:
 					pivot = ball
-			var r := foot_rest - pivot
-			target += Quaternion(_left, roll) * r - r
-		var pole := _fwd + _left * (0.12 if side == "l" else -0.12)
+			var r_vec := foot_rest - pivot
+			target += Quaternion(_left, roll) * r_vec - r_vec
+		var pole_lat := lerpf(0.12, 0.08, r)
+		var pole := _fwd + _left * (pole_lat if side == "l" else -pole_lat)
 		_two_bone(own, "thigh_" + side, "calf_" + side, "foot_" + side, target, pole, Vector3.ZERO, 0.0, 0.998)
 		_fk(own, _pelvis_off)
 		var calf: int = _bones["calf_" + side]

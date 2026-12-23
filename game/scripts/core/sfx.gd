@@ -6,7 +6,12 @@ extends Node
 ## cambian con un fundido cruzado. Volúmenes y silencio desde Ajustes.
 
 const DIR := "res://assets/gen/sfx/"
-const NAMES := ["step_1", "step_2", "step_3", "key", "door_open", "door_close", "shower", "scrub",
+const NAMES := ["step_1", "step_2", "step_3",
+	"step_wood_1", "step_wood_2", "step_wood_3",
+	"step_tile_1", "step_tile_2", "step_tile_3",
+	"step_grass_1", "step_grass_2", "step_grass_3",
+	"step_wet_1", "step_wet_2",
+	"key", "door_open", "door_close", "shower", "scrub",
 	"dry", "chew", "ball", "click", "click_soft", "giggle_hi", "giggle_lo", "amb_day", "amb_night",
 	"amb_rain", "thunder", "dance_beat", "slot_lever", "slot_tick", "slot_win", "slot_jackpot",
 	"gym_rep", "spank", "plant_water", "xp_startup", "coin",
@@ -59,6 +64,7 @@ var _music_track := ""
 var _music_tw: Tween
 var _last := {}
 var _step_i := 0
+var _last_step_name := ""
 
 
 static func instance() -> Sfx:
@@ -326,6 +332,47 @@ static func step() -> void:
 		return
 	_inst._step_i = (_inst._step_i + 1 + randi() % 2) % 3
 	play("step_%d" % (_inst._step_i + 1), -6.0, randf_range(0.92, 1.08))
+
+
+## Paso por superficie ("wood", "tile", "grass", "wet") con fallback limpio a step_1/2/3.
+## Nunca repite la misma variante dos veces seguidas y ajusta timbre/volumen según calzado.
+static func play_step(surface: String, has_shoes := true, gain_db := 0.0) -> void:
+	if _inst == null:
+		return
+	var wanted: Array[String] = []
+	match surface:
+		"wood":
+			wanted = ["step_wood_1", "step_wood_2", "step_wood_3"]
+		"tile":
+			wanted = ["step_tile_1", "step_tile_2", "step_tile_3"]
+		"grass":
+			wanted = ["step_grass_1", "step_grass_2", "step_grass_3"]
+		"wet":
+			wanted = ["step_wet_1", "step_wet_2"]
+	var avail: Array[String] = []
+	for s_name: String in wanted:
+		if _inst.streams.has(s_name):
+			avail.append(s_name)
+	if avail.is_empty():
+		for s_name: String in ["step_1", "step_2", "step_3"]:
+			if _inst.streams.has(s_name):
+				avail.append(s_name)
+	if avail.is_empty():
+		return
+	var pool: Array[String] = []
+	for s_name: String in avail:
+		if s_name != _inst._last_step_name:
+			pool.append(s_name)
+	if pool.is_empty():
+		pool = avail
+	var pick: String = pool[randi() % pool.size()]
+	_inst._last_step_name = pick
+	var vol_db: float = -6.0 + gain_db + randf_range(-1.5, 1.5)
+	var pitch: float = randf_range(1.00, 1.10)
+	if not has_shoes:
+		vol_db -= 4.0
+		pitch = randf_range(0.90, 1.02)
+	play(pick, vol_db, pitch, 55)
 
 
 static func giggle(gender: String) -> void:

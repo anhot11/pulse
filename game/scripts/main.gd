@@ -24,6 +24,13 @@ const WR_SHOT := {"hair": "wr_face", "underwear": "wr_torso", "top": "wr_torso",
 const HOSPITAL_X := 40.0
 ## Tiempo mínimo fuera (s) para el bono de bienvenida.
 const WELCOME_MIN_S := 60.0
+## Navegación continua lateral (flechas y bordes) y correr al mantener presionado.
+const MANUAL_WALK_SPEED := 1.25
+const MANUAL_RUN_SPEED := 2.35
+const HOLD_RUN_DELAY := 0.35
+const EDGE_HOLD_STOP_DELAY := 0.25
+const EDGE_LEFT_FRAC := 0.16
+const EDGE_RIGHT_FRAC := 0.84
 
 var sim := Biosim.new()
 var house: House
@@ -134,6 +141,13 @@ var _outage_check_t := 45.0
 var _awake_set := "daily"  # conjunto que llevaba antes de ponerse el pijama
 ## Inicio (primera partida): "" fuera de él; "origin", "pick", "grow", "done".
 var intro_step := ""
+var _nav_active := false
+var _nav_target_x := 0.0
+var _nav_hold_dir := 0
+var _nav_hold_source := ""  # "", "arrow", "edge"
+var _nav_hold_t := 0.0
+var _nav_running := false
+var _footstep_connected := false
 
 signal _walked
 
@@ -188,11 +202,12 @@ func _boot() -> void:
 		settings["wallpaper"] = "bliss_xp"
 	_advance_plants_to_now(false)
 	_migrate_mh_default()
-	sim.from_dict(data.get("sim", {}))
+	var saved_sim: Dictionary = data.get("sim", {}) if data.get("sim", null) is Dictionary else {}
+	sim.from_dict(saved_sim)
 	var saved_settings: Dictionary = data.get("settings", {}) if data.get("settings", null) is Dictionary else {}
 	if saved_settings.has("country_id") and str(saved_settings["country_id"]) != "":
 		sim.set_country(str(saved_settings["country_id"]))
-	elif not (data.get("sim", {}) is Dictionary and (data["sim"] as Dictionary).has("country_id")):
+	elif not saved_sim.has("country_id"):
 		sim.set_country(CountriesConfig.DEFAULT_ID)
 	settings["country_id"] = sim.country_id
 	var away := 0.0
@@ -236,6 +251,7 @@ func _boot() -> void:
 	hud.action.connect(do_action)
 	hud.food_chosen.connect(eat)
 	hud.room_step.connect(step_room)
+	hud.room_hold_changed.connect(_on_room_hold)
 	hud.setting.connect(_on_setting)
 	hud.wardrobe_event.connect(_on_wardrobe)
 	hud.intro_changed.connect(hospital_preview)
@@ -353,6 +369,10 @@ func _spawn_human(id: String) -> void:
 	human.food_grabbed.connect(_on_food_grabbed)
 	human.eat_finished.connect(_on_eat_finished)
 	human.arrived.connect(_on_arrived)
+	_footstep_connected = false
+	if human.has_signal("footstep"):
+		human.connect("footstep", _on_human_footstep)
+		_footstep_connected = true
 	house.watch = human
 	hud.set_character_name(_name())
 	_stand_head_y = human.head_global_position().y - human.global_position.y
@@ -392,10 +412,14 @@ func _define_wardrobe_shots() -> void:
 
 
 func _place_in(id: String) -> void:
+	_cancel_manual_nav()
 	room = id
 	human.position = House.spot(id)
 	human.set_yaw(0.0)
-	cam.follow_x = House.room_x(id)
+	var rx: float = House.room_x(id)
+	if cam.has_method("set_follow_x"):
+		cam.call("set_follow_x", rx)
+	cam.follow_x = rx
 	cam.set_shot("living_wide" if id == "living" else "full", true)
 	_update_room_bar()
 
@@ -427,16 +451,30 @@ func _process_main(delta: float) -> void:
 	hud.update_state(sim)
 
 	human.mood = sim.mood()
+	if human.has_method("set_energy_mood"):
+		human.call("set_energy_mood", sim.get_need("energy"), sim.get_need("hunger"))
 	_flush = maxf(0.0, _flush - delta * 0.08)
 	var dirt := clampf((0.55 - sim.get_need("hygiene")) / 0.55, 0.0, 1.0)
 	var pale := clampf((0.3 - minf(sim.get_need("energy"), sim.get_need("hunger"))) / 0.3, 0.0, 1.0)
 	human.set_skin_state(_flush, dirt, pale)
 
-	# La cámara acompaña al personaje al cruzar de un cuarto a otro.
+	_update_manual_nav(delta)
+
+	# La cámara acompaña al personaje al cruzar de un cuarto a otro o caminar hacia los bordes.
 	if mode == "intro":
 		cam.follow_x = HOSPITAL_X
-	elif human.is_walking() and mode in ["main", "busy"]:
-		cam.follow_x = lerpf(cam.follow_x, human.global_position.x, clampf(delta * 3.0, 0.0, 1.0))
+	elif _nav_active or (human.is_walking() and mode in ["main", "busy"]):
+		var tx: float = clampf(human.global_position.x, House.room_x("bath"), House.room_x("patio"))
+		if cam.has_method("set_follow_x"):
+			cam.call("set_follow_x", tx)
+		else:
+			cam.follow_x = lerpf(cam.follow_x, tx, clampf(delta * 5.0, 0.0, 1.0))
+	elif mode == "main" and cam.shot in ["full", "living_wide"]:
+		var tx2: float = clampf(human.global_position.x, House.room_x("bath"), House.room_x("patio"))
+		if cam.has_method("set_follow_x"):
+			cam.call("set_follow_x", tx2)
+		else:
+			cam.follow_x = lerpf(cam.follow_x, tx2, clampf(delta * 4.0, 0.0, 1.0))
 	elif not human.is_walking():
 		cam.follow_x = lerpf(cam.follow_x, House.room_x(room), clampf(delta * 3.0, 0.0, 1.0))
 	house.follow(cam.follow_x)
@@ -1048,8 +1086,188 @@ func hospital_confirm(id: Dictionary) -> void:
 
 # --- Caminar entre cuartos ---------------------------------------------------------
 
+static func _script_has_method(script_ref: Script, method_name: String) -> bool:
+	if script_ref == null:
+		return false
+	for m: Dictionary in script_ref.get_script_method_list():
+		if str(m.get("name", "")) == method_name:
+			return true
+	return false
+
+
+func _human_has_shoes() -> bool:
+	if human == null:
+		return false
+	var st: Dictionary = human.current_set_state()
+	return str(st.get("footwear", "")).strip_edges() != ""
+
+
+func _surface_for_footstep(x: float) -> String:
+	if room == "patio" and raining:
+		return "wet"
+	if house != null and house.has_method("surface_at"):
+		return str(house.call("surface_at", x))
+	if _script_has_method(House, "surface_at"):
+		return str((House as GDScript).call("surface_at", x))
+	var r: String = House.room_at(x)
+	if r == "patio":
+		return "wet" if raining else "grass"
+	if r == "bath" or r == "kitchen":
+		return "tile"
+	return "wood"
+
+
+func _on_human_footstep(_side := "") -> void:
+	if human == null:
+		return
+	var surf: String = _surface_for_footstep(human.position.x)
+	var has_shoes: bool = _human_has_shoes()
+	if sfx != null and sfx.has_method("play_step"):
+		sfx.call("play_step", surf, has_shoes)
+	elif _script_has_method(Sfx, "play_step"):
+		(Sfx as GDScript).call("play_step", surf, has_shoes)
+	else:
+		Sfx.step()
+
+
+func _set_running(on: bool) -> void:
+	if _nav_running == on:
+		return
+	_nav_running = on
+	if human != null and human.has_method("set_running"):
+		human.call("set_running", on)
+
+
+func _cancel_manual_nav() -> void:
+	_nav_active = false
+	_nav_hold_dir = 0
+	_nav_hold_source = ""
+	_nav_hold_t = 0.0
+	_set_running(false)
+
+
+func _next_nav_room_x(dir: int) -> float:
+	var min_x: float = House.room_x("bath")
+	var max_x: float = House.room_x("patio")
+	var cur_x: float = human.position.x
+	var eps: float = 0.25
+	if dir > 0:
+		for rid: String in House.ROOMS:
+			var rx: float = House.room_x(rid)
+			if rx > cur_x + eps:
+				return clampf(rx, min_x, max_x)
+		return max_x
+	else:
+		for i in range(House.ROOMS.size() - 1, -1, -1):
+			var rid2: String = House.ROOMS[i]
+			var rx2: float = House.room_x(rid2)
+			if rx2 < cur_x - eps:
+				return clampf(rx2, min_x, max_x)
+		return min_x
+
+
+func _start_continuous_nav(dir: int, source: String) -> void:
+	if busy or mode != "main" or dir == 0:
+		return
+	var target_x: float = _next_nav_room_x(dir)
+	var min_x: float = House.room_x("bath")
+	var max_x: float = House.room_x("patio")
+	target_x = clampf(target_x, min_x, max_x)
+	if absf(target_x - human.position.x) < 0.06:
+		_nav_hold_dir = 0
+		_nav_hold_source = ""
+		_set_running(false)
+		return
+	_nav_hold_dir = dir
+	_nav_hold_source = source
+	_nav_hold_t = 0.0
+	_nav_active = true
+	_nav_target_x = target_x
+	human.walk_to(Vector3(target_x, 0.0, 0.0), 0.0)
+
+
+func _start_edge_walk(dir: int) -> void:
+	if busy or mode != "main" or dir == 0:
+		return
+	_start_continuous_nav(dir, "edge")
+
+
+func _stop_edge_walk() -> void:
+	if _nav_hold_source != "edge":
+		return
+	var held_t: float = _nav_hold_t
+	_nav_hold_dir = 0
+	_nav_hold_source = ""
+	_nav_hold_t = 0.0
+	_set_running(false)
+	# Pulsación rápida: termina de caminar al centro del cuarto vecino.
+	# Pulsación mantenida: se frena suavemente donde soltó el jugador.
+	if held_t >= EDGE_HOLD_STOP_DELAY and _nav_active and human.is_walking():
+		var stop_x: float = clampf(human.position.x, House.room_x("bath"), House.room_x("patio"))
+		_nav_target_x = stop_x
+		human.walk_to(Vector3(stop_x, 0.0, 0.0), 0.0)
+
+
+func _on_room_hold(dir: int) -> void:
+	if dir != 0:
+		_start_continuous_nav(dir, "arrow")
+		return
+	if _nav_hold_source != "arrow":
+		return
+	var held_t: float = _nav_hold_t
+	_nav_hold_dir = 0
+	_nav_hold_source = ""
+	_nav_hold_t = 0.0
+	_set_running(false)
+	if held_t >= HOLD_RUN_DELAY and _nav_active and human.is_walking():
+		var rx: float = House.room_x(House.room_at(human.position.x))
+		if absf(rx - human.position.x) < 1.2:
+			_nav_target_x = rx
+			human.walk_to(Vector3(rx, 0.0, 0.0), 0.0)
+
+
+func _update_manual_nav(delta: float) -> void:
+	if mode != "main":
+		if _nav_active or _nav_running or _nav_hold_dir != 0:
+			_cancel_manual_nav()
+		return
+	if _nav_hold_dir != 0:
+		_nav_hold_t += delta
+		if _nav_hold_t > HOLD_RUN_DELAY and not _nav_running:
+			_set_running(true)
+	if not _nav_active:
+		return
+	# Fallback de velocidad de carrera si Human aún no expone set_running nativo.
+	if _nav_running and not human.has_method("set_running"):
+		var st_obj: Variant = human.get("_walk_stage")
+		if st_obj != null and int(st_obj) == 2:
+			var wt_obj: Variant = human.get("_walk_t")
+			var wd_obj: Variant = human.get("_walk_dur")
+			if wt_obj != null and wd_obj != null:
+				var boost: float = (MANUAL_RUN_SPEED / MANUAL_WALK_SPEED) - 1.0
+				human.set("_walk_t", minf(float(wt_obj) + delta * boost, float(wd_obj)))
+	human.position.x = clampf(human.position.x, House.room_x("bath"), House.room_x("patio"))
+	var live_room: String = House.room_at(human.position.x)
+	if live_room != room:
+		room = live_room
+		_update_room_bar()
+	if not human.is_walking():
+		if _nav_hold_dir != 0:
+			var nxt: float = _next_nav_room_x(_nav_hold_dir)
+			if absf(nxt - human.position.x) >= 0.06:
+				_nav_target_x = nxt
+				human.walk_to(Vector3(nxt, 0.0, 0.0), 0.0)
+				return
+		_nav_active = false
+		_nav_hold_dir = 0
+		_nav_hold_source = ""
+		_nav_hold_t = 0.0
+		_set_running(false)
+
+
 ## Camina por el pasillo (z = 0) atravesando las puertas, punto a punto.
 func walk_path(points: Array[Vector3], end_yaw: float, done := Callable()) -> void:
+	_cancel_manual_nav()
 	_path = points.duplicate()
 	_path_yaw = end_yaw
 	_path_done = done
@@ -1082,11 +1300,25 @@ func _yaw_to(p: Vector3) -> float:
 func _on_arrived() -> void:
 	room = House.room_at(human.position.x)
 	_update_room_bar()
+	if _nav_active:
+		if _nav_hold_dir != 0:
+			var nxt: float = _next_nav_room_x(_nav_hold_dir)
+			if absf(nxt - human.position.x) >= 0.06:
+				_nav_target_x = nxt
+				human.walk_to(Vector3(nxt, 0.0, 0.0), 0.0)
+				return
+		_nav_active = false
+		_nav_hold_dir = 0
+		_nav_hold_source = ""
+		_nav_hold_t = 0.0
+		_set_running(false)
+		return
 	if busy:
 		_next_leg()
 
 
 func go_to_room(id: String, done := Callable(), target := Vector3.INF, end_yaw := 0.0) -> void:
+	_cancel_manual_nav()
 	var pts: Array[Vector3] = []
 	var here := human.position
 	if absf(here.z) > 0.05:
@@ -1100,13 +1332,18 @@ func go_to_room(id: String, done := Callable(), target := Vector3.INF, end_yaw :
 
 
 func step_room(dir: int) -> void:
-	if busy or mode != "main":
+	if busy or mode != "main" or dir == 0:
 		return
-	var i := clampi(House.ROOMS.find(room) + dir, 0, House.ROOMS.size() - 1)
-	var id: String = House.ROOMS[i]
-	if id == room:
+	var target_x: float = _next_nav_room_x(dir)
+	if absf(target_x - human.position.x) < 0.06:
 		return
-	go_to_room(id)
+	_nav_hold_dir = 0
+	_nav_hold_source = ""
+	_nav_hold_t = 0.0
+	_set_running(false)
+	_nav_active = true
+	_nav_target_x = target_x
+	human.walk_to(Vector3(target_x, 0.0, 0.0), 0.0)
 
 
 func is_idle() -> bool:
@@ -1653,6 +1890,13 @@ func close_stargaze() -> void:
 	_fit_camera()
 
 
+func _start_dance(style_id := "") -> void:
+	if mode == "dance":
+		close_dance()
+		return
+	open_dance(style_id)
+
+
 func open_dance(style_id := "") -> void:
 	if busy or mode not in ["main", "pc"]:
 		return
@@ -1914,6 +2158,8 @@ func _start_play() -> void:
 	_set_mode("play")
 	cam.set_shot("play")
 	human.set_pose(Human.Pose.PLAY)
+	if house and house.has_method("set_patio_ball_visible"):
+		house.call("set_patio_ball_visible", false)
 	ball.start()
 
 
@@ -1962,6 +2208,8 @@ func _end_play(score: int) -> void:
 	if mode != "play":
 		return
 	ball.stop()
+	if house and house.has_method("set_patio_ball_visible"):
+		house.call("set_patio_ball_visible", true)
 	var reward: int = _game_reward(score)
 	sim.coins += reward
 	sim.add("fun", 0.05)
@@ -2433,18 +2681,23 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventScreenTouch:
 		var t := event as InputEventScreenTouch
-		if t.pressed and (t.position.y > hud.bottom_ui_top() or hud.settings_panel.visible):
+		if not t.pressed:
+			_finger_down = false
+			if _nav_hold_source == "edge":
+				_stop_edge_walk()
+				return
+			if mode in ["main", "food"] and _finger_t < 0.35:
+				var swipe := t.position - _finger_start
+				if swipe.length() > 90.0 and _is_on_character(_finger_start):
+					shove(_finger_start, swipe)
+			return
+		if t.position.y > hud.bottom_ui_top() or hud.settings_panel.visible:
 			return
 		_finger = t.position
-		_finger_down = t.pressed
-		if t.pressed:
-			_finger_start = t.position
-			_finger_t = 0.0
-			tap(t.position)
-		elif mode in ["main", "food"] and _finger_t < 0.35:
-			var swipe := t.position - _finger_start
-			if swipe.length() > 90.0 and _is_on_character(_finger_start):
-				shove(_finger_start, swipe)
+		_finger_down = true
+		_finger_start = t.position
+		_finger_t = 0.0
+		tap(t.position)
 	elif event is InputEventScreenDrag:
 		var d := event as InputEventScreenDrag
 		_finger = d.position
@@ -2510,24 +2763,66 @@ func tap(pos: Vector2) -> void:
 					leg_slap_wardrobe(side, hit["point"])
 				elif absf(_wr_yaw) > 1.7 or zone == "glute":
 					spank_wardrobe(hit["point"])
+		"dance":
+			var d_orig: Vector3 = cam.project_ray_origin(pos)
+			var d_dir: Vector3 = cam.project_ray_normal(pos)
+			if house.has_method("speaker_hit") and bool(house.call("speaker_hit", d_orig, d_dir)):
+				_start_dance()
 		"main", "food":
-			if room == "living" and is_idle():
-				var obj := house.living_hit(cam.project_ray_origin(pos), cam.project_ray_normal(pos))
-				if obj == "pc":
+			var ray_orig: Vector3 = cam.project_ray_origin(pos)
+			var ray_dir: Vector3 = cam.project_ray_normal(pos)
+			if room == "living" and not busy:
+				if house.has_method("speaker_hit") and bool(house.call("speaker_hit", ray_orig, ray_dir)):
+					_cancel_manual_nav()
+					_start_dance()
+					return
+				if house.has_method("pc_hit") and bool(house.call("pc_hit", ray_orig, ray_dir)):
+					_cancel_manual_nav()
+					open_pc()
+					return
+				if house.has_method("tv_hit") and bool(house.call("tv_hit", ray_orig, ray_dir)):
+					_cancel_manual_nav()
+					open_tv()
+					return
+				var obj := house.living_hit(ray_orig, ray_dir)
+				if obj == "speaker":
+					_cancel_manual_nav()
+					_start_dance()
+					return
+				elif obj == "pc":
+					_cancel_manual_nav()
 					open_pc()
 					return
 				elif obj == "tv":
+					_cancel_manual_nav()
 					open_tv()
 					return
-			if room == "patio" and is_idle():
-				var pslot := house.planter_hit(cam.project_ray_origin(pos), cam.project_ray_normal(pos))
+			if room == "patio" and not busy:
+				if house.has_method("patio_ball_hit") and bool(house.call("patio_ball_hit", ray_orig, ray_dir)):
+					_cancel_manual_nav()
+					if sim.get_need("energy") < 0.12:
+						hud.say("Estoy demasiado cansado para jugar")
+					else:
+						_start_play()
+					return
+				var pslot := house.planter_hit(ray_orig, ray_dir)
 				if pslot >= 0:
+					_cancel_manual_nav()
 					var pstage := int(plants[pslot].get("stage", 0))
 					var pop := "harvest" if pstage >= Catalog.PLANT_RIPE_STAGE else ("water" if pstage > 0 else "plant")
 					on_plant_action(pslot, pop)
 					return
 			if _tickle_cd <= 0.0 and is_idle() and not body_hit(pos).is_empty():
 				tickle(pos)
+				return
+			if mode == "main" and not busy and pos.y >= hud.top_ui_bottom() and pos.y <= hud.bottom_ui_top():
+				var vw: float = get_viewport().get_visible_rect().size.x
+				if pos.x < vw * EDGE_LEFT_FRAC:
+					_start_edge_walk(-1)
+					return
+				elif pos.x > vw * EDGE_RIGHT_FRAC:
+					_start_edge_walk(1)
+					return
 
 
 ## Reacción dedicada de nalgada según hambre, sueño y ánimo (animación, impacto y humor).
@@ -2619,7 +2914,7 @@ func _fit_camera() -> void:
 		return
 	var h := get_viewport().get_visible_rect().size.y
 	var bottom := hud.action_bar.get_global_rect().position.y if hud.action_bar.visible else h * 0.72
-	for extra: Control in [hud.room_bar, hud.living_bar, hud.plant_bar]:
+	for extra: Control in [hud.room_bar, hud.plant_bar]:
 		if extra.visible:
 			bottom = minf(bottom, extra.get_global_rect().position.y)
 	var top_frac := hud.top_ui_bottom() / h + 0.025

@@ -35,7 +35,7 @@ run_autotest() {
   rm -rf "$out"; mkdir -p "$out"
   echo "::group::autotest $label"
   set +e
-  timeout 420 xvfb-run -a -s "-screen 0 1280x1400x24" "$GODOT" --rendering-method gl_compatibility --rendering-driver opengl3 \
+  timeout 540 xvfb-run -a -s "-screen 0 1280x1400x24" "$GODOT" --rendering-method gl_compatibility --rendering-driver opengl3 \
     --resolution 540x1170 --position 0,0 -- --autotest "--label=$label" "--out=$out" "$@" 2>&1 | tee "$out/run.log"
   set -e
   echo "::endgroup::"
