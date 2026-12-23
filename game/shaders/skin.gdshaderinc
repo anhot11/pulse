@@ -95,6 +95,18 @@ void fragment() {
 		c = mix(c, hair_color.rgb, v_m.y * scalp * mix(0.55, 0.9, grain));
 	}
 
+	// AO vertical/cavidad ligero (sin texturas extra): sombra cálida suave bajo
+	// barbilla/cuello y leve oscurecimiento en muslos internos y parte baja del cuerpo.
+	float torso_head = 1.0 - step(0.5, v_m.w);
+	float neck_d = (v_p.y - 1.05) / 0.13;
+	float neck_ao = exp(-neck_d * neck_d) * torso_head
+			* smoothstep(-0.08, 0.14, v_p.z) * (1.0 - smoothstep(0.11, 0.25, abs(v_p.x)));
+	float inner_leg_ao = step(1.5, v_m.w) * (1.0 - smoothstep(0.05, 0.18, abs(v_p.x)))
+			* smoothstep(-0.45, -0.02, v_p.y);
+	float vert_ao = mix(0.94, 1.0, smoothstep(-1.65, -0.15, v_p.y));
+	float cav = clamp(0.16 * neck_ao + 0.08 * inner_leg_ao, 0.0, 0.24);
+	c *= vert_ao * mix(vec3(1.0), vec3(0.50, 0.36, 0.32), cav);
+
 	// Mojado: oscurece ~24% y baja rugosidad a 0.15 (brillo húmedo natural).
 	// Curva suave (sin escalón al empezar a mojarse ni al secarse).
 	float wet_k = smoothstep(0.0, 1.0, clamp(wetness, 0.0, 1.0));

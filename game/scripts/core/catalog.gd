@@ -113,6 +113,32 @@ const PLANT_RIPE_STAGE := 3
 const PLANT_STAGE_SECONDS := 35.0
 
 
+## Decoración opcional movida al catálogo para mantener la casa despejada por defecto.
+const DECOR_ITEMS: Array[Dictionary] = [
+	{"id": "detergent_pack", "name": "Pack de detergentes", "room": "bath", "price": 8, "desc": "Botellas ordenadas para el baño o lavadero."},
+	{"id": "cat_statue", "name": "Estatua de gato", "room": "patio", "price": 14, "desc": "Figura decorativa para el patio."},
+	{"id": "patio_firepit", "name": "Fogata de piedra", "room": "patio", "price": 26, "desc": "Fogata acogedora para las noches al aire libre."},
+	{"id": "living_books_extra", "name": "Set de libros decorativos", "room": "living", "price": 10, "desc": "Pila extra de libros para la sala."},
+	{"id": "kitchen_jars_extra", "name": "Tarros de cerámica", "room": "kitchen", "price": 12, "desc": "Tarros artesanales para la cocina."},
+]
+
+## Habilidades persistentes y metadatos para la UI.
+const SKILL_IDS: Array[String] = ["work", "cooking", "fitness", "gardening"]
+const SKILL_INFO: Dictionary = {
+	"work": {"label": "Trabajo", "icon": "coin", "color": Color("ffc145")},
+	"cooking": {"label": "Cocina", "icon": "apple", "color": Color("ff8a5b")},
+	"fitness": {"label": "Físico", "icon": "bolt", "color": Color("3fb8f5")},
+	"gardening": {"label": "Jardinería", "icon": "drop", "color": Color("6fd078")},
+}
+
+
+static func decor_by_id(id: String) -> Dictionary:
+	for item: Dictionary in DECOR_ITEMS:
+		if str(item.get("id", "")) == id:
+			return item
+	return {}
+
+
 static func shop_items_for(country_id: String) -> Array:
 	var country: Dictionary = CountriesConfig.get_country(country_id)
 	var filter_mode: String = str(country.get("catalog_filter", "all"))

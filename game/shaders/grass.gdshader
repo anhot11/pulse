@@ -38,17 +38,21 @@ void fragment() {
 	float blade_k = clamp(1.35 - fw * 0.9, 0.0, 1.0);
 	float blade = mix(0.5, max(b1, b2 * 0.92), blade_k);
 
-	vec3 c_deep = vec3(0.10, 0.25, 0.085);
-	vec3 c_lush = vec3(0.19, 0.43, 0.165);
-	vec3 c_sun = vec3(0.37, 0.60, 0.23);
+	// Paleta natural de pradera/olivo (desaturada para armonizar con patio arquitectónico).
+	vec3 c_deep = vec3(0.075, 0.115, 0.058);
+	vec3 c_lush = vec3(0.145, 0.215, 0.105);
+	vec3 c_sun = vec3(0.245, 0.300, 0.140);
 	vec3 col = mix(c_lush, c_sun, smoothstep(0.32, 0.8, macro) * 0.75);
 	// Sombra honda entre mechones y punta de la brizna encendida por el sol.
 	col = mix(c_deep, col, smoothstep(0.08, 0.62, blade * 0.72 + mid * 0.34));
-	col += vec3(0.085, 0.115, 0.02) * smoothstep(0.66, 0.95, blade) * blade_k;
+	col += vec3(0.042, 0.050, 0.016) * smoothstep(0.66, 0.95, blade) * blade_k;
+	// Variación sutil cálida/fría entre zonas amplias del césped.
+	float temp_n = g_noise(p * 0.32 + vec2(19.4, 8.2));
+	col *= mix(vec3(0.92, 1.02, 1.06), vec3(1.08, 1.01, 0.88), smoothstep(0.28, 0.72, temp_n));
 
-	// Rodales de trébol: verde azulado y más mate, con grano redondo.
+	// Rodales de trébol: verde salvia/olivo algo más mate, con grano redondo.
 	float clover = smoothstep(0.6, 0.76, g_noise(p * 1.7 + vec2(12.7, 5.9)));
-	col = mix(col, vec3(0.16, 0.39, 0.19) * (0.72 + 0.56 * mid), clover * 0.5);
+	col = mix(col, vec3(0.125, 0.195, 0.115) * (0.76 + 0.48 * mid), clover * 0.48);
 
 	// Florecillas: como mucho una por celda de 20 cm (blancas, crema o lila), con cinco
 	// pétalos y botón dorado. Más frecuentes entre el trébol.
@@ -62,7 +66,7 @@ void fragment() {
 		float ang = r > 1e-6 ? atan(q.y, q.x) : 0.0;
 		float petals = 0.0135 * (0.74 + 0.26 * cos(ang * 5.0 + h * 40.0));
 		float aa = max(fwidth(p.x), 0.0008);
-		vec3 tint = h > 0.95 ? vec3(0.62, 0.45, 0.80) : (h > 0.9 ? vec3(0.95, 0.78, 0.36) : vec3(0.88, 0.88, 0.80));
+		vec3 tint = h > 0.95 ? vec3(0.56, 0.46, 0.66) : (h > 0.9 ? vec3(0.84, 0.72, 0.42) : vec3(0.84, 0.83, 0.77));
 		float m = 1.0 - smoothstep(petals - aa, petals + aa, r);
 		col *= 1.0 - 0.35 * (1.0 - smoothstep(0.012, 0.026, r));
 		col = mix(col, tint, m * 0.92);
@@ -71,7 +75,8 @@ void fragment() {
 
 	// Césped húmedo por la lluvia: más oscuro y ligeramente reflectante.
 	col *= mix(1.0, 0.58, wet);
-	ALBEDO = col;
-	ROUGHNESS = mix(0.92, 0.32, wet);
-	SPECULAR = mix(0.16, 0.65, wet);
+	float rough_dry = clamp(0.88 + (mid - 0.5) * 0.08 + (0.5 - blade) * 0.06 * blade_k, 0.80, 0.96);
+	ALBEDO = clamp(col, vec3(0.0), vec3(1.0));
+	ROUGHNESS = mix(rough_dry, 0.32, wet);
+	SPECULAR = mix(0.18, 0.65, wet);
 }

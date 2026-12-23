@@ -18,6 +18,7 @@ var _icon: TextureRect
 var _halo: TextureRect
 var _fill: Panel
 var _step: Label
+var _pct: Label
 var _goal := 0.0
 var _shown := 0.0
 var _t := 0.0
@@ -116,11 +117,20 @@ func _ready() -> void:
 	gloss.add_theme_stylebox_override("panel", gsb)
 	_fill.add_child(gloss)
 	_step = Label.new()
+	_step.custom_minimum_size = Vector2(BAR_W + 120.0, 0.0)
 	_step.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_step.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_step.add_theme_font_override("font", _spaced(650, 1))
 	_step.add_theme_font_size_override("font_size", 23)
 	_step.add_theme_color_override("font_color", Color("94756a"))
 	box.add_child(_step)
+	_pct = Label.new()
+	_pct.text = "0%"
+	_pct.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_pct.add_theme_font_override("font", _spaced(650, 1))
+	_pct.add_theme_font_size_override("font_size", 16)
+	_pct.add_theme_color_override("font_color", Color("b3968b"))
+	box.add_child(_pct)
 
 
 ## TextureRect con degradado (vertical o radial): una textura pequeña, sin shaders.
@@ -159,8 +169,11 @@ func _spaced(weight: int, px: int) -> FontVariation:
 func _process(delta: float) -> void:
 	_t += delta
 	# La barra avanza suave hacia el progreso real (nunca retrocede).
-	_shown = move_toward(_shown, _goal, delta * 2.5)
+	var speed := maxf(2.5, absf(_goal - _shown) * 5.0)
+	_shown = move_toward(_shown, _goal, delta * speed)
 	_fill.size = Vector2(maxf(BAR_H, BAR_W * _shown), BAR_H)
+	if _pct:
+		_pct.text = "%d%%" % roundi(_shown * 100.0)
 	_icon.pivot_offset = _icon.size * 0.5
 	var beat := 1.0 + maxf(0.0, sin(_t * 5.0)) * 0.035
 	_icon.scale = Vector2(beat, beat)
@@ -174,6 +187,8 @@ func set_progress(p: float, text := "") -> void:
 	_goal = maxf(_goal, clampf(p, 0.0, 1.0))
 	if text != "":
 		_step.text = text
+	if _pct:
+		_pct.text = "%d%%" % roundi(maxf(_shown, _goal) * 100.0)
 
 
 ## Completa la barra y se desvanece; emite finished y se libera.

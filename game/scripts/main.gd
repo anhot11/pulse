@@ -67,6 +67,17 @@ var identity := {}  # rasgos permanentes fijados en el hospital
 var identity_locked := false
 var onboarding_done := false
 var owned_items: Array[String] = []
+var owned_decor: Array[String] = []
+var placed_decor: Array[String] = []
+var room_lights: Dictionary = {
+	"bath": true,
+	"bedroom": true,
+	"living": true,
+	"kitchen": true,
+	"patio": true,
+}
+var _bedroom_light_before_sleep := true
+var _bedroom_sleep_saved := false
 var plants: Array[Dictionary] = [
 	{"type": "daisy", "stage": 0, "growth": 0.0, "water": 0.0, "watered": false, "next_stage_at": 0.0},
 	{"type": "tulip", "stage": 0, "growth": 0.0, "water": 0.0, "watered": false, "next_stage_at": 0.0},
@@ -178,6 +189,27 @@ func _boot() -> void:
 		var oid := str(oi)
 		if oid not in owned_items:
 			owned_items.append(oid)
+	owned_decor.clear()
+	var raw_owned_decor: Variant = data.get("owned_decor", [])
+	if raw_owned_decor is Array:
+		for di in (raw_owned_decor as Array):
+			var did := str(di)
+			if did != "" and did not in owned_decor:
+				owned_decor.append(did)
+	placed_decor.clear()
+	var raw_placed_decor: Variant = data.get("placed_decor", [])
+	if raw_placed_decor is Array:
+		for pi in (raw_placed_decor as Array):
+			var pid := str(pi)
+			if pid != "" and pid not in placed_decor:
+				placed_decor.append(pid)
+	room_lights = _default_room_lights()
+	var raw_lights: Variant = data.get("room_lights", {})
+	if raw_lights is Dictionary:
+		for lk: Variant in (raw_lights as Dictionary).keys():
+			var rk := str(lk)
+			if room_lights.has(rk):
+				room_lights[rk] = bool((raw_lights as Dictionary)[lk])
 	if data.has("plants") and data["plants"] is Array:
 		var saved_p: Array = data["plants"]
 		for i in mini(saved_p.size(), plants.size()):
@@ -234,6 +266,7 @@ func _boot() -> void:
 	house = House.new()
 	add_child(house)
 	house.set_plants(plants)
+	_sync_house_decor_and_lights()
 	fx = Fx.new()
 	add_child(fx)
 	ball = BallGame.new()
@@ -293,7 +326,8 @@ func _boot() -> void:
 	_spawn_human(character_id)
 	hud.update_state(sim)
 	_sync_health()
-	loading.set_progress(0.95, "¡Listo!")
+	await _prewarm_shaders()
+	loading.set_progress(0.96, "¡Listo!")
 	await get_tree().process_frame
 
 	if not onboarding_done and autotest_cfg.is_empty():
@@ -414,6 +448,7 @@ func _define_wardrobe_shots() -> void:
 func _place_in(id: String) -> void:
 	_cancel_manual_nav()
 	room = id
+	_set_house_active_room(room)
 	human.position = House.spot(id)
 	human.set_yaw(0.0)
 	var rx: float = House.room_x(id)
@@ -716,10 +751,14 @@ func save() -> void:
 		return
 	settings["country_id"] = sim.country_id
 	styles[character_id] = human.style.duplicate(true)
+	var lights_to_save: Dictionary = room_lights.duplicate()
+	if _bedroom_sleep_saved:
+		lights_to_save["bedroom"] = _bedroom_light_before_sleep
 	SaveStore.save_data({"sim": sim.to_dict(), "saved_at": SaveStore.now_utc(), "character": character_id,
 		"styles": styles, "names": names, "identity": identity, "identity_locked": identity_locked,
-		"onboarding_done": onboarding_done, "owned_items": owned_items, "plants": plants,
-		"ball_best": ball.best_score if ball else _ball_best,
+		"onboarding_done": onboarding_done, "owned_items": owned_items,
+		"owned_decor": owned_decor, "placed_decor": placed_decor, "room_lights": lights_to_save,
+		"plants": plants, "ball_best": ball.best_score if ball else _ball_best,
 		"settings": settings, "graphics": gfx.to_dict()})
 
 
@@ -924,6 +963,8 @@ func quest_progress(qid: String, amount := 1) -> void:
 
 func _on_graphics_changed() -> void:
 	house.refresh_quality()
+	if house.has_method("set_cloud_detail"):
+		house.call("set_cloud_detail", float(Graphics.q().get("cloud_detail", 1.0)))
 	human.refresh_quality()
 	fx.refresh_quality()
 
@@ -1263,6 +1304,7 @@ func _update_manual_nav(delta: float) -> void:
 	var live_room: String = House.room_at(human.position.x)
 	if live_room != room:
 		room = live_room
+		_set_house_active_room(room)
 		_update_room_bar()
 	if not human.is_walking():
 		if _nav_hold_dir != 0:
@@ -1312,6 +1354,7 @@ func _yaw_to(p: Vector3) -> float:
 
 func _on_arrived() -> void:
 	room = House.room_at(human.position.x)
+	_set_house_active_room(room)
 	_update_room_bar()
 	if _nav_active:
 		if _nav_hold_dir != 0:
@@ -1340,6 +1383,7 @@ func go_to_room(id: String, done := Callable(), target := Vector3.INF, end_yaw :
 	if target != Vector3.INF:
 		pts.append(target)
 	room = id
+	_set_house_active_room(room)
 	_update_room_bar()
 	walk_path(pts, end_yaw, done)
 
@@ -1421,6 +1465,7 @@ func do_action(id: String) -> void:
 
 func _set_mode(m: String) -> void:
 	mode = m
+	_set_house_active_room(room)
 	hud.set_mode(m)
 	match m:
 		"main", "food":
@@ -2396,7 +2441,8 @@ func _lie_down() -> void:
 	_lie_goal = 2.0
 	await _until_lie(2.0)
 	human.set_pose(Human.Pose.SLEEP)
-	# Fase 3: la manta sube poco a poco mientras se apagan las luces.
+	# Fase 3: la manta sube poco a poco mientras se apaga la luz del dormitorio.
+	_start_sleep_lights()
 	var tw := create_tween()
 	tw.tween_method(house.set_cover, house.cover(), 1.0, 2.4).set_trans(Tween.TRANS_SINE)
 	tw.parallel().tween_method(house.set_night, house.get_night(), 1.0, 3.0).set_trans(Tween.TRANS_SINE)
@@ -2415,6 +2461,7 @@ func _enter_sleep(instant: bool) -> void:
 		go_to_room("bedroom", _go_to_bed)
 		return
 	room = "bedroom"
+	_set_house_active_room(room)
 	_update_room_bar()
 	sim.asleep = true
 	mode = "sleep"
@@ -2430,6 +2477,7 @@ func _enter_sleep(instant: bool) -> void:
 	_lie = 2.0
 	_lie_goal = 2.0
 	_update_lying(0.0)
+	_start_sleep_lights()
 	house.set_cover(1.0)
 	house.set_night(1.0)
 	house.set_sleep_dim(1.0)
@@ -2442,6 +2490,7 @@ func _wake(msg: String) -> void:
 	busy = true
 	sim.asleep = false
 	fx.show_zzz(Vector3.ZERO, false)
+	_end_sleep_lights()
 	var tw := create_tween()
 	tw.tween_method(house.set_cover, house.cover(), 0.0, 1.6).set_trans(Tween.TRANS_SINE)
 	tw.parallel().tween_method(house.set_night, house.get_night(), 0.0, 2.0).set_trans(Tween.TRANS_SINE)
@@ -2499,6 +2548,7 @@ func _fit_wardrobe() -> void:
 func _wr_move(id: String, pos: Vector3) -> void:
 	var cut := room != id
 	room = id
+	_set_house_active_room(room)
 	human.position = pos
 	human.set_yaw(0.0)
 	_update_room_bar()
@@ -2787,6 +2837,12 @@ func tap(pos: Vector2) -> void:
 		"main", "food":
 			var ray_orig: Vector3 = cam.project_ray_origin(pos)
 			var ray_dir: Vector3 = cam.project_ray_normal(pos)
+			if not busy and house.has_method("light_switch_hit"):
+				var sw_room: String = str(house.call("light_switch_hit", ray_orig, ray_dir))
+				if sw_room != "":
+					_cancel_manual_nav()
+					toggle_room_light(sw_room)
+					return
 			if room == "living" and not busy:
 				if house.has_method("speaker_hit") and bool(house.call("speaker_hit", ray_orig, ray_dir)):
 					_cancel_manual_nav()
@@ -2981,3 +3037,156 @@ func _is_on_character(pos: Vector2) -> bool:
 	var feet := cam.unproject_position(human.global_position)
 	var half_w := absf(feet.y - head.y) * 0.16
 	return absf(pos.x - head.x) < half_w and pos.y > head.y - half_w * 0.6 and pos.y < feet.y
+
+
+# --- Precalentado de shaders, luces por cuarto y decoración -------------------------
+
+func _default_room_lights() -> Dictionary:
+	var out: Dictionary = {}
+	for rid: String in House.ROOMS:
+		out[rid] = true
+	return out
+
+
+func _sync_house_decor_and_lights() -> void:
+	if house == null:
+		return
+	if house.has_method("set_placed_decor"):
+		house.call("set_placed_decor", placed_decor)
+	if house.has_method("set_room_lights_state"):
+		house.call("set_room_lights_state", room_lights)
+	if house.has_method("set_cloud_detail"):
+		house.call("set_cloud_detail", float(Graphics.q().get("cloud_detail", 1.0)))
+
+
+func _set_house_active_room(id: String) -> void:
+	if house != null and house.has_method("set_active_room"):
+		house.call("set_active_room", id)
+
+
+## Compila shaders y materiales de los 5 cuartos tras la pantalla de carga opaca
+## para evitar tirones al cambiar de habitación por primera vez en Alto.
+func _prewarm_shaders() -> void:
+	if DisplayServer.get_name() == "headless" or house == null or cam == null:
+		return
+	var prev_room: String = room
+	var prev_follow_x: float = cam.follow_x
+	var prev_shot: String = cam.shot
+	var rooms: Array[String] = ["bath", "bedroom", "living", "kitchen", "patio"]
+	for i in rooms.size():
+		var rid: String = rooms[i]
+		var rx: float = House.room_x(rid)
+		room = rid
+		_set_house_active_room(rid)
+		if cam.has_method("set_follow_x"):
+			cam.call("set_follow_x", rx)
+		cam.follow_x = rx
+		cam.set_shot("full", true)
+		house.follow(rx)
+		if loading and is_instance_valid(loading):
+			var frac: float = lerpf(0.84, 0.94, float(i + 1) / float(rooms.size()))
+			loading.set_progress(frac, "Preparando %s…" % str(House.ROOM_NAMES.get(rid, rid)))
+		await get_tree().process_frame
+	room = prev_room
+	_set_house_active_room(prev_room)
+	if cam.has_method("set_follow_x"):
+		cam.call("set_follow_x", prev_follow_x)
+	cam.follow_x = prev_follow_x
+	cam.set_shot(prev_shot, true)
+	house.follow(prev_follow_x)
+
+
+## Alterna la luz de un cuarto concreto, la aplica en la casa y guarda la partida.
+func toggle_room_light(room_id: String) -> bool:
+	if room_id == "" or not room_lights.has(room_id):
+		return false
+	var on: bool = not bool(room_lights.get(room_id, true))
+	room_lights[room_id] = on
+	if room_id == "bedroom" and _bedroom_sleep_saved and mode == "sleep":
+		_bedroom_light_before_sleep = on
+	if house != null and house.has_method("set_room_lights_state"):
+		house.call("set_room_lights_state", room_lights)
+	Sfx.play("click", -2.0)
+	if hud:
+		hud.say("Luz encendida" if on else "Luz apagada", 1.2)
+	save()
+	return on
+
+
+## Al dormir apaga únicamente la luz del dormitorio y recuerda su estado previo.
+func _start_sleep_lights() -> void:
+	if not _bedroom_sleep_saved:
+		_bedroom_light_before_sleep = bool(room_lights.get("bedroom", true))
+		_bedroom_sleep_saved = true
+	room_lights["bedroom"] = false
+	if house != null and house.has_method("set_room_lights_state"):
+		house.call("set_room_lights_state", room_lights)
+
+
+## Al despertar restaura únicamente el estado previo de la luz del dormitorio.
+func _end_sleep_lights() -> void:
+	if _bedroom_sleep_saved:
+		room_lights["bedroom"] = _bedroom_light_before_sleep
+		_bedroom_sleep_saved = false
+	if house != null and house.has_method("set_room_lights_state"):
+		house.call("set_room_lights_state", room_lights)
+
+
+func _decor_info(decor_id: String) -> Dictionary:
+	if decor_id == "":
+		return {}
+	if _script_has_method(Catalog, "decor_by_id"):
+		var res: Variant = (Catalog as GDScript).call("decor_by_id", decor_id)
+		if res is Dictionary:
+			return res as Dictionary
+	return {}
+
+
+## Compra un adorno del catálogo (si existe), lo coloca automáticamente y guarda.
+func buy_decor(decor_id: String) -> bool:
+	if decor_id == "" or decor_id in owned_decor:
+		return false
+	var item: Dictionary = _decor_info(decor_id)
+	if item.is_empty():
+		return false
+	var base_price: int = int(item.get("price", 0))
+	var cost: int = CountriesConfig.scaled_price(sim.country_id, base_price) if base_price > 0 else 0
+	if sim.coins < cost:
+		Sfx.play("click_soft", -3.0, 0.7)
+		if hud:
+			hud.say("Faltan monedas (necesitas $%d)" % cost, 1.4)
+		return false
+	sim.coins -= cost
+	owned_decor.append(decor_id)
+	if decor_id not in placed_decor:
+		placed_decor.append(decor_id)
+	if house != null and house.has_method("set_placed_decor"):
+		house.call("set_placed_decor", placed_decor)
+	sim.add("fun", 0.04)
+	Sfx.play("coin", -2.0)
+	if hud:
+		hud.say("¡%s comprado y colocado!" % str(item.get("name", "Adorno")), 1.6)
+	_sync_wallets()
+	save()
+	return true
+
+
+## Alterna si un adorno comprado está colocado en casa. Devuelve true si quedó colocado.
+func toggle_decor_placed(decor_id: String) -> bool:
+	if decor_id == "" or decor_id not in owned_decor:
+		return false
+	var item: Dictionary = _decor_info(decor_id)
+	var dname: String = str(item.get("name", "Adorno"))
+	var now_placed := false
+	if decor_id in placed_decor:
+		placed_decor.erase(decor_id)
+	else:
+		placed_decor.append(decor_id)
+		now_placed = true
+	if house != null and house.has_method("set_placed_decor"):
+		house.call("set_placed_decor", placed_decor)
+	Sfx.play("click_soft", -2.0)
+	if hud:
+		hud.say("%s colocado" % dname if now_placed else "%s guardado" % dname, 1.2)
+	save()
+	return now_placed

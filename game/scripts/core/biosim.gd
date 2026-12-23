@@ -32,6 +32,17 @@ var total_meals: int = 0
 var calories_in: float = 0.0
 var calories_burned: float = 0.0
 
+const SKILL_KEYS: Array[String] = ["work", "cooking", "fitness", "gardening"]
+const SKILL_MIN_XP := 0.0
+const SKILL_MAX_XP := 100.0
+const SKILL_XP_PER_LEVEL := 20.0
+const SKILL_MAX_LEVEL := 6
+
+## Progreso de habilidades (0.0..100.0); nivel = 1 + int(xp / 20.0) con tope 6.
+var skills: Dictionary = {"work": 0.0, "cooking": 0.0, "fitness": 0.0, "gardening": 0.0}
+## IDs de hitos/metas de mediano plazo completadas.
+var goals_done: Array[String] = []
+
 
 func get_need(need: String) -> float:
 	return _sane(needs.get(need, DEFAULT_NEED))
@@ -216,6 +227,43 @@ func country_summary() -> String:
 	return str(data.get("summary", ""))
 
 
+func add_skill_xp(skill_id: String, amount: float) -> Dictionary:
+	if not (skill_id in SKILL_KEYS):
+		return {"xp": 0.0, "level": 1, "leveled_up": false}
+	var prev_xp: float = clampf(_sane_zero(skills.get(skill_id, 0.0)), SKILL_MIN_XP, SKILL_MAX_XP)
+	var prev_level: int = _level_for_xp(prev_xp)
+	if not is_finite(amount) or amount <= 0.0:
+		skills[skill_id] = prev_xp
+		return {"xp": prev_xp, "level": prev_level, "leveled_up": false}
+	var new_xp: float = clampf(prev_xp + amount, SKILL_MIN_XP, SKILL_MAX_XP)
+	skills[skill_id] = new_xp
+	var new_level: int = _level_for_xp(new_xp)
+	return {"xp": new_xp, "level": new_level, "leveled_up": new_level > prev_level}
+
+
+func skill_level(skill_id: String) -> int:
+	var xp: float = clampf(_sane_zero(skills.get(skill_id, 0.0)), SKILL_MIN_XP, SKILL_MAX_XP)
+	return _level_for_xp(xp)
+
+
+func skill_progress(skill_id: String) -> float:
+	var xp: float = clampf(_sane_zero(skills.get(skill_id, 0.0)), SKILL_MIN_XP, SKILL_MAX_XP)
+	if xp >= SKILL_MAX_XP:
+		return 1.0
+	return clampf(fmod(xp, SKILL_XP_PER_LEVEL) / SKILL_XP_PER_LEVEL, 0.0, 1.0)
+
+
+static func _level_for_xp(xp: float) -> int:
+	return clampi(1 + int(xp / SKILL_XP_PER_LEVEL), 1, SKILL_MAX_LEVEL)
+
+
+static func _sane_zero(v: Variant) -> float:
+	if not (v is float or v is int):
+		return 0.0
+	var f: float = float(v)
+	return f if is_finite(f) else 0.0
+
+
 func to_dict() -> Dictionary:
 	return {
 		"needs": needs.duplicate(),
@@ -227,6 +275,8 @@ func to_dict() -> Dictionary:
 		"total_meals": total_meals,
 		"calories_in": calories_in,
 		"calories_burned": calories_burned,
+		"skills": skills.duplicate(),
+		"goals_done": goals_done.duplicate(),
 	}
 
 
@@ -250,3 +300,16 @@ func from_dict(d: Dictionary) -> void:
 	var cb_raw: Variant = d.get("calories_burned", 0.0)
 	var cb: float = float(cb_raw) if (cb_raw is float or cb_raw is int) else 0.0
 	calories_burned = maxf(0.0, cb if is_finite(cb) else 0.0)
+	skills = {}
+	var skills_raw: Variant = d.get("skills", {})
+	var saved_skills: Dictionary = skills_raw if skills_raw is Dictionary else {}
+	for k: String in SKILL_KEYS:
+		skills[k] = clampf(_sane_zero(saved_skills.get(k, 0.0)), SKILL_MIN_XP, SKILL_MAX_XP)
+	goals_done = []
+	var goals_raw: Variant = d.get("goals_done", [])
+	if goals_raw is Array:
+		for g: Variant in goals_raw:
+			if g is String:
+				var gid: String = str(g).strip_edges()
+				if not gid.is_empty() and not (gid in goals_done):
+					goals_done.append(gid)

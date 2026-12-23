@@ -932,6 +932,13 @@ void fragment() {
 		}
 	}
 
+	// AO vertical/cavidad ligero (sin texturas extra): contraste sutil en valles de
+	// pliegue, costuras y parte baja de la prenda para ganar volumen en móvil.
+	float fold_cav = panel ? clamp(-fold_s, 0.0, 1.0) : 0.0;
+	float seam_cav = hems ? clamp(max(seam, (fabric != 2 ? 1.0 - smoothstep(0.0, 0.06, arm_d) : 0.0)), 0.0, 1.0) : 0.0;
+	float cloth_v_ao = mix(0.93, 1.0, smoothstep(-1.55, 0.40, p.y));
+	col *= clamp(cloth_v_ao * (1.0 - 0.06 * fold_cav - 0.07 * seam_cav), 0.80, 1.0);
+
 	// Interior un poco más oscuro (por el cuello o las mangas se ve el revés).
 	if (!FRONT_FACING) {
 		col *= 0.55;

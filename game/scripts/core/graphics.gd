@@ -18,24 +18,25 @@ const ORDER := [ULTRA_LOW, LOW, MEDIUM, HIGH]
 ## Luz y acabado: soft_shadow 0 duras / 1 PCF suave / 2 PCF muy suave; tonemap 0 lineal /
 ## 1 filmic / 2 ACES (con su exposición y contraste calibrados); reflections: reflejos
 ## del cielo en superficies; spec: brillo especular de suelos, azulejos y tele (0..1);
-## wet_spec: brillo extra de la piel mojada; window_light: luz cálida de las ventanas.
+## wet_spec: brillo extra de la piel mojada; window_light: luz cálida de las ventanas;
+## cloud_detail: capas de nubes procedurales (0.0 una capa, 0.5 dos, 1.0 tres FBM).
 const PRESETS := {
 	ULTRA_LOW: {"name": "Ultra Bajo", "fps": 30, "scale": 0.62, "msaa": 0, "shadow": 0, "skin": "lite",
 		"particles": 0.3, "mip_bias": 1.0, "wet_normal": false, "physics_hz": 30.0, "physics_full": false,
-		"glow": false, "soft_shadow": 0, "tonemap": 0, "exposure": 0.84, "contrast": 1.04,
-		"reflections": false, "spec": 0.25, "wet_spec": 0.15, "window_light": false},
+		"glow": false, "soft_shadow": 0, "tonemap": 0, "exposure": 0.82, "contrast": 1.04,
+		"reflections": false, "spec": 0.25, "wet_spec": 0.15, "window_light": false, "cloud_detail": 0.0},
 	LOW: {"name": "Bajo", "fps": 30, "scale": 0.78, "msaa": 0, "shadow": 1024, "skin": "lite",
 		"particles": 0.6, "mip_bias": 0.5, "wet_normal": true, "physics_hz": 60.0, "physics_full": true,
-		"glow": false, "soft_shadow": 0, "tonemap": 1, "exposure": 0.82, "contrast": 1.08,
-		"reflections": false, "spec": 0.55, "wet_spec": 0.35, "window_light": false},
-	MEDIUM: {"name": "Medio", "fps": 60, "scale": 0.9, "msaa": 0, "shadow": 1024, "skin": "full",
+		"glow": false, "soft_shadow": 0, "tonemap": 1, "exposure": 0.84, "contrast": 1.06,
+		"reflections": false, "spec": 0.55, "wet_spec": 0.35, "window_light": false, "cloud_detail": 0.5},
+	MEDIUM: {"name": "Medio", "fps": 60, "scale": 0.90, "msaa": 0, "shadow": 1024, "skin": "full",
 		"particles": 1.0, "mip_bias": 0.0, "wet_normal": true, "physics_hz": 60.0, "physics_full": true,
-		"glow": true, "soft_shadow": 1, "tonemap": 1, "exposure": 0.78, "contrast": 1.12,
-		"reflections": true, "spec": 0.75, "wet_spec": 0.5, "window_light": false},
+		"glow": true, "soft_shadow": 1, "tonemap": 1, "exposure": 0.85, "contrast": 1.08,
+		"reflections": true, "spec": 0.75, "wet_spec": 0.5, "window_light": false, "cloud_detail": 1.0},
 	HIGH: {"name": "Alto", "fps": 60, "scale": 1.0, "msaa": 0, "shadow": 2048, "skin": "full",
 		"particles": 1.0, "mip_bias": 0.0, "wet_normal": true, "physics_hz": 60.0, "physics_full": true,
-		"glow": false, "soft_shadow": 1, "tonemap": 2, "exposure": 0.74, "contrast": 1.15,
-		"reflections": true, "spec": 0.9, "wet_spec": 0.85, "window_light": true},
+		"glow": false, "soft_shadow": 1, "tonemap": 2, "exposure": 0.86, "contrast": 1.10,
+		"reflections": true, "spec": 0.9, "wet_spec": 0.85, "window_light": true, "cloud_detail": 1.0},
 }
 const FPS_CHOICES := [30, 45, 60]
 

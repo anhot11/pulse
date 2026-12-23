@@ -34,9 +34,9 @@ void fragment() {
 	float iris = smoothstep(ir, ir - 0.012, d) * smoothstep(pr, pr + 0.01, d);
 
 	if (!natural) {
-		vec3 s = pow(max(t.rgb, vec3(0.0)), vec3(1.0 / 2.2));
+		vec3 s = pow(max(t.rgb, vec3(1e-5)), vec3(1.0 / 2.2));
 		float ratio = clamp(dot(s, vec3(0.299, 0.587, 0.114)) / max(lum_ref, 1e-3), 0.0, 2.0);
-		float lr = pow(ratio, 2.2);
+		float lr = pow(max(ratio, 1e-5), 2.2);
 		// Hombro suave en las luces: el iris claro no se quema a blanco.
 		lr = lr <= 1.0 ? lr : 1.0 + (lr - 1.0) / lr;
 		c = mix(c, iris_color.rgb * lr, iris);
@@ -53,28 +53,51 @@ void fragment() {
 	float fib_k = natural ? 0.12 : 0.22;
 	c *= mix(vec3(1.0), vec3(mix(1.0 - fib_k, 1.0 + fib_k * 0.6, fib)) * (1.0 + 0.10 * collar), iris);
 
-	// Anillo limbal: borde exterior del iris oscuro y difuminado hacia la esclerótica.
-	float limbal = smoothstep(ir * 0.72, ir * 0.97, d) * (1.0 - smoothstep(ir * 0.99, ir * 1.14, d));
-	c *= 1.0 - 0.52 * limbal;
+	// Anillo limbal: borde exterior del iris algo más rico y profundo hacia la esclerótica.
+	float limbal = smoothstep(ir * 0.70, ir * 0.97, d) * (1.0 - smoothstep(ir * 0.99, ir * 1.15, d));
+	c *= 1.0 - 0.62 * limbal;
 
 	// Pupila más profunda.
 	float pupil = smoothstep(pr + 0.006, pr - 0.004, d);
-	c = mix(c, vec3(0.012, 0.010, 0.010), pupil * 0.9);
+	c = mix(c, vec3(0.010, 0.008, 0.009), pupil * 0.93);
 
 	// Esclerótica: el globo se curva hacia la cuenca y se oscurece (y templa) en los bordes.
 	float sclera = smoothstep(ir * 0.98, ir * 1.12, d);
 	float rim_s = smoothstep(ir * 1.25, ir * 2.5, d);
 	c *= mix(vec3(1.0), vec3(0.80, 0.72, 0.70), rim_s * sclera * 0.75);
 
-	// Sombra suave del párpado superior según la normal del globo.
+	// Sombra suave del párpado superior y leve luminosidad refractada en la parte baja del iris.
 	vec3 nm = v_n * inversesqrt(max(dot(v_n, v_n), 1e-8));
 	vec3 up = lid_up * inversesqrt(max(dot(lid_up, lid_up), 1e-8));
-	float lid = smoothstep(-0.05, 0.38, dot(nm, up));
+	float ndu = dot(nm, up);
+	float lid = smoothstep(-0.05, 0.38, ndu);
 	c *= 1.0 - lid_shadow * lid;
+	c *= 1.0 + 0.08 * smoothstep(0.05, -0.35, ndu) * iris;
 
-	ALBEDO = clamp(c, vec3(0.0), vec3(0.9));
 	// Córnea brillante y nítida sobre el iris; esclerótica más mate.
-	float cornea = smoothstep(ir * 1.06, ir * 0.9, d);
-	ROUGHNESS = mix(0.28, 0.08, cornea);
-	SPECULAR = mix(0.42, 0.65, cornea);
+	float cornea = smoothstep(ir * 1.06, ir * 0.88, d);
+	// Reflejos húmedos ("catchlights") en espacio de vista: independientes de la rotación UV.
+	vec3 vn = NORMAL * inversesqrt(max(dot(NORMAL, NORMAL), 1e-8));
+	vec3 vv = VIEW * inversesqrt(max(dot(VIEW, VIEW), 1e-8));
+	vec3 k1 = vec3(-0.34, 0.38, 0.86);
+	k1 *= inversesqrt(max(dot(k1, k1), 1e-8));
+	vec3 h1 = vv + k1;
+	h1 *= inversesqrt(max(dot(h1, h1), 1e-8));
+	float nh1 = clamp(dot(vn, h1), 0.0, 1.0);
+	float g_soft = pow(max(nh1, 1e-5), 32.0);
+	float glint1 = (smoothstep(0.968, 0.990, nh1) * 0.72 + g_soft * 0.28) * cornea * (1.0 - lid * 0.38);
+
+	vec3 k2 = vec3(0.42, -0.34, 0.84);
+	k2 *= inversesqrt(max(dot(k2, k2), 1e-8));
+	vec3 h2 = vv + k2;
+	h2 *= inversesqrt(max(dot(h2, h2), 1e-8));
+	float nh2 = clamp(dot(vn, h2), 0.0, 1.0);
+	float glint2 = smoothstep(0.991, 0.9965, nh2) * cornea;
+
+	vec3 glint_col = vec3(0.98, 0.97, 0.95);
+	c += glint_col * (glint1 * 0.22 + glint2 * 0.16);
+	ALBEDO = clamp(c, vec3(0.0), vec3(0.95));
+	EMISSION = clamp(glint_col * (glint1 * 0.38 + glint2 * 0.50), vec3(0.0), vec3(0.75));
+	ROUGHNESS = mix(0.26, 0.05, cornea);
+	SPECULAR = mix(0.44, 0.78, cornea);
 }
