@@ -105,6 +105,7 @@ var _fair_lbl: Label
 var _stage: Panel
 var _glow: ColorRect
 var _back: Control
+var _crowd: Control
 var _meter: Control
 var _sparks: CPUParticles2D
 var _bills_fx: CPUParticles2D
@@ -164,14 +165,14 @@ func _ready() -> void:
 			"name": "Noche",
 			"accent": Color("c84ea4"),
 			"syms": [
-				{"id": "panty", "tex": Catalog.icon("underwear"), "mult": 6, "name": "Panty", "smooth": true},
-				{"id": "moon", "tex": Catalog.icon("moon"), "mult": 5, "name": "Luna", "smooth": true, "perk": "dj"},
 				{"id": "7", "tex": TEX_7, "mult": 16, "name": "7"},
-				{"id": "cherry", "tex": TEX_CHERRY, "mult": 4, "name": "Cerezas"},
 				{"id": "cash", "tex": Catalog.icon("cash"), "mult": 9, "name": "Billetes", "smooth": true},
 				{"id": "heels", "tex": TEX_HEELS, "mult": 7, "name": "Tacones", "smooth": true},
 				{"id": "diamond", "tex": Catalog.icon("diamond"), "mult": 13, "name": "Diamante", "smooth": true, "perk": "vip"},
 				{"id": "cocktail", "tex": Catalog.icon("cocktail"), "mult": 5, "name": "Cóctel", "smooth": true, "perk": "drink"},
+				{"id": "moon", "tex": Catalog.icon("moon"), "mult": 5, "name": "Luna", "smooth": true, "perk": "dj"},
+				{"id": "cherry", "tex": TEX_CHERRY, "mult": 4, "name": "Cerezas"},
+				{"id": "panty", "tex": Catalog.icon("underwear"), "mult": 6, "name": "Panty", "smooth": true},
 			],
 		},
 	}
@@ -335,6 +336,11 @@ func _ready() -> void:
 	lever_hit.pressed.connect(pull_lever)
 	_machine_wrap.add_child(lever_hit)
 
+	_crowd = Control.new()
+	_crowd.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_crowd.draw.connect(_draw_crowd)
+	_stage.add_child(_crowd)
+	_crowd.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_meter = Control.new()
 	_meter.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_meter.draw.connect(_draw_meter)
@@ -869,6 +875,7 @@ func _apply_theme() -> void:
 	_meter.visible = night
 	_refresh_hour()
 	_back.queue_redraw()
+	_crowd.queue_redraw()
 	_meter.queue_redraw()
 
 
@@ -889,7 +896,7 @@ func _layout_stage() -> void:
 		return
 	var night := _pack == "night"
 	var room := _stage.size - Vector2(20.0, 44.0)
-	var k := minf(room.x / (MACHINE.x * 0.80), room.y / MACHINE.y)
+	var k := minf(room.x / (MACHINE.x * 0.87), room.y / MACHINE.y)
 	k = minf(k, 1.6 if night else 1.0)
 	_machine_wrap.scale = Vector2.ONE * k
 	# El dibujo (con la palanca) está centrado al 51,5 % del ancho del sprite.
@@ -903,7 +910,7 @@ func _layout_stage() -> void:
 	_back.queue_redraw()
 
 
-## Día: rayos suaves de cartel. Noche: público del club, que salta cuando hay fiesta.
+## Día: rayos suaves de cartel. Noche: solo la base iluminada.
 func _draw_back() -> void:
 	var sz := _back.size
 	var night := _pack == "night"
@@ -917,19 +924,27 @@ func _draw_back() -> void:
 				c + Vector2.from_angle(a + TAU / 24.0) * far]), Color(1.0, 0.80, 0.45, 0.28))
 		_back.draw_rect(base, Color("e08a1e"))
 		return
+	_back.draw_rect(base, Color("1a0b2b"))
+	_back.draw_line(base.position, base.position + Vector2(base.size.x, 0.0), Color("22d3ee"), 3.0)
+
+
+## Público del club, en silueta delante de la máquina: salta con los brazos en alto en la fiesta.
+func _draw_crowd() -> void:
+	if _pack != "night":
+		return
+	var sz := _crowd.size
+	var floor_y := sz.y - 5.0
 	var party := _party_t >= 0.0
 	for i in 11:
 		var x := sz.x * (float(i) + 0.5) / 11.0
-		var jump := absf(sin(_phase * 3.0 + float(i) * 1.7)) * 34.0 if party else 0.0
-		var y := sz.y - 118.0 - float(i % 3) * 16.0 - jump
-		var tint := Color("2a1140") if i % 2 == 0 else Color("0f2440")
-		_back.draw_circle(Vector2(x, y), 21.0, tint)
-		_back.draw_rect(Rect2(x - 27.0, y + 22.0, 54.0, sz.y - y), tint)
+		var jump := absf(sin(_phase * 3.0 + float(i) * 1.7)) * 26.0 if party else 0.0
+		var y := sz.y - 62.0 - float(i % 3) * 10.0 - jump
+		var tint := Color("3a1a5c") if i % 2 == 0 else Color("16365e")
 		if party:
-			_back.draw_line(Vector2(x - 22.0, y + 34.0), Vector2(x - 38.0, y - 34.0), tint, 13.0)
-			_back.draw_line(Vector2(x + 22.0, y + 34.0), Vector2(x + 38.0, y - 34.0), tint, 13.0)
-	_back.draw_rect(base, Color("1a0b2b"))
-	_back.draw_line(base.position, base.position + Vector2(base.size.x, 0.0), Color("22d3ee"), 3.0)
+			_crowd.draw_line(Vector2(x - 17.0, y + 28.0), Vector2(x - 28.0, y - 26.0), tint, 10.0)
+			_crowd.draw_line(Vector2(x + 17.0, y + 28.0), Vector2(x + 28.0, y - 26.0), tint, 10.0)
+		_crowd.draw_circle(Vector2(x, y), 16.0, tint)
+		_crowd.draw_rect(Rect2(x - 21.0, y + 17.0, 42.0, floor_y - y - 17.0), tint)
 
 
 ## Medidor de euforia: se llena con cada tirada y se vacía durante la Happy Hour.
@@ -1002,7 +1017,7 @@ func _process_night(dt: float) -> void:
 	if _party_t >= 0.0:
 		_party_t += dt
 		mat.set_shader_parameter("party", clampf(minf(_party_t * 3.0, (PARTY_TIME - _party_t) * 2.0), 0.0, 1.0))
-		_back.queue_redraw()
+		_crowd.queue_redraw()
 		if _party_t >= PARTY_TIME:
 			_stop_party()
 	if _rain.visible:
@@ -1022,7 +1037,7 @@ func _stop_party() -> void:
 	_party_t = -1.0
 	Sfx.set_loop("dance_beat", false)
 	(_glow.material as ShaderMaterial).set_shader_parameter("party", 0.0)
-	_back.queue_redraw()
+	_crowd.queue_redraw()
 
 
 ## Chispas (y billetes, de noche) que saltan de la máquina con un trío.

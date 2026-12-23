@@ -351,6 +351,13 @@ func _ready() -> void:
 
 		var ic := TextureRect.new()
 		ic.texture = _load_xp_icon(str(app.get("xp_icon", "")), str(app.get("icon", "star")))
+		if aid == "health" and ic.texture != null:
+			# El dibujo ocupa poco del PNG: se amplía 1,5 recortando el margen.
+			var zoomed := AtlasTexture.new()
+			zoomed.atlas = ic.texture
+			var tsz := ic.texture.get_size()
+			zoomed.region = Rect2(tsz / 6.0, tsz / 1.5)
+			ic.texture = zoomed
 		ic.custom_minimum_size = Vector2(76, 76)
 		ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
