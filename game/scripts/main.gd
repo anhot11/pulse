@@ -1979,8 +1979,8 @@ func _sync_gym_unlock() -> void:
 	var unlocked: bool = is_gym_unlocked()
 	if house and house.has_method("set_gym_unlocked"):
 		house.call("set_gym_unlocked", unlocked)
-	if hud:
-		hud.set_gym_unlocked(unlocked)
+	if hud and hud.has_method("set_gym_unlocked"):
+		hud.call("set_gym_unlocked", unlocked)
 
 
 func _sync_phone_unlock() -> void:
@@ -2227,6 +2227,7 @@ func _end_play(score: int) -> void:
 	sim.coins += reward
 	sim.add("fun", 0.05)
 	_set_mode("main")
+	_fit_camera()
 	if score > 0:
 		human.set_pose(Human.Pose.HAPPY)
 		human.cheer()
@@ -2318,6 +2319,7 @@ func _end_bath() -> void:
 	fx.burst_sparkles(human.chest_global_position())
 	human.cheer()
 	_set_mode("main")
+	_fit_camera()
 	hud.say("¡Limpito!")
 	# Sale de la ducha al centro del baño.
 	walk_path(_pts(House.spot("bath")), 0.0)
@@ -2530,6 +2532,7 @@ func close_wardrobe() -> void:
 		_wr_move(home, _wr_home["pos"])
 		_wr_home = {}
 	_set_mode("main")
+	_fit_camera()
 	if cut:
 		cam.set_shot(cam.shot, true)
 	save()
@@ -2825,9 +2828,34 @@ func tap(pos: Vector2) -> void:
 					var pop := "harvest" if pstage >= Catalog.PLANT_RIPE_STAGE else ("water" if pstage > 0 else "plant")
 					on_plant_action(pslot, pop)
 					return
-			if _tickle_cd <= 0.0 and is_idle() and not body_hit(pos).is_empty():
+			var on_char := not body_hit(pos).is_empty()
+			if _tickle_cd <= 0.0 and is_idle() and on_char:
 				tickle(pos)
 				return
+			if mode == "main" and room == "patio" and not busy and not on_char and pos.y >= hud.top_ui_bottom() and pos.y <= hud.bottom_ui_top():
+				var patio_cx: float = House.room_x("patio")
+				var ground_hit: Variant = Plane(Vector3.UP, 0.0).intersects_ray(ray_orig, ray_dir)
+				if is_gym_unlocked():
+					var hit_gym: bool = house.has_method("gym_hit") and bool(house.call("gym_hit", ray_orig, ray_dir))
+					if not hit_gym and ground_hit != null:
+						var gp_g: Vector3 = ground_hit
+						hit_gym = gp_g.x >= patio_cx + 0.9 and gp_g.x <= patio_cx + 2.45 and gp_g.z >= -0.8 and gp_g.z <= 1.75
+					if not hit_gym:
+						var gym_plane_hit: Variant = Plane(Vector3.BACK, 0.1).intersects_ray(ray_orig, ray_dir)
+						if gym_plane_hit != null:
+							var gp_w: Vector3 = gym_plane_hit
+							hit_gym = gp_w.x >= patio_cx + 0.9 and gp_w.x <= patio_cx + 2.45 and gp_w.y >= 0.0 and gp_w.y <= 2.25
+					if hit_gym:
+						_cancel_manual_nav()
+						open_gym()
+						return
+				if ground_hit != null:
+					var gp_s: Vector3 = ground_hit
+					var bx: float = patio_cx - 0.85
+					if absf(gp_s.x - bx) <= 0.65 and gp_s.z > 0.1 and gp_s.z <= 1.75:
+						_cancel_manual_nav()
+						open_stargaze()
+						return
 			if mode == "main" and not busy and pos.y >= hud.top_ui_bottom() and pos.y <= hud.bottom_ui_top():
 				var vw: float = get_viewport().get_visible_rect().size.x
 				if pos.x < vw * EDGE_LEFT_FRAC:
@@ -2920,18 +2948,27 @@ func _screen_to_body(pos: Vector2) -> Vector3:
 func _fit_camera() -> void:
 	# Esperar a que los contenedores del HUD calculen su tamaño.
 	await get_tree().process_frame
+	if hud and hud.action_bar and hud.action_bar.visible and hud.action_bar.get_global_rect().position.y <= 1.0:
+		await get_tree().process_frame
 	if mode == "intro" or mode == "origin":
 		return  # sin barras visibles; se encuadra al terminar la bienvenida
 	if mode == "wardrobe":
 		_define_wardrobe_shots()
 		return
 	var h := get_viewport().get_visible_rect().size.y
-	var bottom := hud.action_bar.get_global_rect().position.y if hud.action_bar.visible else h * 0.72
-	for extra: Control in [hud.room_bar, hud.plant_bar]:
-		if extra.visible:
-			bottom = minf(bottom, extra.get_global_rect().position.y)
-	var top_frac := hud.top_ui_bottom() / h + 0.025
-	var bottom_frac := bottom / h - 0.01
+	if h <= 1.0:
+		return
+	var bottom := h * 0.72
+	if hud.action_bar and hud.action_bar.visible:
+		var ab_y := hud.action_bar.get_global_rect().position.y
+		if ab_y > h * 0.35:
+			bottom = ab_y
+	if hud.room_bar and hud.room_bar.visible:
+		var rb_y := hud.room_bar.get_global_rect().position.y
+		if rb_y > h * 0.35:
+			bottom = minf(bottom, rb_y)
+	var top_frac := clampf(hud.top_ui_bottom() / h + 0.025, 0.05, 0.35)
+	var bottom_frac := clampf(bottom / h - 0.01, top_frac + 0.3, 0.96)
 	var head_top := _stand_head_y + 0.16
 	cam.fit_full(top_frac, bottom_frac, head_top)
 	print("PULSE_DEBUG fit_full top=%.3f bottom=%.3f head_top=%.2f pos=%s" % [top_frac, bottom_frac, head_top, cam.shots["full"]["pos"]])

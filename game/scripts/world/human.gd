@@ -293,11 +293,30 @@ func _bind(root: Node) -> void:
 
 
 ## Los zapatos de MakeHuman traen un tubo de tela gris hasta media espinilla (unos 21 cm)
-## que tapa el tobillo: se ve como una caña rota entre el bajo del pantalón y el zapato y
-## esconde los calcetines del juego. Se quitan sus triángulos (los que suben por encima
-## del borde del zapato) y el pie se oculta solo con el perfil del zapato.
-const SHOE_TUBE_Y := 0.107
+## que es una isla de malla completamente desconectada del zapato: si se cortaba solo por
+## altura quedaban ~216 triángulos sueltos dentro del zapato. Se elimina la isla entera
+## cuyo vértice más alto supera SHOE_TUBE_Y, dejando el zapato intacto y el tobillo limpio.
+const SHOE_TUBE_Y := 0.13
 static var _shoe_strip_cache := {}
+
+
+static func _shoe_uf_find(parent: PackedInt32Array, x: int) -> int:
+	var r := x
+	while parent[r] != r:
+		r = parent[r]
+	var cur := x
+	while parent[cur] != r:
+		var nxt := parent[cur]
+		parent[cur] = r
+		cur = nxt
+	return r
+
+
+static func _shoe_uf_union(parent: PackedInt32Array, a: int, b: int) -> void:
+	var ra := _shoe_uf_find(parent, a)
+	var rb := _shoe_uf_find(parent, b)
+	if ra != rb:
+		parent[rb] = ra
 
 
 static func _strip_shoe_tube(mesh: Mesh) -> Mesh:
@@ -316,13 +335,43 @@ static func _strip_shoe_tube(mesh: Mesh) -> Mesh:
 		var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 		var ix: Variant = arr[Mesh.ARRAY_INDEX]
 		var ids := ix as PackedInt32Array if ix != null else PackedInt32Array(range(vs.size()))
+		var tri_count := ids.size() / 3
+		# Union-find por posición cuantizada (une costuras UV de la misma isla).
+		var pos_to_id := {}
+		var parent_uf := PackedInt32Array()
+		var comp_max_y := PackedFloat32Array()
+		var v_id := PackedInt32Array()
+		v_id.resize(vs.size())
+		for i in vs.size():
+			var q := Vector3i((vs[i] * 10000.0).round())
+			var pid: int
+			if pos_to_id.has(q):
+				pid = int(pos_to_id[q])
+				if vs[i].y > comp_max_y[pid]:
+					comp_max_y[pid] = vs[i].y
+			else:
+				pid = parent_uf.size()
+				pos_to_id[q] = pid
+				parent_uf.append(pid)
+				comp_max_y.append(vs[i].y)
+			v_id[i] = pid
+		for t in tri_count:
+			var a := v_id[ids[t * 3]]
+			var b := v_id[ids[t * 3 + 1]]
+			var c := v_id[ids[t * 3 + 2]]
+			_shoe_uf_union(parent_uf, a, b)
+			_shoe_uf_union(parent_uf, b, c)
+		for i in parent_uf.size():
+			var r := _shoe_uf_find(parent_uf, i)
+			if comp_max_y[i] > comp_max_y[r]:
+				comp_max_y[r] = comp_max_y[i]
 		var keep := PackedInt32Array()
-		for t in ids.size() / 3:
+		for t in tri_count:
 			var a := ids[t * 3]
 			var b := ids[t * 3 + 1]
 			var c := ids[t * 3 + 2]
-			# Basta un vértice del tubo: la cara del zapato no pasa de ~0,105 m.
-			if maxf(vs[a].y, maxf(vs[b].y, vs[c].y)) > SHOE_TUBE_Y:
+			var r := _shoe_uf_find(parent_uf, v_id[a])
+			if comp_max_y[r] > SHOE_TUBE_Y:
 				removed += 1
 				continue
 			keep.append_array([a, b, c])
@@ -563,9 +612,18 @@ func _dress() -> void:
 	outfit.apply(Wardrobe.resolve(st), st.get("colors", {}))
 	reset_secondary_materials()
 	outfit.set_wet(wetness)
+	_apply_ground_offset()
 	set_body_weight(body_weight)
 	# El gorro aplasta el pelo: se oculta la melena y queda el color en el cuero cabelludo.
 	set_hair(str(style.get("hair", "")), str(style.get("hair_color", "natural")))
+
+
+func _apply_ground_offset() -> void:
+	if _mh_root == null:
+		return
+	var target_y := 0.0 if lying else (outfit.shoe_ground_offset() if outfit != null else 0.0)
+	if absf(_mh_root.position.y - target_y) > 0.0001:
+		_mh_root.position.y = target_y
 
 
 func _color_of(hex: String, fallback: Color) -> Color:
@@ -1429,6 +1487,7 @@ func _update_walk(delta: float) -> void:
 			_walk_amount = move_toward(_walk_amount, 0.0, delta * lerpf(2.0, 2.8, run_amount))
 	if not lying:
 		rotation = Vector3(0, _yaw, 0)
+	_apply_ground_offset()
 	var cadence_mult := lerpf(1.0, 1.62, run_amount) * mood_mult
 	var speed := WALK_SPEED * (1.0 if _walk_stage == 2 else 0.45) * cadence_mult
 	var can_step := not lying and pose != Pose.SLEEP and sit < 0.25 and _walk_amount > 0.35
@@ -2688,10 +2747,11 @@ func _wrist_goal(side: String) -> Vector3:
 	var fatigue := _fatigue_amount()
 	var opp_ph := _walk_phase + (PI if side == "l" else 0.0)
 	var arm_sw := cos(opp_ph)
+	var bw_pad := maxf(0.0, body_weight) * 0.055
 	var idle := sin(_t * TAU / 7.0 + (0.0 if side == "l" else PI)) * 0.02
 	var walk_sw := arm_sw * lerpf(0.32, 0.28, fem) * (1.0 - 0.25 * fatigue)
-	var x_idle := lerpf(0.22, 0.20, fem)
-	var dir_idle := Vector3(x_idle, -0.94, 0.06 + idle).normalized()
+	var x_idle := lerpf(0.165, 0.15, fem) + bw_pad
+	var dir_idle := Vector3(x_idle, -0.96, 0.055 + idle).normalized()
 	var dir_walk := Vector3(lerpf(0.19, 0.165, fem) - 0.028 * maxf(0.0, arm_sw), -0.94, 0.07 + walk_sw).normalized()
 	var walk_flex := 0.30 + 0.07 * maxf(0.0, arm_sw) - 0.06 * maxf(0.0, -arm_sw)
 	var d_walk := minf(cos(walk_flex * 0.5), 0.984)
@@ -2701,7 +2761,7 @@ func _wrist_goal(side: String) -> Vector3:
 	var dir_run := Vector3(lerpf(0.195, 0.17, fem) - 0.055 * maxf(0.0, arm_sw), -0.46 + 0.34 * arm_sw, 0.58 + 0.44 * run_sw).normalized()
 	var dir_move := dir_walk.lerp(dir_run, r).normalized()
 	var d_move := lerpf(d_walk, d_run, r)
-	var d_idle := 0.955
+	var d_idle := 0.942
 	var arm_dir := dir_idle.lerp(dir_move, w).normalized()
 	var arm_dist := lerpf(d_idle, d_move, w) * L
 	var relaxed := sh + _frame(side, arm_dir * arm_dist)

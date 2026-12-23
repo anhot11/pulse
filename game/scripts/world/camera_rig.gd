@@ -3,16 +3,18 @@ extends Camera3D
 ## Cámara con encuadres por acción y transiciones suaves (amortiguación crítica).
 
 const SHOTS := {
-	"full": {"pos": Vector3(0.0, 1.02, 3.75), "look": Vector3(0.0, 0.9, 0.0), "fov": 40.0},
+	"full": {"pos": Vector3(0.0, 1.02, 3.55), "look": Vector3(0.0, 0.9, 0.0), "fov": 40.0},
+	# Alias unificado con "full": la Sala comparte exactamente la misma distancia que el resto de cuartos.
+	"living_wide": {"pos": Vector3(0.0, 1.02, 3.55), "look": Vector3(0.0, 0.9, 0.0), "fov": 40.0},
 	# Cara algo por debajo del centro: la tarjeta de necesidades ocupa el tercio superior.
 	"face": {"pos": Vector3(0.28, 1.68, 1.25), "look": Vector3(0.0, 1.58, 0.0), "fov": 38.0},
-	"bath": {"pos": Vector3(0.0, 1.22, 2.55), "look": Vector3(0.0, 1.08, 0.0), "fov": 40.0},
-	"play": {"pos": Vector3(0.0, 1.5, 5.1), "look": Vector3(0.0, 1.3, 0.4), "fov": 42.0},
+	"bath": {"pos": Vector3(0.0, 1.18, 2.75), "look": Vector3(0.0, 1.04, 0.0), "fov": 40.0},
+	"play": {"pos": Vector3(0.0, 1.35, 3.85), "look": Vector3(0.0, 1.16, 0.25), "fov": 42.0},
 	# Relativo al centro del dormitorio: cama en (-0.2, 0.5, -1.1), cabeza hacia -X.
 	"sleep": {"pos": Vector3(-0.15, 2.2, 0.75), "look": Vector3(-0.72, 0.68, -1.1), "fov": 40.0},
 	# Cocina: torso, mostrador y plato.
 	# Desde arriba para ver la comida sobre el plato.
-	"kitchen": {"pos": Vector3(0.2, 2.0, 2.45), "look": Vector3(-0.08, 1.08, 0.25), "fov": 40.0},
+	"kitchen": {"pos": Vector3(0.16, 1.92, 2.75), "look": Vector3(-0.04, 1.06, 0.2), "fov": 40.0},
 	# Hospital (primera partida): mamá con bebé sobre el panel inferior.
 	"hospital": {"pos": Vector3(0.1, 1.25, 2.55), "look": Vector3(0.05, 0.85, 0.1), "fov": 42.0},
 	# Gym exterior del patio (relativo al centro del patio).
@@ -45,7 +47,13 @@ var zoom := 1.0
 var _full_params: Dictionary = {}
 var _last_aspect := -1.0
 ## Planos de cuarto a los que se ajusta suavemente FOV/distancia en horizontal.
-const WIDE_SHOTS := {"living_wide": 6.0, "bath": 5.0, "kitchen": 5.0, "play": 5.0, "gym": 5.0, "sleep": 4.0}
+const WIDE_SHOTS := {"bath": 3.5, "kitchen": 3.5, "play": 3.0, "gym": 3.5, "sleep": 3.0}
+## Rango unificado de distancia de cuerpo entero para los 5 cuartos (evita ver 3 cuartos a la vez).
+const PORTRAIT_DIST_MIN := 3.0
+const PORTRAIT_DIST_MAX := 3.65
+const LANDSCAPE_DIST_MIN := 2.65
+const LANDSCAPE_DIST_MAX := 3.45
+const ROOM_FOV_WIDE_ADD := 4.0
 
 
 func _ready() -> void:
@@ -85,20 +93,31 @@ func set_follow_x(world_x: float) -> void:
 ## libre cambia con la proporción de la pantalla (16:9, 20:9, tableta, horizontal).
 func fit_full(top_frac: float, bottom_frac: float, top_y: float, bottom_y := -0.04) -> void:
 	_full_params = {"top_frac": top_frac, "bottom_frac": bottom_frac, "top_y": top_y, "bottom_y": bottom_y}
-	var free := clampf(bottom_frac - top_frac, 0.3, 0.95)
+	var free := clampf(bottom_frac - top_frac, 0.45, 0.90)
 	var k := _landscape_k()
 	var base_fov: float = SHOTS["full"]["fov"]
-	var fov_deg := base_fov + 7.0 * k
-	var span := (top_y - bottom_y) / free  # alto del mundo visible en el plano del personaje
-	var dist := span / (2.0 * tan(deg_to_rad(fov_deg) * 0.5))
-	var center_y := top_y - (0.5 - top_frac) * span
-	shots["full"] = {"pos": Vector3(0.0, center_y + 0.1 + 0.04 * k, dist), "look": Vector3(0.0, center_y, 0.0), "fov": fov_deg}
+	var fov_deg := base_fov + ROOM_FOV_WIDE_ADD * k
+	var half_tan_2 := 2.0 * tan(deg_to_rad(fov_deg) * 0.5)
+	var raw_dist := ((top_y - bottom_y) / free) / half_tan_2
+	var dist_min := lerpf(PORTRAIT_DIST_MIN, LANDSCAPE_DIST_MIN, k)
+	var dist_max := lerpf(PORTRAIT_DIST_MAX, LANDSCAPE_DIST_MAX, k)
+	var dist := clampf(raw_dist, dist_min, dist_max)
+	var vis_span := dist * half_tan_2  # alto real visible en el plano del personaje
+	var mid_y := (top_y + bottom_y) * 0.5
+	var mid_frac := (top_frac + bottom_frac) * 0.5
+	var center_y := clampf(mid_y - (0.5 - mid_frac) * vis_span, 0.64, 1.12)
+	var full_shot := {"pos": Vector3(0.0, center_y + 0.1 + 0.04 * k, dist), "look": Vector3(0.0, center_y, 0.0), "fov": fov_deg}
+	shots["full"] = full_shot
+	shots["living_wide"] = full_shot.duplicate(true)
 	_last_aspect = _aspect()
-	if shot == "full":
-		set_shot("full", true)
+	if shot == "full" or shot == "living_wide":
+		set_shot(shot, true)
 
 
 func define_shot(shot_name: String, pos: Vector3, look: Vector3, fov_deg := 40.0) -> void:
+	if shot_name == "living_wide":
+		shots["living_wide"] = (shots["full"] as Dictionary).duplicate(true)
+		return
 	shots[shot_name] = {"pos": pos, "look": look, "fov": fov_deg}
 
 
@@ -129,35 +148,31 @@ func settled(eps := 0.02) -> bool:
 
 ## FOV objetivo del plano actual (amplía suavemente en horizontal para mostrar más cuarto).
 func _goal_fov() -> float:
-	var s: Dictionary = shots[shot]
+	var key_shot := "full" if shot == "living_wide" else shot
+	var s: Dictionary = shots[key_shot]
 	var base_fov: float = float(s["fov"])
-	if s.has("focus") or not WIDE_SHOTS.has(shot):
+	if s.has("focus") or not WIDE_SHOTS.has(key_shot):
 		return base_fov
-	return base_fov + float(WIDE_SHOTS[shot]) * _landscape_k()
+	return base_fov + float(WIDE_SHOTS[key_shot]) * _landscape_k()
 
 
 ## Posición o punto de mira del plano actual, con el zoom, horizontal y cuarto aplicados.
 func _goal(key: String) -> Vector3:
-	var s: Dictionary = shots[shot]
+	var key_shot := "full" if shot == "living_wide" else shot
+	var s: Dictionary = shots[key_shot]
 	var p: Vector3 = s[key]
 	if s.has("focus"):
 		var f: Vector3 = s["focus"]
 		p = f + (p - f) / zoom
 		if key == "pos":
 			p.y = maxf(p.y, 0.12)  # nunca bajo el suelo
-	elif WIDE_SHOTS.has(shot):
+	elif WIDE_SHOTS.has(key_shot):
 		var k := _landscape_k()
 		if k > 0.0:
 			var base_fov: float = float(s["fov"])
-			var adj_fov: float = base_fov + float(WIDE_SHOTS[shot]) * k
+			var adj_fov: float = base_fov + float(WIDE_SHOTS[key_shot]) * k
 			var l: Vector3 = s["look"]
-			if shot == "living_wide":
-				if key == "look":
-					p = Vector3(lerpf(p.x, p.x * 0.4, k), p.y + 0.04 * k, p.z - 0.1 * k)
-				elif key == "pos":
-					var ratio := tan(deg_to_rad(base_fov) * 0.5) / tan(deg_to_rad(adj_fov) * 0.5)
-					p = Vector3(p.x, p.y + 0.06 * k, l.z + (p.z - l.z) * ratio)
-			elif key == "pos":
+			if key == "pos":
 				var ratio := tan(deg_to_rad(base_fov) * 0.5) / tan(deg_to_rad(adj_fov) * 0.5)
 				p = Vector3(p.x, p.y + 0.04 * k, l.z + (p.z - l.z) * ratio)
 	return p + Vector3(follow_x, 0, 0)

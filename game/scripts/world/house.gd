@@ -81,8 +81,8 @@ const PLANTER_XS := [-1.06, -0.52, 0.48]
 const PLANTER_Z := -1.05
 var _bath_probe: ReflectionProbe
 var _mirror_mat: StandardMaterial3D
-var _gym_lock_sign: Node3D
-var _gym_unlocked := true
+var _gym_root: Node3D
+var _gym_unlocked := false
 var _puddles: Array[Dictionary] = []
 var _puddle_mat: StandardMaterial3D
 const MAX_PUDDLES := 18
@@ -1363,9 +1363,36 @@ func _build_bath(cx: float) -> void:
 	var bathmat_m := _mat(Color.WHITE, 1.0)
 	bathmat_m.albedo_texture = _art_tex("bathmat")
 	_add(bathmat, bathmat_m, Vector3(cx + 0.95, 0.0155, 0.55))
-	# Modelos 3D optimizados de Sketchfab (inodoro y pack de detergente).
-	_place_prop("res://assets/props/toilet.glb", Vector3(cx - 1.52, 0.0, BACK_Z + 0.52), 0.78, 0.0)
+	# Inodoro procedural de porcelana a escala 1:1 (toilet.glb contiene una sala entera de 3 m).
+	_build_toilet(Vector3(cx - 1.50, 0.0, BACK_Z + 0.06), white, chrome)
+	# Modelo 3D optimizado de Sketchfab (pack de detergente).
 	_place_prop("res://assets/props/detergent.glb", Vector3(cx + 1.66, 0.0, BACK_Z + 0.52), 0.28, -22.0)
+
+
+func _build_toilet(base_pos: Vector3, porcelain: Material, chrome: Material) -> void:
+	var t_root := Node3D.new()
+	t_root.name = "Toilet"
+	t_root.position = base_pos
+	add_child(t_root)
+	var seat_mat := _mat(Color("eaf0f4"), 0.16)
+	# Pie y pedestal apoyados exactamente en y = 0.0.
+	_cyl(0.145, 0.16, 0.04, porcelain, Vector3(0, 0.02, 0.34), t_root, 24).scale = Vector3(0.84, 1.0, 1.48)
+	_box(Vector3(0.24, 0.34, 0.24), porcelain, Vector3(0, 0.17, 0.15), t_root)
+	_cyl(0.13, 0.105, 0.30, porcelain, Vector3(0, 0.19, 0.35), t_root, 24).scale = Vector3(0.82, 1.0, 1.32)
+	# Taza redondeada, aro, asiento y tapa cerrada hacia +Z.
+	_sphere(0.19, porcelain, Vector3(0, 0.31, 0.43), Vector3(0.98, 0.68, 1.28), t_root)
+	_cyl(0.19, 0.178, 0.06, porcelain, Vector3(0, 0.38, 0.43), t_root, 28).scale = Vector3(0.98, 1.0, 1.28)
+	_cyl(0.182, 0.182, 0.022, seat_mat, Vector3(0, 0.421, 0.43), t_root, 28).scale = Vector3(0.96, 1.0, 1.26)
+	_cyl(0.174, 0.180, 0.022, porcelain, Vector3(0, 0.443, 0.43), t_root, 28).scale = Vector3(0.95, 1.0, 1.24)
+	for sx: float in [-0.075, 0.075]:
+		_cyl(0.012, 0.012, 0.036, chrome, Vector3(sx, 0.438, 0.228), t_root, 12).rotation.z = PI * 0.5
+	# Cisterna pegada a base_pos.z (BACK_Z + 0.06), tapa biselada y pulsador doble cromado.
+	_box(Vector3(0.36, 0.11, 0.24), porcelain, Vector3(0, 0.375, 0.15), t_root)
+	_box(Vector3(0.38, 0.365, 0.18), porcelain, Vector3(0, 0.5975, 0.10), t_root)
+	_box(Vector3(0.40, 0.028, 0.20), porcelain, Vector3(0, 0.794, 0.10), t_root)
+	_cyl(0.028, 0.030, 0.008, chrome, Vector3(0, 0.812, 0.10), t_root, 18)
+	_cyl(0.021, 0.021, 0.006, _mat(Color("eef3f6"), 0.15, 0.65), Vector3(0, 0.819, 0.10), t_root, 18)
+	_box(Vector3(0.003, 0.007, 0.040), _mat(Color("8a959c"), 0.4, 0.7), Vector3(0, 0.819, 0.10), t_root)
 
 
 # --- Dormitorio ------------------------------------------------------------------------
@@ -2517,26 +2544,29 @@ func _build_kitchen_appliances(cx: float, steel: Material, walnut: Material, bra
 
 func _build_patio(cx: float) -> void:
 	# Suelo exterior: césped procedural en espacio del mundo (cero mosaico repetitivo).
+	# Extendido desde detrás de la pared de la casa (cx - 2.65) hasta bien a la derecha (cx + 9.35).
 	var grass := PlaneMesh.new()
-	grass.size = Vector2(HALF * 2.0 + 0.8, 7.2)
+	grass.size = Vector2(12.0, 7.6)
 	_grass_mat = ShaderMaterial.new()
 	_grass_mat.shader = GRASS_SHADER
-	_add(grass, _grass_mat, Vector3(cx, 0.0, BACK_Z + 3.5))
+	_add(grass, _grass_mat, Vector3(cx + 3.35, 0.0, BACK_Z + 3.7))
 	_build_patio_path(cx)
-	# Cielo exterior alto (cubre TODO al mirar arriba en modo estrellas, sin hueco azul).
+	# Cielo exterior alto (cubre TODO al mirar arriba en modo estrellas y al borde derecho).
 	var sky := PlaneMesh.new()
-	sky.size = Vector2(HALF * 2.0 + 10.0, 20.0)
+	sky.size = Vector2(HALF * 2.0 + 18.0, 20.0)
 	sky.orientation = PlaneMesh.FACE_Z
 	var sky_mat := ShaderMaterial.new()
 	sky_mat.shader = SKY_SHADER
 	sky_mat.set_shader_parameter("sky_bottom", 0.0)
 	sky_mat.set_shader_parameter("sky_top", 12.0)
 	_skies.append(sky_mat)
-	_add(sky, sky_mat, Vector3(cx, 9.5, BACK_Z - 4.4))
+	_add(sky, sky_mat, Vector3(cx + 2.0, 9.5, BACK_Z - 4.4))
 	# Fondo escénico lejano sin repetición: colinas mate DETRÁS de la arboleda (no tapan troncos).
 	_sphere(3.0, _pbr_mat(Color("4c7f47"), "stone", 0.96, 1.6, 1.6), Vector3(cx - 2.2, -1.35, BACK_Z - 4.15), Vector3(1.5, 0.72, 0.22))
 	_sphere(2.7, _pbr_mat(Color("5b8e53"), "stone", 0.96, 1.6, 1.6), Vector3(cx + 2.3, -1.25, BACK_Z - 4.2), Vector3(1.45, 0.74, 0.22))
 	_sphere(4.0, _pbr_mat(Color("5a8a74"), "stone", 0.97, 1.9, 1.6), Vector3(cx + 0.15, -1.2, BACK_Z - 4.3), Vector3(1.65, 0.78, 0.2))
+	_sphere(2.9, _pbr_mat(Color("52844c"), "stone", 0.96, 1.6, 1.6), Vector3(cx + 4.4, -1.3, BACK_Z - 4.18), Vector3(1.45, 0.66, 0.21))
+	_sphere(3.8, _pbr_mat(Color("5a8a74"), "stone", 0.97, 1.9, 1.6), Vector3(cx + 6.4, -1.22, BACK_Z - 4.32), Vector3(1.55, 0.74, 0.22))
 	# Árboles lejanos delante de las colinas (z = -2.55..-3.15): ciprés, roble y arbolito.
 	var trunk_m := _pbr_mat(Color("8a6244"), "wood", 0.94, 0.7, 1.4)
 	# Ciprés alto a la izquierda-atrás.
@@ -2560,18 +2590,34 @@ func _build_patio(cx: float) -> void:
 	_cyl(0.07, 0.11, 1.3, trunk_m, c2 + Vector3(0, 0.65, 0))
 	_cyl(0.14, 0.56, 1.65, _leafy(Color("33633c"), 0.95), c2 + Vector3(0, 2.0, 0), null, 10)
 	_cyl(0.04, 0.38, 1.25, _leafy(Color("41794a"), 0.95), c2 + Vector3(0, 3.05, 0), null, 10)
-	# Valla de madera con textura PBR real y seto variado al fondo.
+	# Árboles extra en la extensión derecha para continuar el paisaje sin corte.
+	var o2 := Vector3(cx + 4.35, 0.0, BACK_Z - 3.05)
+	_cyl(0.08, 0.12, 1.75, trunk_m, o2 + Vector3(0, 0.88, 0))
+	_sphere(0.56, _leafy(Color("447f45"), 0.94), o2 + Vector3(0.0, 2.05, 0.0), Vector3(1.18, 0.84, 0.9))
+	_sphere(0.38, _leafy(Color("589852"), 0.94), o2 + Vector3(-0.42, 1.92, 0.14), Vector3(1.02, 0.78, 0.86))
+	var c3 := Vector3(cx + 6.05, 0.0, BACK_Z - 2.7)
+	_cyl(0.06, 0.1, 1.25, trunk_m, c3 + Vector3(0, 0.62, 0))
+	_cyl(0.15, 0.52, 1.55, _leafy(Color("316139"), 0.95), c3 + Vector3(0, 1.9, 0), null, 10)
+	_cyl(0.04, 0.36, 1.25, _leafy(Color("3e7647"), 0.95), c3 + Vector3(0, 2.95, 0), null, 10)
+	var s2 := Vector3(cx + 7.55, 0.0, BACK_Z - 2.95)
+	_cyl(0.06, 0.09, 1.4, trunk_m, s2 + Vector3(0, 0.7, 0))
+	_sphere(0.46, _leafy(Color("56924e"), 0.93), s2 + Vector3(0.0, 1.68, 0.0), Vector3(1.08, 0.9, 0.9))
+	# Valla de madera extendida (cx - 2.25 hasta cx + 7.25) con textura PBR real y seto continuo.
+	var fence_x0 := cx - HALF
+	var fence_x1 := cx + 7.25
+	var fence_len := fence_x1 - fence_x0
+	var fence_cx := (fence_x0 + fence_x1) * 0.5
 	var fence_mat := _pbr_mat(Color("9d6f45"), "wood", 0.86, 1.6, 1.25)
-	_box(Vector3(HALF * 2.0, 0.08, 0.06), fence_mat, Vector3(cx, 0.45, BACK_Z + 0.02))
-	_box(Vector3(HALF * 2.0, 0.08, 0.06), fence_mat, Vector3(cx, 1.0, BACK_Z + 0.02))
-	for i in 12:
+	_box(Vector3(fence_len, 0.08, 0.06), fence_mat, Vector3(fence_cx, 0.45, BACK_Z + 0.02))
+	_box(Vector3(fence_len, 0.08, 0.06), fence_mat, Vector3(fence_cx, 1.0, BACK_Z + 0.02))
+	for i in 26:
 		_box(Vector3(0.28, 1.15, 0.045), fence_mat, Vector3(cx - 1.98 + i * 0.36, 0.58, BACK_Z + 0.05))
 	# Postes con sombrerete piramidal oscuro y tabla de remate a lo largo de la valla.
 	var fence_posts := m_new()
 	var caps := m_new()
-	m_box(caps, Vector3(HALF * 2.0, 0.026, 0.1), Vector3(cx, 1.17, BACK_Z + 0.05))
-	for i in 5:
-		var fpx := cx + (float(i) - 2.0) * 0.72
+	m_box(caps, Vector3(fence_len, 0.026, 0.1), Vector3(fence_cx, 1.17, BACK_Z + 0.05))
+	for i in 13:
+		var fpx := cx - 1.44 + float(i) * 0.72
 		m_box(fence_posts, Vector3(0.1, 1.26, 0.1), Vector3(fpx, 0.63, BACK_Z + 0.055))
 		m_box(caps, Vector3(0.145, 0.028, 0.145), Vector3(fpx, 1.27, BACK_Z + 0.055))
 		m_cyl(caps, 0.012, 0.088, 0.065, Vector3(fpx, 1.316, BACK_Z + 0.055), Vector3(0, PI * 0.25, 0), 4)
@@ -2581,7 +2627,7 @@ func _build_patio(cx: float) -> void:
 	_build_patio_pergola(cx)
 	var hedge_m := _leafy(Color("437c3f"), 0.95, 0.3)
 	var hedge_hi := _leafy(Color("59954d"), 0.93, 0.3)
-	for i in 7:
+	for i in 17:
 		var hs := 0.27 + (i % 3) * 0.05
 		_sphere(hs, hedge_m if i % 2 == 0 else hedge_hi, Vector3(cx - 1.6 + i * 0.54, hs + 0.06, BACK_Z + 0.25), Vector3(1.18, 0.96, 0.78))
 		_sphere(hs * 0.58, hedge_hi, Vector3(cx - 1.48 + i * 0.54, hs * 1.65, BACK_Z + 0.3), Vector3(1.2, 0.82, 0.78))
@@ -2661,6 +2707,10 @@ func _build_patio(cx: float) -> void:
 		[Vector3(cx - 1.75, 0.04, 1.35), 0.14],
 		[Vector3(cx - 0.14, 0.04, -1.42), 0.1],
 		[Vector3(cx + 1.92, 0.04, 1.15), 0.14],
+		[Vector3(cx + 2.95, 0.04, -1.32), 0.15],
+		[Vector3(cx + 4.25, 0.04, -1.38), 0.14],
+		[Vector3(cx + 5.65, 0.04, -1.30), 0.16],
+		[Vector3(cx + 3.65, 0.04, 1.18), 0.13],
 	]:
 		_sphere(float(gp[1]), tuft_m, gp[0], Vector3(1.4, 0.55, 1.1))
 	_build_patio_fireflies(cx)
@@ -2843,90 +2893,66 @@ func _build_patio_fireflies(cx: float) -> void:
 
 
 func _build_patio_gym(gx: float) -> void:
+	_gym_root = Node3D.new()
+	_gym_root.name = "PatioGym"
+	add_child(_gym_root)
 	var steel := _mat(Color("343b45"), 0.28, 0.82)
 	var chrome := _mat(Color("cfd6de"), 0.2, 0.9)
 	var rubber := _pbr_mat(Color("26292e"), "stone", 0.88, 2.2, 0.25)
 	var accent := _mat(Color("e06a4a"), 0.45, 0.25)
 	var mat_c := _pbr_mat(Color("4d86b8"), "stone", 0.9, 2.0, 0.18)
 	# Suelo modular de caucho negro para todo el rincón de gym.
-	_box(Vector3(1.38, 0.025, 1.85), rubber, Vector3(gx, 0.012, 0.35))
+	_box(Vector3(1.38, 0.025, 1.85), rubber, Vector3(gx, 0.012, 0.35), _gym_root)
 	# Marco de madera del rincón, y botella y toalla junto a la esterilla.
 	var edge := m_new()
 	for s: float in [-1.0, 1.0]:
 		m_box(edge, Vector3(0.05, 0.036, 1.95), Vector3(gx + s * 0.715, 0.018, 0.35))
 		m_box(edge, Vector3(1.38, 0.036, 0.05), Vector3(gx, 0.018, 0.35 + s * 0.95))
-	_merged(edge, _pbr_mat(Color("8f6040"), "wood", 0.8, 0.9, 1.0), null, false)
-	_cyl(0.032, 0.034, 0.17, _mat(Color("5fa7a0"), 0.3, 0.3), Vector3(gx + 0.63, 0.11, 1.16), null, 14)
-	_cyl(0.018, 0.022, 0.035, chrome, Vector3(gx + 0.63, 0.212, 1.16), null, 12)
-	_box(Vector3(0.24, 0.012, 0.3), _pbr_mat(Color("f3e8d8"), "fabric", 1.0, 0.25), Vector3(gx - 0.48, 0.479, 0.16))
+	_merged(edge, _pbr_mat(Color("8f6040"), "wood", 0.8, 0.9, 1.0), _gym_root, false)
+	_cyl(0.032, 0.034, 0.17, _mat(Color("5fa7a0"), 0.3, 0.3), Vector3(gx + 0.63, 0.11, 1.16), _gym_root, 14)
+	_cyl(0.018, 0.022, 0.035, chrome, Vector3(gx + 0.63, 0.212, 1.16), _gym_root, 12)
+	_box(Vector3(0.24, 0.012, 0.3), _pbr_mat(Color("f3e8d8"), "fabric", 1.0, 0.25), Vector3(gx - 0.48, 0.479, 0.16), _gym_root)
 	# Esterilla de yoga/estiramientos encima.
-	_box(Vector3(0.62, 0.018, 1.25), mat_c, Vector3(gx + 0.28, 0.028, 0.62))
+	_box(Vector3(0.62, 0.018, 1.25), mat_c, Vector3(gx + 0.28, 0.028, 0.62), _gym_root)
 	# Jaula / rack de potencia con barra olímpica y discos.
 	for sx: float in [-0.48, 0.48]:
 		for sz: float in [-0.55, 0.05]:
-			_box(Vector3(0.06, 2.08, 0.06), steel, Vector3(gx + sx, 1.04, sz))
-		_box(Vector3(0.06, 0.06, 0.66), steel, Vector3(gx + sx, 2.06, -0.25))
-		_box(Vector3(0.14, 0.04, 0.78), rubber, Vector3(gx + sx, 0.03, -0.25))
-	_cyl(0.022, 0.022, 1.02, chrome, Vector3(gx, 2.06, 0.05)).rotation.z = PI * 0.5
-	_cyl(0.02, 0.02, 1.02, steel, Vector3(gx, 2.06, -0.55)).rotation.z = PI * 0.5
+			_box(Vector3(0.06, 2.08, 0.06), steel, Vector3(gx + sx, 1.04, sz), _gym_root)
+		_box(Vector3(0.06, 0.06, 0.66), steel, Vector3(gx + sx, 2.06, -0.25), _gym_root)
+		_box(Vector3(0.14, 0.04, 0.78), rubber, Vector3(gx + sx, 0.03, -0.25), _gym_root)
+	_cyl(0.022, 0.022, 1.02, chrome, Vector3(gx, 2.06, 0.05), _gym_root).rotation.z = PI * 0.5
+	_cyl(0.02, 0.02, 1.02, steel, Vector3(gx, 2.06, -0.55), _gym_root).rotation.z = PI * 0.5
 	# Barra olímpica cargada con discos de color.
-	_cyl(0.016, 0.016, 1.42, chrome, Vector3(gx, 1.24, 0.08)).rotation.z = PI * 0.5
+	_cyl(0.016, 0.016, 1.42, chrome, Vector3(gx, 1.24, 0.08), _gym_root).rotation.z = PI * 0.5
 	for sx: float in [-0.56, 0.56]:
-		_cyl(0.19, 0.19, 0.04, rubber, Vector3(gx + sx, 1.24, 0.08)).rotation.z = PI * 0.5
-		_cyl(0.14, 0.14, 0.035, accent, Vector3(gx + sx * 1.08, 1.24, 0.08)).rotation.z = PI * 0.5
+		_cyl(0.19, 0.19, 0.04, rubber, Vector3(gx + sx, 1.24, 0.08), _gym_root).rotation.z = PI * 0.5
+		_cyl(0.14, 0.14, 0.035, accent, Vector3(gx + sx * 1.08, 1.24, 0.08), _gym_root).rotation.z = PI * 0.5
 	# Banco de press desplazado a un lado para no atravesar al personaje al entrenar.
 	var bench := _pbr_mat(Color("2f3240"), "wall", 0.6, 0.25, 1.4)
-	_box(Vector3(0.32, 0.065, 0.78), bench, Vector3(gx - 0.48, 0.44, -0.05))
-	_box(Vector3(0.32, 0.065, 0.42), bench, Vector3(gx - 0.48, 0.58, -0.42)).rotation.x = 0.65
-	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.48, 0.21, -0.28))
-	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.48, 0.21, 0.22))
+	_box(Vector3(0.32, 0.065, 0.78), bench, Vector3(gx - 0.48, 0.44, -0.05), _gym_root)
+	_box(Vector3(0.32, 0.065, 0.42), bench, Vector3(gx - 0.48, 0.58, -0.42), _gym_root).rotation.x = 0.65
+	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.48, 0.21, -0.28), _gym_root)
+	_box(Vector3(0.06, 0.42, 0.06), steel, Vector3(gx - 0.48, 0.21, 0.22), _gym_root)
 	# Saco de boxeo colgante a un lado del rack.
-	_cyl(0.012, 0.012, 0.45, chrome, Vector3(gx + 0.58, 1.8, -0.25))
-	_cyl(0.14, 0.14, 0.82, _pbr_mat(Color("b83834"), "wall", 0.55, 0.3, 1.5), Vector3(gx + 0.58, 1.18, -0.25))
-	_box(Vector3(0.34, 0.05, 0.06), steel, Vector3(gx + 0.46, 2.02, -0.25))
+	_cyl(0.012, 0.012, 0.45, chrome, Vector3(gx + 0.58, 1.8, -0.25), _gym_root)
+	_cyl(0.14, 0.14, 0.82, _pbr_mat(Color("b83834"), "wall", 0.55, 0.3, 1.5), Vector3(gx + 0.58, 1.18, -0.25), _gym_root)
+	_box(Vector3(0.34, 0.05, 0.06), steel, Vector3(gx + 0.46, 2.02, -0.25), _gym_root)
 	# Rack compacto con par de mancuernas.
-	_box(Vector3(0.46, 0.04, 0.26), steel, Vector3(gx - 0.44, 0.28, 1.04))
+	_box(Vector3(0.46, 0.04, 0.26), steel, Vector3(gx - 0.44, 0.28, 1.04), _gym_root)
 	for sx: float in [-0.2, 0.2]:
-		_box(Vector3(0.04, 0.28, 0.22), steel, Vector3(gx - 0.44 + sx, 0.14, 1.04))
+		_box(Vector3(0.04, 0.28, 0.22), steel, Vector3(gx - 0.44 + sx, 0.14, 1.04), _gym_root)
 	for ox: float in [-0.12, 0.12]:
-		_cyl(0.014, 0.014, 0.2, chrome, Vector3(gx - 0.44 + ox, 0.34, 1.04)).rotation.x = PI * 0.5
+		_cyl(0.014, 0.014, 0.2, chrome, Vector3(gx - 0.44 + ox, 0.34, 1.04), _gym_root).rotation.x = PI * 0.5
 		for ez: float in [-0.09, 0.09]:
-			_cyl(0.05, 0.05, 0.045, accent, Vector3(gx - 0.44 + ox, 0.34, 1.04 + ez)).rotation.x = PI * 0.5
-	# Letrero/cinta discreta visible cuando el gimnasio está bloqueado (set_gym_unlocked(false)).
-	_gym_lock_sign = Node3D.new()
-	_gym_lock_sign.name = "GymLockSign"
-	_gym_lock_sign.position = Vector3(gx, 1.24, 0.24)
-	add_child(_gym_lock_sign)
-	var tape_m := StandardMaterial3D.new()
-	tape_m.albedo_color = Color(0.86, 0.54, 0.22, 0.9)
-	tape_m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	tape_m.roughness = 0.6
-	var tape := _box(Vector3(1.12, 0.065, 0.014), tape_m, Vector3(0.0, 0.0, -0.02), _gym_lock_sign)
-	tape.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var plaque_m := _mat(Color("241f1c"), 0.72)
-	var plaque := _box(Vector3(0.76, 0.19, 0.024), plaque_m, Vector3(0.0, 0.0, 0.0), _gym_lock_sign)
-	plaque.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var border_m := _mat(Color("d9a441"), 0.45, 0.5)
-	var bdr := m_new()
-	m_shaker(bdr, Vector3(0.0, 0.0, 0.012), 0.78, 0.21, 0.014, 0.008)
-	_merged(bdr, border_m, _gym_lock_sign, false)
-	var lbl := Label3D.new()
-	lbl.text = "BLOQUEADO · PC"
-	lbl.font_size = 40
-	lbl.pixel_size = 0.0022
-	lbl.modulate = Color("fff6e6")
-	lbl.outline_modulate = Color("1a1410")
-	lbl.outline_size = 10
-	lbl.position = Vector3(0.0, 0.0, 0.024)
-	_gym_lock_sign.add_child(lbl)
-	_gym_lock_sign.visible = not _gym_unlocked
+			_cyl(0.05, 0.05, 0.045, accent, Vector3(gx - 0.44 + ox, 0.34, 1.04 + ez), _gym_root).rotation.x = PI * 0.5
+	_gym_root.visible = _gym_unlocked
 
 
-## Muestra u oculta el aviso visual de gimnasio bloqueado en el patio.
+## Muestra u oculta por completo el gimnasio del patio (solo aparece una vez comprado).
 func set_gym_unlocked(on: bool) -> void:
 	_gym_unlocked = on
-	if _gym_lock_sign:
-		_gym_lock_sign.visible = not on
+	if _gym_root:
+		_gym_root.visible = on
 
 
 func _build_patio_stargaze(bx: float) -> void:

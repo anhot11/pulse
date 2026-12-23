@@ -95,17 +95,10 @@ var intro_panel: PanelContainer
 var pc_overlay: PcOverlay
 var tv_overlay: TvOverlay
 var slots_overlay: SlotsOverlay
-var plant_bar: PanelContainer
-var _plants_drawer: HBoxContainer
-var _plants_open := false
-## Botón "Regar N" de cada maceta: pasa a "Cosechar N" cuando la planta está madura.
-var _plant_water_btns: Array[Button] = []
 var _last_plants: Array = []
-var _plant_lbl_t := 0.0
 var dance_bar: PanelContainer
 var patio_exit_bar: PanelContainer
 var _patio_exit_lbl: Label
-var _gym_btn: Button
 var _gym_top_bar: PanelContainer
 var _gym_reps_lbl: Label
 var _gym_combo_val_lbl: Label
@@ -223,8 +216,6 @@ func _ready() -> void:
 	col.add_child(spacer)
 	food_tray = _build_food_tray()
 	col.add_child(food_tray)
-	plant_bar = _build_plant_bar()
-	col.add_child(plant_bar)
 	dance_bar = _build_dance_bar()
 	col.add_child(dance_bar)
 	patio_exit_bar = _build_patio_exit_bar()
@@ -292,11 +283,6 @@ func _process(delta: float) -> void:
 	fps_label.visible = Graphics.show_fps
 	if fps_label.visible:
 		fps_label.text = "%d FPS · %s" % [Engine.get_frames_per_second(), Graphics.q()["name"]]
-	if plant_bar and plant_bar.visible and _plants_open and not _last_plants.is_empty():
-		_plant_lbl_t += delta
-		if _plant_lbl_t >= 1.0:
-			_plant_lbl_t = 0.0
-			set_plant_states(_last_plants)
 	if _hold_dir == -1 and _room_left_btn and not _room_left_btn.is_pressed():
 		_release_room_hold()
 	elif _hold_dir == 1 and _room_right_btn and not _room_right_btn.is_pressed():
@@ -1270,7 +1256,6 @@ func set_mode(mode: String) -> void:
 	var immersive := mode in ["pc", "tv", "slots", "dance", "gym", "stargaze", "origin"]
 	action_bar.visible = mode == "main" or mode == "food"
 	room_bar.visible = mode == "main"
-	plant_bar.visible = mode == "main" and _room == "patio"
 	dance_bar.visible = mode == "dance"
 	patio_exit_bar.visible = mode in ["gym", "stargaze"]
 	if _gym_top_bar:
@@ -1342,46 +1327,15 @@ func set_room(room_name: String, can_left: bool, can_right: bool, room_id := "")
 	room_label.text = room_name
 	if room_id != "":
 		_room = room_id
-	plant_bar.visible = _mode == "main" and _room == "patio"
-	if _room != "patio" and _plants_drawer:
-		_plants_open = false
-		_plants_drawer.visible = false
 	(room_bar.get_meta("left") as Button).disabled = not can_left
 	(room_bar.get_meta("right") as Button).disabled = not can_right
 	(room_bar.get_meta("left") as Button).modulate.a = 1.0 if can_left else 0.35
 	(room_bar.get_meta("right") as Button).modulate.a = 1.0 if can_right else 0.35
 
 
-## Refleja el estado de las macetas en el cajón: las maduras muestran "Cosechar N",
-## las regadas muestran el tiempo restante ("Crece 28s") y las secas "Regar N".
+## Guarda el último estado de las macetas (la barra flotante fue eliminada en v0.17.0).
 func set_plant_states(plants: Array) -> void:
 	_last_plants = plants
-	var now: float = SaveStore.now_utc()
-	for i in mini(plants.size(), _plant_water_btns.size()):
-		var b := _plant_water_btns[i]
-		if not is_instance_valid(b):
-			continue
-		var d: Dictionary = plants[i]
-		var stage: int = int(d.get("stage", 0))
-		var ripe: bool = stage >= Catalog.PLANT_RIPE_STAGE
-		var watered: bool = bool(d.get("watered", false))
-		var next_at: float = float(d.get("next_stage_at", 0.0))
-		var growing: bool = stage > 0 and not ripe and watered and next_at > now
-		var col := Color("4fa3e0")
-		if ripe:
-			b.text = "Cosechar %d" % (i + 1)
-			col = Color("e0a92e")
-		elif growing:
-			var left: int = maxi(1, ceili(next_at - now))
-			b.text = "Crece %ds" % left
-			col = Color("52a874")
-		else:
-			b.text = "Regar %d" % (i + 1)
-		for st: String in ["normal", "hover", "focus", "pressed"]:
-			var sb := b.get_theme_stylebox(st) as StyleBoxFlat
-			if sb:
-				sb.bg_color = col.darkened(0.1) if st == "pressed" else col
-				sb.border_color = col.darkened(0.25)
 
 
 func set_score(n: int) -> void:
@@ -1427,7 +1381,7 @@ func top_ui_bottom() -> float:
 
 func bottom_ui_top() -> float:
 	var y := 1e9
-	for c: Control in [room_bar, action_bar, plant_bar, dance_bar, patio_exit_bar, food_tray, mode_bar, wardrobe_panel, hospital_panel]:
+	for c: Control in [room_bar, action_bar, dance_bar, patio_exit_bar, food_tray, mode_bar, wardrobe_panel, hospital_panel]:
 		if c.visible:
 			y = minf(y, c.get_global_rect().position.y)
 	return y
@@ -1473,51 +1427,6 @@ func set_dance_style(id: String) -> void:
 		b.mouse_filter = Control.MOUSE_FILTER_PASS
 		b.add_theme_font_size_override("font_size", 22)
 		_dance_row.add_child(b)
-
-
-func _build_plant_bar() -> PanelContainer:
-	var card := PanelContainer.new()
-	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	card.add_theme_stylebox_override("panel", UiKit.glass(0.78, 24, 6))
-	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 6)
-	# Fila compacta única: deja despejado casi todo el patio.
-	var act_row := HBoxContainer.new()
-	act_row.add_theme_constant_override("separation", 6)
-	var b_g := UiKit.chip("Gym 🔒", true, func() -> void: enter_gym.emit(), Color("e07b5a"))
-	b_g.add_theme_font_size_override("font_size", 21)
-	_gym_btn = b_g
-	var b_s := UiKit.chip("Estrellas", true, func() -> void: enter_stargaze.emit(), Color("4a5ba8"))
-	b_s.add_theme_font_size_override("font_size", 21)
-	var b_pl := UiKit.chip("Macetas", false, func() -> void:
-		_plants_open = not _plants_open
-		if _plants_drawer:
-			_plants_drawer.visible = _plants_open, Color("5da86b"))
-	b_pl.add_theme_font_size_override("font_size", 21)
-	act_row.add_child(b_g)
-	act_row.add_child(b_s)
-	act_row.add_child(b_pl)
-	col.add_child(act_row)
-	# Cajón plegable para plantar/regar solo cuando el jugador toca "Macetas".
-	_plants_drawer = HBoxContainer.new()
-	_plants_drawer.add_theme_constant_override("separation", 6)
-	_plants_drawer.visible = false
-	for i in 3:
-		var slot := i
-		var vb := VBoxContainer.new()
-		vb.add_theme_constant_override("separation", 4)
-		var b_p := UiKit.chip("Semilla %d" % (i + 1), false, func() -> void: plant_action.emit(slot, "plant"), Color("5da86b"))
-		b_p.add_theme_font_size_override("font_size", 19)
-		var b_w := UiKit.chip("Regar %d" % (i + 1), true, func() -> void: plant_action.emit(slot, "water"), Color("4fa3e0"))
-		b_w.add_theme_font_size_override("font_size", 19)
-		_plant_water_btns.append(b_w)
-		vb.add_child(b_p)
-		vb.add_child(b_w)
-		_plants_drawer.add_child(vb)
-	col.add_child(_plants_drawer)
-	card.add_child(col)
-	card.visible = false
-	return card
 
 
 func _build_patio_exit_bar() -> PanelContainer:
@@ -1627,16 +1536,8 @@ func _add_gym_stat(parent: HBoxContainer, title_txt: String, val_txt: String, va
 	return vl
 
 
-func set_gym_unlocked(on: bool) -> void:
-	if _gym_btn == null:
-		return
-	_gym_btn.text = "Gym" if on else "Gym 🔒"
-	var col := Color("e07b5a") if on else Color("7c7c88")
-	for st: String in ["normal", "hover", "focus", "pressed"]:
-		var sb := _gym_btn.get_theme_stylebox(st) as StyleBoxFlat
-		if sb:
-			sb.bg_color = col.darkened(0.1) if st == "pressed" else col
-			sb.border_color = col.darkened(0.25)
+func set_gym_unlocked(_on: bool) -> void:
+	pass
 
 
 ## Viñeta de borde rojo oscuro suave alrededor de los 4 bordes de la pantalla.
@@ -2448,12 +2349,12 @@ func _apply_responsive_layout() -> void:
 			_phone_btn.offset_top = 58 + insets.x
 			_phone_btn.offset_bottom = 112 + insets.x
 			_phone_btn.add_theme_font_size_override("font_size", 24)
-		_nav_icon_size = 52.0
+		_nav_icon_size = 56.0
 		if _action_row:
-			_action_row.add_theme_constant_override("separation", 18)
+			_action_row.add_theme_constant_override("separation", 24)
 		if action_bar:
 			var ab_sb := StyleBoxEmpty.new()
-			var pad_x: float = clampf(vp.x * 0.14, 40.0, 220.0)
+			var pad_x: float = clampf(vp.x * 0.12, 36.0, 200.0)
 			ab_sb.content_margin_left = pad_x
 			ab_sb.content_margin_right = pad_x
 			action_bar.add_theme_stylebox_override("panel", ab_sb)
@@ -2521,8 +2422,8 @@ func _apply_responsive_layout() -> void:
 		if room_label:
 			room_label.custom_minimum_size.x = _room_lbl_min_w
 			room_label.add_theme_font_size_override("font_size", 32)
-	var lbl_fs: int = 17 if _landscape else 24
-	var btn_h_pad: float = 22.0 if _landscape else 34.0
+	var lbl_fs: int = 19 if _landscape else 24
+	var btn_h_pad: float = 26.0 if _landscape else 34.0
 	for id: String in _nav_items:
 		var item: Dictionary = _nav_items[id]
 		var wrap: Control = item["icon_wrap"] as Control
@@ -2533,7 +2434,7 @@ func _apply_responsive_layout() -> void:
 		if lbl != null:
 			lbl.add_theme_font_size_override("font_size", lbl_fs)
 		if b != null:
-			b.custom_minimum_size = Vector2(_nav_icon_size + (8.0 if _landscape else 12.0), _nav_icon_size + btn_h_pad)
+			b.custom_minimum_size = Vector2(_nav_icon_size + 12.0, _nav_icon_size + btn_h_pad)
 	_fit_name()
 
 

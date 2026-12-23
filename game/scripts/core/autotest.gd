@@ -615,8 +615,15 @@ func _check_patio_and_living() -> void:
 	if puddles <= 0:
 		_fail("al entrar mojado no deja charcos en el suelo")
 	main.set_weather_state("day")
-	# Gym exterior bloqueado hasta comprar el Pase Gym Patio en la PC.
+	# Gym exterior oculto/bloqueado hasta comprar el Pase Gym Patio en la PC.
 	await _go("patio")
+	main.house.set_gym_unlocked(false)
+	var gym_root_v: Variant = main.house.get("_gym_root")
+	var gym_hidden_locked: bool = true
+	if gym_root_v is Node3D:
+		gym_hidden_locked = not (gym_root_v as Node3D).visible
+		if not gym_hidden_locked:
+			_fail("el gym 3D del patio debe estar oculto sin comprar el Pase Gym")
 	main.open_gym("boxing")
 	if main.mode == "gym":
 		_fail("el gym permite entrar sin comprar el Pase Gym")
@@ -627,6 +634,17 @@ func _check_patio_and_living() -> void:
 	main.sim.coins = coins_before_gym
 	if not main.is_gym_unlocked():
 		_fail("comprar gym_pass no desbloquea el gym")
+	gym_root_v = main.house.get("_gym_root")
+	var gym_visible_unlocked: bool = true
+	if gym_root_v is Node3D:
+		gym_visible_unlocked = (gym_root_v as Node3D).visible
+		if not gym_visible_unlocked:
+			_fail("el gym 3D del patio no se muestra al comprar gym_pass")
+	_metrics["gym_visibility"] = {
+		"has_gym_root": gym_root_v is Node3D,
+		"hidden_locked": gym_hidden_locked,
+		"visible_unlocked": gym_visible_unlocked,
+	}
 	main.open_gym("boxing")
 	await _wait(0.8)
 	if main.hud.top_row.visible or main.human.action != "workout":
@@ -1021,6 +1039,12 @@ func _check_feet(tag: String) -> void:
 	var feet: Dictionary = _metrics.get("feet", {})
 	feet[tag] = n
 	_metrics["feet"] = feet
+	var wearing_shoes: bool = str(main.human.current_set_state().get("footwear", "")).strip_edges() != ""
+	if wearing_shoes:
+		var shoe_poke: Dictionary = _metrics.get("shoe_poke_wearing_shoes", {})
+		shoe_poke[tag] = n
+		_metrics["shoe_poke_wearing_shoes"] = shoe_poke
+		_metrics["shoe_poke_max"] = maxi(int(_metrics.get("shoe_poke_max", 0)), n)
 	if n > 0:
 		_fail("el pie o la media asoma por el zapato en %s (%d vértices)" % [tag, n])
 
@@ -1117,6 +1141,8 @@ func _bath_zones() -> void:
 func _check_nav_bar_v016() -> void:
 	if main.hud.get("living_bar") != null:
 		_fail("la barra flotante living_bar (Bailar/Tragaperras/Toca la PC o TV) no debe existir")
+	if main.hud.get("plant_bar") != null:
+		_fail("la barra flotante plant_bar (Gym/Estrellas/Macetas) no debe existir")
 	var ab_sb: StyleBox = main.hud.action_bar.get_theme_stylebox("panel")
 	if not (ab_sb is StyleBoxEmpty):
 		_fail("la barra inferior no debe tener fondo blanco (panel=%s)" % str(ab_sb))
@@ -1138,7 +1164,7 @@ func _check_nav_bar_v016() -> void:
 			icons_info[nid] = "%dx%d" % [tex.get_width(), tex.get_height()]
 			if tex.get_width() < 64 or tex.get_height() < 64:
 				_fail("icono inferior '%s' demasiado pequeño (%dx%d)" % [nid, tex.get_width(), tex.get_height()])
-	_metrics["nav_bar"] = {"transparent_bg": ab_sb is StyleBoxEmpty, "labels": labels_info, "icons": icons_info}
+	_metrics["nav_bar"] = {"transparent_bg": ab_sb is StyleBoxEmpty, "plant_bar_removed": main.hud.get("plant_bar") == null, "labels": labels_info, "icons": icons_info}
 
 
 ## Captura y verificación en orientación horizontal (landscape), restaurando el tamaño original.

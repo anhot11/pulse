@@ -24,8 +24,7 @@ const HIDE_MARGIN := 0.03
 const INCLUDE_MARGIN := -0.04
 const SHOE_CELL := 0.01
 const SHOE_MARGIN := 0.004
-const SHOE_DEEP := 0.022
-const SHOE_MASK_DEPTH := -0.002
+const SHOE_COLLAR_SAFE := 0.004
 ## Cordón del dobladillo por capa: [realce sobre la tela, vuelo hacia fuera, solape] (m).
 const HEM := {"underwear": [0.0009, 0.0013, 0.0035], "swim": [0.0012, 0.0016, 0.004], "tight": [0.0014, 0.0018, 0.0045],
 	"bottom": [0.0019, 0.0028, 0.007], "top": [0.002, 0.0032, 0.007], "outer": [0.003, 0.0046, 0.01]}
@@ -52,8 +51,10 @@ var _materials: Array[ShaderMaterial] = []
 var _equipped: Array[String] = []
 var _report := {}
 var _hidden_body := PackedByteArray()
-var _shoe_cache := {}  # malla MH del zapato -> profundidad bajo el zapato por vértice del cuerpo
+var _shoe_cache := {}  # malla MH del zapato -> {"depth", "safe", "ground_offset"}
 var _shoe_depth := PackedFloat32Array()
+var _shoe_safe := PackedByteArray()
+var _shoe_ground_offset := 0.0
 var _shoe_bit := 0
 var _eyes_center := Vector3.ZERO
 var _eyes_half := 0.032
@@ -93,6 +94,8 @@ func apply(ids: Array[String], colors: Dictionary) -> void:
 	var pieces: Array[Dictionary] = []
 	var mh_bits := 0
 	_shoe_depth = PackedFloat32Array()
+	_shoe_safe = PackedByteArray()
+	_shoe_ground_offset = 0.0
 	_shoe_bit = 0
 	var slots_seen := {}
 	var dup_slots: Array[String] = []
@@ -113,9 +116,12 @@ func apply(ids: Array[String], colors: Dictionary) -> void:
 					(mh_meshes[mesh_name] as MeshInstance3D).visible = true
 				if slot == "footwear":
 					# La máscara MH del zapato llega a media espinilla (tapaba el tubo de tela,
-					# que ya no se dibuja): solo cuenta donde el perfil del zapato cubre el pie,
-					# así el tobillo y la media se ven por encima del borde.
-					_shoe_depth = _shoe_profile(mesh_name)
+					# que ya no se dibuja): solo se ocultan suela y dedos estrictamente por debajo
+					# del borde del collar, así el tobillo, el empeine y la media se ven enteros.
+					var profile: Dictionary = _shoe_profile(mesh_name)
+					_shoe_depth = profile["depth"]
+					_shoe_safe = profile["safe"]
+					_shoe_ground_offset = float(profile["ground_offset"])
 					_shoe_bit = map.mask_bit(mesh_name)
 				else:
 					mh_bits |= map.mask_bit(mesh_name)
@@ -155,22 +161,45 @@ func apply(ids: Array[String], colors: Dictionary) -> void:
 		"pieces": built, "hems": _hem_loops_built, "mh_visible": _visible_mh(), "ok": dup_slots.is_empty() and _visible_mh().size() <= 2}
 
 
-## Profundidad (m) de cada vértice de pierna/pie bajo la superficie del zapato (≤ 0 si
-## está fuera). La malla del zapato se rasteriza en un mapa de alturas en planta.
-func _shoe_profile(mesh_name: String) -> PackedFloat32Array:
+## Desplazamiento vertical (m) para apoyar la suela del zapato equipado en y = 0.0.
+func shoe_ground_offset() -> float:
+	return _shoe_ground_offset
+
+
+## Profundidad (m) de cada vértice de pie estrictamente dentro del zapato (≤ 0 si
+## está fuera o por encima del borde del collar). Rasteriza la malla del zapato (ya sin
+## el tubo de tobillo) en un mapa de alturas y detecta la abertura del collar por pie.
+func _shoe_profile(mesh_name: String) -> Dictionary:
 	if _shoe_cache.has(mesh_name):
-		return _shoe_cache[mesh_name]
+		return _shoe_cache[mesh_name] as Dictionary
 	var depth := PackedFloat32Array()
 	depth.resize(map.vcount)
 	depth.fill(-1.0)
+	var safe := PackedByteArray()
+	safe.resize(map.vcount)
+	safe.fill(0)
 	var mi: MeshInstance3D = mh_meshes.get(mesh_name)
 	if mi == null or mi.mesh == null:
-		_shoe_cache[mesh_name] = depth
-		return depth
+		var empty_prof := {"depth": depth, "safe": safe, "ground_offset": 0.0}
+		_shoe_cache[mesh_name] = empty_prof
+		return empty_prof
 	var xf := body.transform.affine_inverse() * mi.transform
 	if mi.is_inside_tree() and body.is_inside_tree():
 		xf = body.global_transform.affine_inverse() * mi.global_transform
 	var top := {}
+	var shoe_min_y := 1e9
+	var side_min_y := PackedFloat32Array([1e9, 1e9])
+	var side_max_y := PackedFloat32Array([-1e9, -1e9])
+	var collar_min_y := PackedFloat32Array([1e9, 1e9])
+	var collar_max_y := PackedFloat32Array([-1e9, -1e9])
+	var collar_max_z := PackedFloat32Array([-1e9, -1e9])
+	var has_collar := PackedByteArray([0, 0])
+	# Recolectar triángulos transformados para detectar la componente principal y el borde del collar por pie.
+	var tris_p := PackedVector3Array()
+	var tris_side := PackedByteArray()
+	var tris_key := PackedInt32Array()
+	var pos_to_id := {}
+	var parent_uf := PackedInt32Array()
 	for si in mi.mesh.get_surface_count():
 		var arr := mi.mesh.surface_get_arrays(si)
 		var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
@@ -180,6 +209,22 @@ func _shoe_profile(mesh_name: String) -> PackedFloat32Array:
 			var a := xf * vs[ids[t * 3]]
 			var b := xf * vs[ids[t * 3 + 1]]
 			var c := xf * vs[ids[t * 3 + 2]]
+			var s := 0 if a.x >= 0.0 else 1
+			for p: Vector3 in [a, b, c]:
+				shoe_min_y = minf(shoe_min_y, p.y)
+				side_min_y[s] = minf(side_min_y[s], p.y)
+				side_max_y[s] = maxf(side_max_y[s], p.y)
+				var q := Vector3i((p * 10000.0).round())
+				var pid: int
+				if pos_to_id.has(q):
+					pid = int(pos_to_id[q])
+				else:
+					pid = parent_uf.size()
+					pos_to_id[q] = pid
+					parent_uf.append(pid)
+				tris_p.append(p)
+				tris_key.append(pid)
+			tris_side.append(s)
 			var n := maxi(1, int(ceilf(maxf(a.distance_to(b), maxf(b.distance_to(c), c.distance_to(a))) / (SHOE_CELL * 0.7))))
 			for i in n + 1:
 				for j in n + 1 - i:
@@ -187,24 +232,106 @@ func _shoe_profile(mesh_name: String) -> PackedFloat32Array:
 					var key := Vector2i(floori(p.x / SHOE_CELL), floori(p.z / SHOE_CELL))
 					if p.y > float(top.get(key, -1e9)):
 						top[key] = p.y
+	# Union-find para aislar la carcasa principal de cada zapato (ignora hebillas/adornos sueltos).
+	var tri_count := tris_side.size()
+	for t in tri_count:
+		var k0 := tris_key[t * 3]
+		var k1 := tris_key[t * 3 + 1]
+		var k2 := tris_key[t * 3 + 2]
+		_uf_union(parent_uf, k0, k1)
+		_uf_union(parent_uf, k1, k2)
+	var comp_cnt := {}
+	var main_comp := PackedInt32Array([-1, -1])
+	var main_cnt := PackedInt32Array([0, 0])
+	for t in tri_count:
+		var r := _uf_find(parent_uf, tris_key[t * 3])
+		var cnt := int(comp_cnt.get(r, 0)) + 1
+		comp_cnt[r] = cnt
+		var s := tris_side[t]
+		if cnt > main_cnt[s]:
+			main_cnt[s] = cnt
+			main_comp[s] = r
+	# Aristas de contorno (count == 1) de la carcasa principal = abertura real del collar.
+	var edge_cnt := {}
+	var edge_pts := {}
+	for t in tri_count:
+		var s := tris_side[t]
+		if _uf_find(parent_uf, tris_key[t * 3]) != main_comp[s]:
+			continue
+		for e in 3:
+			var e2 := (e + 1) % 3
+			var u := tris_key[t * 3 + e]
+			var v := tris_key[t * 3 + e2]
+			var ek := Vector3i(s, mini(u, v), maxi(u, v))
+			var c_now := int(edge_cnt.get(ek, 0)) + 1
+			edge_cnt[ek] = c_now
+			if c_now == 1:
+				edge_pts[ek] = [tris_p[t * 3 + e], tris_p[t * 3 + e2]]
+	for ek_v in edge_cnt:
+		var ek: Vector3i = ek_v
+		if int(edge_cnt[ek]) != 1:
+			continue
+		var s := ek.x
+		var pair: Array = edge_pts[ek]
+		for pt_v in pair:
+			var pt: Vector3 = pt_v
+			has_collar[s] = 1
+			collar_min_y[s] = minf(collar_min_y[s], pt.y)
+			collar_max_y[s] = maxf(collar_max_y[s], pt.y)
+			collar_max_z[s] = maxf(collar_max_z[s], pt.z)
+	for s in 2:
+		if has_collar[s] == 0:
+			var lo := side_min_y[s] if side_min_y[s] < 1e8 else 0.0
+			var hi := side_max_y[s] if side_max_y[s] > -1e8 else 0.09
+			collar_min_y[s] = lo + (hi - lo) * 0.55
+			collar_max_y[s] = hi * 0.85
+			collar_max_z[s] = 0.08
+	var ground_off := clampf(-shoe_min_y, -0.05, 0.05) if shoe_min_y < 1e8 else 0.0
 	var hidden := 0
 	for i in map.vcount:
 		if map.part[i] != 2:
 			continue
 		var v := map.verts[i]
+		var s := 0 if v.x >= 0.0 else 1
+		var in_collar := v.z <= collar_max_z[s] + 0.005
+		var ceil_y := (collar_min_y[s] if in_collar else collar_max_y[s]) - SHOE_COLLAR_SAFE
+		if v.y >= ceil_y:
+			continue
+		safe[i] = 1
 		var key := Vector2i(floori(v.x / SHOE_CELL), floori(v.z / SHOE_CELL))
 		var h := float(top.get(key, -1e9))
 		if h > -1e8:
 			depth[i] = h - v.y
 			if depth[i] > SHOE_MARGIN:
 				hidden += 1
-	print("PULSE_SHOE %s celdas=%d vertices_ocultos=%d" % [mesh_name, top.size(), hidden])
-	_shoe_cache[mesh_name] = depth
-	return depth
+	print("PULSE_SHOE %s celdas=%d vertices_ocultos=%d ground=%.4f" % [mesh_name, top.size(), hidden, ground_off])
+	var prof := {"depth": depth, "safe": safe, "ground_offset": ground_off}
+	_shoe_cache[mesh_name] = prof
+	return prof
 
 
-## Para el autotest: vértices de pie o media visibles por debajo de la superficie del
-## zapato (deberían ser 0).
+static func _uf_find(parent: PackedInt32Array, x: int) -> int:
+	var r := x
+	while parent[r] != r:
+		r = parent[r]
+	var cur := x
+	while parent[cur] != r:
+		var nxt := parent[cur]
+		parent[cur] = r
+		cur = nxt
+	return r
+
+
+static func _uf_union(parent: PackedInt32Array, a: int, b: int) -> void:
+	var ra := _uf_find(parent, a)
+	var rb := _uf_find(parent, b)
+	if ra != rb:
+		parent[rb] = ra
+
+
+## Para el autotest: triángulos de pie visibles estrictamente dentro del zapato que
+## asoman por debajo de su superficie (deberían ser 0). El anillo de borde del collar
+## queda excluido porque su vértice inferior entra en la abertura para no dejar huecos.
 func shoe_poke_count() -> int:
 	if _shoe_depth.is_empty():
 		return 0
@@ -213,12 +340,14 @@ func shoe_poke_count() -> int:
 	for t in _hidden_body.size():
 		if _hidden_body[t] != 0:
 			continue
-		for k in 3:
-			var vi := idx[t * 3 + k]
-			if _shoe_depth[vi] > SHOE_MARGIN + 0.002:
-				n += 1
-				if n <= 5:
-					print("PULSE_POKE y=%.3f x=%.3f z=%.3f hundido=%.4f" % [map.verts[vi].y, map.verts[vi].x, map.verts[vi].z, _shoe_depth[vi]])
+		var a := idx[t * 3]
+		var b := idx[t * 3 + 1]
+		var c := idx[t * 3 + 2]
+		var dmin := minf(_shoe_depth[a], minf(_shoe_depth[b], _shoe_depth[c]))
+		if dmin > SHOE_MARGIN + 0.002:
+			n += 1
+			if n <= 5:
+				print("PULSE_POKE y=%.3f x=%.3f z=%.3f hundido=%.4f" % [map.verts[a].y, map.verts[a].x, map.verts[a].z, dmin])
 	return n
 
 
@@ -298,16 +427,16 @@ func _hidden_mask(offset: float, pieces: Array[Dictionary], mh_bits: int, tris: 
 			var da := _shoe_depth[a]
 			var db := _shoe_depth[b]
 			var dc := _shoe_depth[c]
-			# Dentro del zapato: el triángulo entero bajo su superficie, o uno de sus
-			# vértices bien hundido (así el borde del tobillo no deja huecos a la vista).
+			# Solo se ocultan suela y dedos estrictamente dentro del zapato y por debajo
+			# del borde del collar: el tobillo y el empeine quedan siempre visibles.
 			var off := maxf(offset, 0.0)
-			var dmax := maxf(da, maxf(db, dc)) - off
-			if minf(da, minf(db, dc)) - off > SHOE_MARGIN or dmax > SHOE_DEEP:
+			if minf(da, minf(db, dc)) - off > SHOE_MARGIN:
 				hidden[t] = 1
 				continue
-			# Máscara MH del zapato, solo si el triángulo toca la superficie del zapato.
-			if _shoe_bit != 0 and dmax > SHOE_MASK_DEPTH \
-					and ((map.mask_bits[a] | map.mask_bits[b] | map.mask_bits[c]) & _shoe_bit) != 0:
+			# Máscara MH del zapato, solo si los tres vértices están en la zona segura bajo el collar.
+			if _shoe_bit != 0 and _shoe_safe[a] != 0 and _shoe_safe[b] != 0 and _shoe_safe[c] != 0 \
+					and (map.mask_bits[a] & _shoe_bit) != 0 and (map.mask_bits[b] & _shoe_bit) != 0 \
+					and (map.mask_bits[c] & _shoe_bit) != 0:
 				hidden[t] = 1
 				continue
 		for data in covers:
