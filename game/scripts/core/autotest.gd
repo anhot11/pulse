@@ -615,8 +615,9 @@ func _check_patio_and_living() -> void:
 	if main.mode == "gym":
 		_fail("el gym permite entrar sin comprar el Pase Gym")
 	var coins_before_gym: int = main.sim.coins
-	main.sim.coins = maxi(main.sim.coins, 40)
-	main.buy_shop_item("gym_pass", 40)
+	var gym_cost: int = CountriesConfig.scaled_price(main.sim.country_id, 40)
+	main.sim.coins = maxi(main.sim.coins, gym_cost)
+	main.buy_shop_item("gym_pass", gym_cost)
 	main.sim.coins = coins_before_gym
 	if not main.is_gym_unlocked():
 		_fail("comprar gym_pass no desbloquea el gym")
@@ -657,7 +658,9 @@ func _check_patio_and_living() -> void:
 	# Asentamiento: la cámara termina de centrar el encuadre sentado.
 	await _wait(0.9)
 	await _shot("03c_pc")
-	main.buy_shop_item("deco_cuadro", 18)
+	var deco_cost: int = CountriesConfig.scaled_price(main.sim.country_id, 18)
+	main.sim.coins = maxi(main.sim.coins, deco_cost)
+	main.buy_shop_item("deco_cuadro", deco_cost)
 	if not ("deco_cuadro" in main.owned_items):
 		_fail("la tienda de la PC no guarda la compra")
 	# WallpaperEngine + Salud & Gym + Navegador XP (Proveedor X / incautación) + Celular Pulse.
@@ -671,8 +674,9 @@ func _check_patio_and_living() -> void:
 	main.hud.pc_overlay._fill_app()
 	await _wait(0.15)
 	var coins_before_ph: int = main.sim.coins
-	main.sim.coins = maxi(main.sim.coins, 35)
-	main.buy_shop_item("celular_pulse", 35)
+	var ph_cost: int = CountriesConfig.scaled_price(main.sim.country_id, 35)
+	main.sim.coins = maxi(main.sim.coins, ph_cost)
+	main.buy_shop_item("celular_pulse", ph_cost)
 	main.sim.coins = coins_before_ph
 	if not main.has_phone():
 		_fail("comprar celular_pulse no activa el celular")
@@ -869,8 +873,11 @@ func _check_secondary(tag: String) -> void:
 	for k: String in ["chest", "glute"]:
 		if float(peak[k]) < 0.0003:
 			_fail("física secundaria (%s): %s no se mueve al andar" % [tag, k])
-		if float(peak[k]) > float(Human.JIGGLE[k]["max"]) + 1e-4:
-			_fail("física secundaria (%s): %s se pasa del tope" % [tag, k])
+		var cap: float = float(Human.JIGGLE[k]["max"])
+		if Human.JIGGLE_OSC.has(k + "_l"):
+			cap = (Human.JIGGLE_OSC[k + "_l"]["max_disp"] as Vector3).length()
+		if float(peak[k]) > cap + 1e-4:
+			_fail("física secundaria (%s): %s se pasa del tope (%.4f > %.4f)" % [tag, k, float(peak[k]), cap])
 	for k: String in rest:
 		if float(rest[k]) > 0.002:
 			_fail("física secundaria (%s): %s no vuelve al reposo (%.4f m)" % [tag, k, rest[k]])
@@ -1122,16 +1129,82 @@ func _check_hud_and_weather() -> void:
 	main.set_weather_state("day")
 
 
-## Primera partida en el hospital: mamá con bebé, elección de rasgos permanentes y
-## transición de crecimiento hasta la casa.
+## Primera partida: carrera de origen → mapa con 3 destinos → las 3 escenas de
+## nacimiento distintas → validación económica por país → transición a la casa.
 func _intro() -> void:
+	# 1. Validar diferencias reales en CountriesConfig entre Florida, Cuba y Etiopía.
+	var c_report := {}
+	for cid: String in CountriesConfig.IDS:
+		var payout: Dictionary = CountriesConfig.calc_offline_payout(cid, 3600.0)
+		c_report[cid] = {
+			"birth_scene": str(CountriesConfig.get_country(cid).get("birth_scene", "")),
+			"price_100": CountriesConfig.scaled_price(cid, 100),
+			"offline_1h": payout,
+			"shop": CountriesConfig.app_enabled(cid, "shop"),
+			"slots": CountriesConfig.app_enabled(cid, "slots"),
+			"browser": CountriesConfig.app_enabled(cid, "browser"),
+			"phone_comidaya": CountriesConfig.app_enabled(cid, "phone_comidaya"),
+		}
+	_metrics["countries"] = c_report
+	var fl_p: int = CountriesConfig.scaled_price("florida", 100)
+	var cu_p: int = CountriesConfig.scaled_price("cuba", 100)
+	var et_p: int = CountriesConfig.scaled_price("ethiopia", 100)
+	if fl_p == cu_p or fl_p == et_p or cu_p == et_p:
+		_fail("CountriesConfig.scaled_price no difiere entre los 3 países (%d, %d, %d)" % [fl_p, cu_p, et_p])
+	var fl_pay: Dictionary = CountriesConfig.calc_offline_payout("florida", 3600.0)
+	var cu_pay: Dictionary = CountriesConfig.calc_offline_payout("cuba", 3600.0)
+	var et_pay: Dictionary = CountriesConfig.calc_offline_payout("ethiopia", 3600.0)
+	if int(fl_pay.get("coins", 0)) == int(cu_pay.get("coins", 0)) or int(cu_pay.get("coins", 0)) == int(et_pay.get("coins", 0)):
+		_fail("CountriesConfig.calc_offline_payout monedas no difieren (%s / %s / %s)" % [str(fl_pay), str(cu_pay), str(et_pay)])
+	if int(cu_pay.get("rations", 0)) <= 0:
+		_fail("Cuba no entrega raciones periódicas offline (%s)" % str(cu_pay))
+	if not CountriesConfig.app_enabled("florida", "phone_comidaya") or CountriesConfig.app_enabled("cuba", "phone_comidaya") or CountriesConfig.app_enabled("ethiopia", "phone_comidaya"):
+		_fail("app_enabled(phone_comidaya) incorrecto entre países")
+	if not CountriesConfig.app_enabled("florida", "slots") or CountriesConfig.app_enabled("cuba", "slots") or CountriesConfig.app_enabled("ethiopia", "slots"):
+		_fail("app_enabled(slots) incorrecto entre países")
+	if not CountriesConfig.app_enabled("florida", "shop") or CountriesConfig.app_enabled("ethiopia", "shop"):
+		_fail("app_enabled(shop) incorrecto entre Florida y Etiopía")
+
+	# 2. Pantalla IntroOrigin: carrera biológica → mapa clásico con 3 X.
+	main.show_origin_intro()
+	await _wait(0.8)
+	if main.mode != "origin" or main.intro_origin == null:
+		_fail("IntroOrigin no se activa al iniciar origen")
+	else:
+		await _shot("00a_origen_carrera")
+		main.intro_origin.skip_to_map()
+		await _wait(0.7)
+		if main.intro_origin.phase != "map":
+			_fail("IntroOrigin.skip_to_map() no pasa a fase map (%s)" % str(main.intro_origin.phase))
+		await _shot("00b_origen_mapa")
+
+	# 3. Las 3 escenas de nacimiento distintas según destino.
+	var birth_shots := [
+		["florida", "modern", "00c_nace_florida"],
+		["cuba", "classic", "00d_nace_cuba"],
+		["ethiopia", "rural", "00e_nace_etiopia"],
+	]
+	for entry: Array in birth_shots:
+		var cid: String = str(entry[0])
+		var want_scene: String = str(entry[1])
+		var shot_name: String = str(entry[2])
+		main.sim.set_country(cid)
+		main.settings["country_id"] = cid
+		main.show_intro()
+		await _wait(0.9)
+		if main.hospital == null or main.hospital.mom == null or main.hospital.baby == null:
+			_fail("falta la mamá o el bebé en nacimiento %s" % cid)
+		elif main.hospital.current_birth_scene() != want_scene:
+			_fail("escena de nacimiento incorrecta para %s (%s != %s)" % [cid, main.hospital.current_birth_scene(), want_scene])
+		await _shot(shot_name)
+
+	# 4. Continuar flujo en Florida para mantener las validaciones existentes.
+	main.sim.set_country("florida")
+	main.settings["country_id"] = "florida"
 	main.show_intro()
-	await _wait(1.2)
-	await _shot("00_hospital")
+	await _wait(0.6)
 	if not main.hud.hospital_panel.visible:
 		_fail("no se ve el panel del hospital")
-	if main.hospital == null or main.hospital.mom == null or main.hospital.baby == null:
-		_fail("falta la mamá o el bebé en el hospital")
 	var hp: HospitalPanel = main.hud.hospital_panel
 	var base := str(main.character_id)
 	hp.pick("skin", 2)
@@ -1141,7 +1214,7 @@ func _intro() -> void:
 	main.hospital_confirm(hp.identity)
 	await _until(func() -> bool: return main.intro_step == "done", 10.0)
 	_metrics["intro"] = {"name": main._name(), "base": main.character_id, "locked": main.identity_locked,
-		"room": main.room, "orig_base": base}
+		"room": main.room, "orig_base": base, "country_id": main.sim.country_id}
 	if main.intro_step != "done":
 		_fail("la transición del hospital no termina (paso %s)" % main.intro_step)
 	if not main.identity_locked:
@@ -1151,4 +1224,4 @@ func _intro() -> void:
 	if main.mode != "main":
 		_fail("tras el hospital no se da el control")
 	await _wait(0.8)
-	await _shot("00e_intro_hola")
+	await _shot("00f_intro_hola")

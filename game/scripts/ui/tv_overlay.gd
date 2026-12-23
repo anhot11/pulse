@@ -27,6 +27,20 @@ const NEWS_HEADLINES := [
 	"MÚSICA: Sesión chill continua de Studio Pulse en el canal 5 con nuevos vinilos nocturnos.",
 ]
 
+const OFFICIAL_HEADLINES := [
+	"BOLETÍN OFICIAL: Horarios comunitarios de servicios y mantenimiento de la red local.",
+	"AVISO VECINAL: Distribución periódica de productos básicos en la bodega de la zona.",
+	"CULTURA: Encuentro local de música y lectura en el centro comunitario.",
+	"PREVENCIÓN: Siga las actualizaciones meteorológicas oficiales para el resto de la semana.",
+]
+
+const LIMITED_HEADLINES := [
+	"SEÑAL LOCAL: Resumen comunitario · transmisión intermitente según la energía disponible.",
+	"ENTORNO RURAL: Recomendaciones de agua, huerta familiar y cuidado comunitario.",
+	"MÚSICA REGIONAL: Selección de melodías locales en horario vespertino.",
+	"AVISO TÉCNICO: Próximo boletín disponible al restablecerse el enlace.",
+]
+
 const FIT_ROUTINE := [
 	{"name": "Jumping Jacks", "reps": 10, "tip": "Salta abriendo brazos y piernas con ritmo constante."},
 	{"name": "Sentadillas", "reps": 8, "tip": "Baja despacio con la espalda recta y exhala al subir."},
@@ -96,6 +110,10 @@ var _tv_time := 0.0
 var _weather_kind := "day"
 var _last_segment_key := ""
 var _active_music := ""
+var _country_id := "florida"
+var _tv_mode := "commercial"
+var _outage_on := false
+var _last_flicker_step := -1
 
 
 func _ready() -> void:
@@ -326,6 +344,42 @@ func set_weather(kind: String) -> void:
 		_update_program_state()
 
 
+## Configura la programación según el país/zona de residencia.
+func set_country(country_id: String, tv_mode := "") -> void:
+	var cid: String = CountriesConfig.normalize_id(country_id)
+	_country_id = cid
+	if tv_mode != "":
+		_tv_mode = tv_mode
+	else:
+		var c: Dictionary = CountriesConfig.get_country(cid)
+		_tv_mode = str(c.get("tv_mode", "commercial"))
+	_last_segment_key = ""
+	if _ch_lbl != null:
+		_ch_lbl.text = _channel_label(_idx)
+	if visible:
+		_update_program_state()
+
+
+## Aviso discreto durante un corte breve de energía/señal.
+func set_outage(on: bool) -> void:
+	_outage_on = on
+	_last_segment_key = ""
+	if on and visible and _mat != null:
+		_zap()
+	if visible:
+		_update_program_state()
+
+
+func _channel_label(idx: int) -> String:
+	var ch: Dictionary = CHANNELS[posmod(idx, CHANNELS.size())]
+	if str(ch["id"]) == "news":
+		if _tv_mode == "official":
+			return "1 · Boletín Oficial"
+		if _tv_mode == "limited":
+			return "1 · Señal Local"
+	return str(ch["name"])
+
+
 ## Ancho/alto real de la pantalla para el shader (uniform float aspect).
 func _update_aspect() -> void:
 	if _mat == null or _screen_rect == null or not is_instance_valid(_screen_rect):
@@ -352,7 +406,7 @@ func current_channel() -> String:
 func _apply(reset_ticker: bool) -> void:
 	var ch: Dictionary = CHANNELS[_idx]
 	var accent: Color = ch["color"]
-	_ch_lbl.text = str(ch["name"])
+	_ch_lbl.text = _channel_label(_idx)
 	_badge_sb.bg_color = accent
 	_mat.set_shader_parameter("channel", _idx)
 	for i in _num_keys.size():
@@ -378,13 +432,41 @@ func _update_program_state() -> void:
 	var ticker_txt := ""
 	var badge_txt := ""
 
+	if _outage_on:
+		_mat.set_shader_parameter("zap", 0.35 + 0.25 * absf(sin(_tv_time * 9.0)))
+		_status_lbl.text = "○ SIN SEÑAL"
+		var okey := "outage_%s" % cid
+		if okey != _last_segment_key:
+			_last_segment_key = okey
+			_ticker.text = "Corte breve de energía / señal — intentando restablecer conexión…"
+			_reset_ticker()
+		return
+
 	if cid == "news":
-		var ni := int(floor(_tv_time / NEWS_DUR)) % NEWS_HEADLINES.size()
-		_mat.set_shader_parameter("news_idx", float(ni))
-		var headline: String = NEWS_HEADLINES[ni]
-		ticker_txt = headline
-		badge_txt = "● EN VIVO"
-		seg_key = "news_%d" % ni
+		if _tv_mode == "official":
+			var oi: int = int(floor(_tv_time / NEWS_DUR)) % OFFICIAL_HEADLINES.size()
+			_mat.set_shader_parameter("news_idx", float(oi))
+			ticker_txt = str(OFFICIAL_HEADLINES[oi])
+			badge_txt = "● OFICIAL"
+			seg_key = "news_off_%d" % oi
+		elif _tv_mode == "limited":
+			var li: int = int(floor(_tv_time / NEWS_DUR)) % LIMITED_HEADLINES.size()
+			var flk_step: int = int(floor(_tv_time / 7.0))
+			if flk_step != _last_flicker_step:
+				_last_flicker_step = flk_step
+				if flk_step % 3 == 2:
+					_zap()
+			_mat.set_shader_parameter("news_idx", float(li))
+			ticker_txt = str(LIMITED_HEADLINES[li])
+			badge_txt = "○ INTERMITENTE" if flk_step % 3 == 2 else "◐ SEÑAL DÉBIL"
+			seg_key = "news_lim_%d_%d" % [li, flk_step % 3]
+		else:
+			var ni: int = int(floor(_tv_time / NEWS_DUR)) % NEWS_HEADLINES.size()
+			_mat.set_shader_parameter("news_idx", float(ni))
+			var headline: String = str(NEWS_HEADLINES[ni])
+			ticker_txt = headline
+			badge_txt = "● EN VIVO"
+			seg_key = "news_%d" % ni
 	elif cid == "fit":
 		var total_ex := FIT_ROUTINE.size()
 		var fi := int(floor(_tv_time / FIT_EX_DUR)) % total_ex
@@ -434,6 +516,8 @@ func _update_program_state() -> void:
 		ticker_txt = track
 		seg_key = "music_%d" % mi
 
+	if _tv_mode == "limited" and cid != "news":
+		badge_txt = "%s · señal baja" % badge_txt
 	_status_lbl.text = badge_txt
 	if seg_key != _last_segment_key:
 		_last_segment_key = seg_key

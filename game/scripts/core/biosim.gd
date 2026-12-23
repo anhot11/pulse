@@ -24,6 +24,7 @@ const CRITICAL_PENALTY := 0.6
 var needs := {"hunger": 0.8, "sleep": 0.85, "energy": 0.85, "hygiene": 0.9, "fun": 0.7}
 var asleep := false
 var coins := 30
+var country_id: String = "florida"
 ## Peso corporal normalizado [-1.0 .. +1.0] (0.0 = equilibrado).
 var body_weight := 0.0
 var total_gym_reps: int = 0
@@ -196,11 +197,31 @@ func health_percent() -> int:
 	return clampi(roundi((base * bal + fit) * 100.0), 0, 100)
 
 
+func set_country(id: String) -> void:
+	var data: Dictionary = CountriesConfig.get_country(id)
+	country_id = str(data.get("id", CountriesConfig.DEFAULT_ID))
+
+
+func country_data() -> Dictionary:
+	return CountriesConfig.get_country(country_id)
+
+
+func country_name() -> String:
+	var data: Dictionary = country_data()
+	return str(data.get("name", "Florida, EE. UU."))
+
+
+func country_summary() -> String:
+	var data: Dictionary = country_data()
+	return str(data.get("summary", ""))
+
+
 func to_dict() -> Dictionary:
 	return {
 		"needs": needs.duplicate(),
 		"asleep": asleep,
 		"coins": coins,
+		"country_id": country_id,
 		"body_weight": body_weight,
 		"total_gym_reps": total_gym_reps,
 		"total_meals": total_meals,
@@ -216,6 +237,8 @@ func from_dict(d: Dictionary) -> void:
 			needs[need] = clampf(_sane(saved[need]), 0.0, 1.0)
 	asleep = bool(d.get("asleep", false))
 	coins = maxi(0, int(d.get("coins", coins)))
+	var cid_raw: Variant = d.get("country_id", CountriesConfig.DEFAULT_ID)
+	set_country(cid_raw if cid_raw is String else CountriesConfig.DEFAULT_ID)
 	var bw_raw: Variant = d.get("body_weight", 0.0)
 	var bw: float = float(bw_raw) if (bw_raw is float or bw_raw is int) else 0.0
 	body_weight = clampf(bw if is_finite(bw) else 0.0, -1.0, 1.0)

@@ -60,6 +60,7 @@ var _hail := 0.0  # 0 … 1 granizo en vez de lluvia (solo se ve fuera)
 var _hail_goal := 0.0
 var _dusk := 0.0  # 0 día … 1 atardecer (luz anaranjada)
 var _sleep_dim := 0.0  # 1 = durmiendo: apaga lámparas y oscurece el dormitorio
+var _outage := false  # corte breve de energía (solo baja luces interiores)
 var _flash := 0.0  # destello del relámpago, se apaga en décimas de segundo
 var _weather := "clear"
 ## Relámpagos vistos (lo comprueba el autotest).
@@ -3535,6 +3536,13 @@ func set_sleep_dim(t: float) -> void:
 	_apply_light()
 
 
+func set_power_outage(on: bool) -> void:
+	if _outage == on:
+		return
+	_outage = on
+	_apply_light()
+
+
 ## Atardecer (0 … 1): luz cálida y baja, cielo anaranjado.
 func set_dusk(t: float) -> void:
 	_dusk = clampf(t, 0.0, 1.0)
@@ -3637,6 +3645,16 @@ func _apply_light() -> void:
 				* lerpf(1.0, float(m.get_meta("sleep")), _sleep_dim)
 	for m in _halo_mats:
 		m.albedo_color.a = lerpf(float(m.get_meta("day")), float(m.get_meta("night")), lamps) * (1.0 - 0.94 * _sleep_dim)
+	if _outage:
+		lamp_light.light_energy *= 0.12
+		fill_light.light_energy *= 0.45
+		env.ambient_light_energy *= 0.65
+		for m in _lamp_mats:
+			m.emission_energy_multiplier *= 0.12
+		for m in _glow_mats:
+			m.emission_energy_multiplier *= 0.15
+		for m in _halo_mats:
+			m.albedo_color.a *= 0.15
 	# Luciérnagas del patio: solo en noches sin lluvia.
 	if _fireflies:
 		_fireflies.emitting = _night > 0.35 and wet < 0.3

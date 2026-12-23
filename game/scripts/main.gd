@@ -29,6 +29,7 @@ var sim := Biosim.new()
 var house: House
 var human: Human
 var hospital: Hospital
+var intro_origin: IntroOrigin
 var loading: LoadingScreen
 var fx: Fx
 var cam: CameraRig
@@ -79,6 +80,7 @@ var settings := {
 	"wallpapers_owned": ["bliss_xp"],
 	"wallpaper": "bliss_xp",
 	"gym_unlocked": false,
+	"country_id": CountriesConfig.DEFAULT_ID,
 }
 var food: FoodModel
 var bath_step := ""
@@ -122,8 +124,15 @@ var _skip_save := false
 var _weather_t := 150.0
 var _day_cycle_t := 180.0
 var _thunder_t := 6.0
+var _rng := RandomNumberGenerator.new()
+var _country_tick := 0.0
+var _stipend_t := 0.0
+var _ration_t := 0.0
+var _outage_on := false
+var _outage_t := 0.0
+var _outage_check_t := 45.0
 var _awake_set := "daily"  # conjunto que llevaba antes de ponerse el pijama
-## Inicio (primera partida): "" fuera de él; "pick", "grow", "done" en el hospital.
+## Inicio (primera partida): "" fuera de él; "origin", "pick", "grow", "done".
 var intro_step := ""
 
 signal _walked
@@ -131,6 +140,7 @@ signal _walked
 
 func _ready() -> void:
 	randomize()
+	_rng.randomize()
 	autotest_cfg = Autotest.read_config()
 	loading = LoadingScreen.new()
 	add_child(loading)
@@ -179,6 +189,12 @@ func _boot() -> void:
 	_advance_plants_to_now(false)
 	_migrate_mh_default()
 	sim.from_dict(data.get("sim", {}))
+	var saved_settings: Dictionary = data.get("settings", {}) if data.get("settings", null) is Dictionary else {}
+	if saved_settings.has("country_id") and str(saved_settings["country_id"]) != "":
+		sim.set_country(str(saved_settings["country_id"]))
+	elif not (data.get("sim", {}) is Dictionary and (data["sim"] as Dictionary).has("country_id")):
+		sim.set_country(CountriesConfig.DEFAULT_ID)
+	settings["country_id"] = sim.country_id
 	var away := 0.0
 	if data.has("saved_at"):
 		away = SaveStore.now_utc() - float(data["saved_at"])
@@ -248,6 +264,7 @@ func _boot() -> void:
 	_sync_phone_unlock()
 	hud.immersive_closed.connect(close_immersive)
 	hud.set_settings(settings)
+	hud.set_country(sim.country_id)
 	_refresh_quests()
 	hud.set_weather(weather_kind())
 	ball.hit.connect(_on_ball_hit)
@@ -264,7 +281,7 @@ func _boot() -> void:
 	await get_tree().process_frame
 
 	if not onboarding_done and autotest_cfg.is_empty():
-		show_intro()
+		show_origin_intro()
 	elif sim.asleep:
 		_enter_sleep(true)
 	else:
@@ -401,6 +418,8 @@ func _process(delta: float) -> void:
 func _process_main(delta: float) -> void:
 	if not loading_done or hud == null or human == null:
 		return
+	if mode == "origin":
+		return
 	var was_asleep := sim.asleep
 	sim.advance(delta / 3600.0)
 	if was_asleep and not sim.asleep and mode == "sleep" and not busy:
@@ -429,6 +448,7 @@ func _process_main(delta: float) -> void:
 	_update_gym(delta)
 	_update_look()
 	_update_weather(delta)
+	_update_country_effects(delta)
 	Sfx.ambient("amb_rain" if raining else ("amb_night" if house.get_night() > 0.5 else "amb_day"))
 
 	house.contact_shadow.visible = _lie < 0.05
@@ -512,12 +532,15 @@ func _update_weather(delta: float) -> void:
 		return
 	if precip != "clear":
 		set_weather_state(time_of_day)
-		_weather_t = randf_range(240.0, 480.0)
-	elif randf() < 0.3:
-		set_weather_state(["rain", "storm", "hail"].pick_random())
-		_weather_t = randf_range(70.0, 180.0)
+		_weather_t = _rng.randf_range(240.0, 480.0)
 	else:
-		_weather_t = randf_range(120.0, 300.0)
+		var picked: String = CountriesConfig.pick_weather(sim.country_id, _rng)
+		if picked in ["rain", "storm", "hail"]:
+			set_weather_state(picked)
+			_weather_t = _rng.randf_range(70.0, 180.0)
+		else:
+			set_weather_state(time_of_day)
+			_weather_t = _rng.randf_range(120.0, 300.0)
 
 
 func set_rain(on: bool) -> void:
@@ -653,6 +676,7 @@ func save() -> void:
 	_save_t = 0.0
 	if not autotest_cfg.is_empty() or _skip_save or intro_step != "":
 		return
+	settings["country_id"] = sim.country_id
 	styles[character_id] = human.style.duplicate(true)
 	SaveStore.save_data({"sim": sim.to_dict(), "saved_at": SaveStore.now_utc(), "character": character_id,
 		"styles": styles, "names": names, "identity": identity, "identity_locked": identity_locked,
@@ -688,17 +712,114 @@ func _notification(what: int) -> void:
 						hud.say("Recuperaste +%d%% de sueño" % roundi((sim.get_need("sleep") - sleep_before) * 100.0), 2.2)
 
 
-## Bono de bienvenida al volver tras un rato fuera: +$5 más $1 por hora, con tope de $15.
+## Bono de bienvenida al volver tras un rato fuera: +$5 más $1 por hora, con tope de $15,
+## más el estipendio y las raciones acumuladas según el país de residencia.
 func _welcome_back(elapsed: float) -> void:
 	if not autotest_cfg.is_empty() or not onboarding_done or not is_finite(elapsed) or elapsed < WELCOME_MIN_S:
 		return
 	var bonus: int = welcome_bonus(elapsed)
-	sim.coins += bonus
+	var payout: Dictionary = CountriesConfig.calc_offline_payout(sim.country_id, elapsed)
+	var p_coins: int = maxi(0, int(payout.get("coins", 0)))
+	var p_rations: int = maxi(0, int(payout.get("rations", 0)))
+	var s_label: String = str(payout.get("stipend_label", "Estipendio"))
+	var r_label: String = str(payout.get("ration_label", "Ración básica"))
+	var total_coins: int = bonus + p_coins
+	sim.coins += total_coins
+	if p_rations > 0:
+		var cdata: Dictionary = CountriesConfig.get_country(sim.country_id)
+		var rcfg: Dictionary = cdata.get("free_rations", {})
+		_deliver_free_rations(p_rations, str(rcfg.get("food_id", "rice_beans")), r_label, false)
 	Sfx.play("coin", -2.0)
-	hud.show_banner("¡Qué alegría volver! +$%d" % bonus, "Bono de bienvenida")
+	var sub: String = "Bono de bienvenida"
+	if p_coins > 0:
+		sub += " · %s +$%d" % [s_label, p_coins]
+	if p_rations > 0:
+		sub += " · %s ×%d" % [r_label, p_rations]
+	hud.show_banner("¡Qué alegría volver! +$%d" % total_coins, sub)
 	_sync_wallets()
 	# Se guarda ya: cerrar y reabrir la app no repite el bono.
 	save()
+
+
+func _game_reward(base_amount: int) -> int:
+	if base_amount <= 0:
+		return 0
+	var c: Dictionary = CountriesConfig.get_country(sim.country_id)
+	var mult: float = float(c.get("game_reward_mult", 1.0))
+	return maxi(1, roundi(float(base_amount) * mult))
+
+
+func _deliver_free_rations(amount: int, food_id: String, label: String, notify := true) -> void:
+	if amount <= 0:
+		return
+	var rname: String = label if label != "" else "Ración básica"
+	var f: Dictionary = Catalog.food(food_id)
+	var h_each: float = float(f.get("hunger", 0.28)) if not f.is_empty() else 0.28
+	var h_gain: float = clampf(h_each * float(mini(amount, 3)), 0.0, 0.75)
+	sim.add("hunger", h_gain)
+	sim.add("fun", 0.03)
+	var kcal_each: float = Catalog.food_calories(food_id) if not f.is_empty() else 320.0
+	sim.record_bite(kcal_each * float(mini(amount, 2)), h_gain)
+	if human:
+		human.set_body_weight(sim.body_weight)
+	_sync_health()
+	if notify and hud:
+		hud.say("%s recibida (+%d%% saciedad)" % [rname, roundi(h_gain * 100.0)], 2.2)
+
+
+func set_power_outage(on: bool) -> void:
+	if _outage_on == on:
+		return
+	_outage_on = on
+	if house:
+		house.set_power_outage(on)
+	if hud:
+		hud.set_power_outage(on)
+		if mode != "pc":
+			hud.say("Corte breve de energía / señal" if on else "Energía / señal restablecida", 1.8)
+
+
+func _update_country_effects(delta: float) -> void:
+	if not autotest_cfg.is_empty() or mode in ["origin", "intro"]:
+		return
+	_country_tick += delta
+	var c: Dictionary = CountriesConfig.get_country(sim.country_id)
+	var st: Dictionary = c.get("periodic_stipend", {})
+	var s_amount: int = maxi(0, int(st.get("amount", 0)))
+	var s_interval: float = float(st.get("interval_sec", 0.0))
+	if s_amount > 0 and s_interval > 0.0:
+		_stipend_t += delta
+		if _stipend_t >= s_interval:
+			_stipend_t = 0.0
+			sim.coins += s_amount
+			Sfx.play("coin", -3.0)
+			hud.say("%s: +$%d" % [str(st.get("label", "Estipendio")), s_amount], 2.0)
+			_sync_wallets()
+			save()
+	var rat: Dictionary = c.get("free_rations", {})
+	var r_enabled: bool = bool(rat.get("enabled", false))
+	var r_amount: int = maxi(0, int(rat.get("amount", 0)))
+	var r_interval: float = float(rat.get("interval_sec", 0.0))
+	if r_enabled and r_amount > 0 and r_interval > 0.0:
+		_ration_t += delta
+		if _ration_t >= r_interval:
+			_ration_t = 0.0
+			_deliver_free_rations(r_amount, str(rat.get("food_id", "rice_beans")), str(rat.get("label", "Ración básica")), true)
+			hud.update_state(sim)
+			save()
+	if _outage_on:
+		_outage_t -= delta
+		if _outage_t <= 0.0:
+			set_power_outage(false)
+	else:
+		var chance: float = float(c.get("outage_chance", 0.0))
+		if chance > 0.0 and mode != "sleep":
+			_outage_check_t -= delta
+			if _outage_check_t <= 0.0:
+				_outage_check_t = _rng.randf_range(55.0, 95.0)
+				if _rng.randf() < chance:
+					_outage_t = _rng.randf_range(6.0, 10.0)
+					set_power_outage(true)
 
 
 static func welcome_bonus(elapsed: float) -> int:
@@ -816,20 +937,63 @@ func _default_identity() -> Dictionary:
 	}
 
 
+func show_origin_intro() -> void:
+	mode = "origin"
+	intro_step = "origin"
+	if hospital and is_instance_valid(hospital):
+		hospital.queue_free()
+		hospital = null
+	if intro_origin and is_instance_valid(intro_origin):
+		intro_origin.queue_free()
+		intro_origin = null
+	hud.set_mode("origin")
+	intro_origin = IntroOrigin.new()
+	intro_origin.name = "IntroOrigin"
+	intro_origin.country_chosen.connect(_on_origin_country_chosen)
+	add_child(intro_origin)
+	intro_origin.start()
+
+
+func _on_origin_country_chosen(country_id: String) -> void:
+	sim.set_country(country_id)
+	settings["country_id"] = sim.country_id
+	_stipend_t = 0.0
+	_ration_t = 0.0
+	set_power_outage(false)
+	hud.set_country(sim.country_id)
+	if intro_origin and is_instance_valid(intro_origin):
+		intro_origin.queue_free()
+		intro_origin = null
+	if cam:
+		cam.make_current()
+	show_intro()
+
+
 func show_intro() -> void:
+	if intro_origin and is_instance_valid(intro_origin):
+		intro_origin.queue_free()
+		intro_origin = null
+	if cam:
+		cam.make_current()
 	mode = "intro"
 	intro_step = "pick"
+	var cdata: Dictionary = CountriesConfig.get_country(sim.country_id)
+	var bscene: String = str(cdata.get("birth_scene", "modern"))
 	if hospital == null or not is_instance_valid(hospital):
 		hospital = Hospital.new()
 		hospital.name = "Hospital"
 		hospital.position = Vector3(HOSPITAL_X, 0.0, 0.0)
+		hospital.set_birth_scene(bscene)
 		add_child(hospital)
 		hospital.build(house)
+	else:
+		hospital.set_birth_scene(bscene)
 	if identity.is_empty():
 		identity = _default_identity()
 	hospital.preview(identity)
 	cam.follow_x = HOSPITAL_X
 	cam.set_shot("hospital", true)
+	hud.set_country(sim.country_id)
 	hud.show_hospital(identity)
 
 
@@ -1020,16 +1184,17 @@ func _set_mode(m: String) -> void:
 func eat(id: String) -> void:
 	if busy:
 		return
-	var f := Catalog.food(id)
+	var f: Dictionary = Catalog.food(id)
 	if f.is_empty():
 		return
-	if sim.coins < int(f["price"]):
+	var cost: int = CountriesConfig.scaled_price(sim.country_id, int(f["price"]))
+	if sim.coins < cost:
 		hud.say("Faltan monedas: ¡juega a la pelota!")
 		return
 	if sim.get_need("hunger") > 0.95:
 		hud.say("¡Estoy lleno!")
 		return
-	sim.coins -= int(f["price"])
+	sim.coins -= cost
 	_food_id = id
 	_set_mode("busy")
 	go_to_room("kitchen", _serve_food, Vector3(House.room_x("kitchen"), 0.0, 0.08), 0.0)
@@ -1078,8 +1243,9 @@ func _on_bite(index: int) -> void:
 		food.take_bite()
 	_food_bites_taken += 1
 	Sfx.play("chew", -3.0, randf_range(0.92, 1.08))
-	var f := Catalog.food(_food_id)
-	var h_gain: float = float(f.get("hunger", 0.2)) / float(maxi(1, _food_bites))
+	var f: Dictionary = Catalog.food(_food_id)
+	var cook_mult: float = float(CountriesConfig.get_country(sim.country_id).get("cook_bonus", 1.0))
+	var h_gain: float = (float(f.get("hunger", 0.2)) * cook_mult) / float(maxi(1, _food_bites))
 	var kcal_bite: float = Catalog.food_calories(_food_id) / float(maxi(1, _food_bites))
 	sim.add("hunger", h_gain)
 	sim.add("fun", float(f.get("fun", 0.0)) / float(maxi(1, _food_bites)))
@@ -1245,8 +1411,9 @@ func _harvest_plant(slot: int) -> bool:
 	var p: Dictionary = plants[slot]
 	if int(p.get("stage", 0)) < Catalog.PLANT_RIPE_STAGE:
 		return false
-	var ptype := str(p.get("type", "daisy"))
-	var reward := Catalog.harvest_value(ptype)
+	var ptype: String = str(p.get("type", "daisy"))
+	var h_mult: float = float(CountriesConfig.get_country(sim.country_id).get("harvest_mult", 1.0))
+	var reward: int = maxi(1, roundi(float(Catalog.harvest_value(ptype)) * h_mult))
 	sim.coins += reward
 	sim.add("fun", 0.04)
 	p["stage"] = 0
@@ -1308,6 +1475,9 @@ func open_tv() -> void:
 
 func open_slots(pack := "") -> void:
 	if busy or mode != "main":
+		return
+	if not CountriesConfig.app_enabled(sim.country_id, "slots"):
+		hud.say("No disponible en esta zona", 1.8)
 		return
 	_set_mode("slots")
 	hud.hide_toast()
@@ -1402,9 +1572,10 @@ func _update_gym(delta: float) -> void:
 	sim.add("hygiene", -delta * 0.004)
 	if _gym_coin_t >= 8.0:
 		_gym_coin_t = 0.0
-		sim.coins += 1
+		var gcoin: int = _game_reward(1)
+		sim.coins += gcoin
 		fx.burst_sparkles(human.chest_global_position())
-		hud.say("¡Buen entreno! +1 moneda", 1.2)
+		hud.say("¡Buen entreno! +%d moneda%s" % [gcoin, "" if gcoin == 1 else "s"], 1.2)
 
 
 func _do_gym_pulse() -> void:
@@ -1423,9 +1594,10 @@ func _do_gym_pulse() -> void:
 		fx.burst_sparkles(human.chest_global_position())
 		Sfx.play("gym_rep", -2.0, 1.0 + float(mini(_gym_combo, 6)) * 0.03)
 		if _gym_reps % 5 == 0:
-			sim.coins += 5
+			var g_bonus: int = _game_reward(5)
+			sim.coins += g_bonus
 			Sfx.play("coin", -1.0)
-			hud.say("¡PERFECTO x%d! +$5" % _gym_combo, 1.4)
+			hud.say("¡PERFECTO x%d! +$%d" % [_gym_combo, g_bonus], 1.4)
 			save()
 		else:
 			hud.say("¡PERFECTO x%d!" % _gym_combo, 0.7)
@@ -1529,9 +1701,10 @@ func _update_dance(delta: float) -> void:
 	sim.add("energy", -delta * 0.005)
 	if _dance_coin_t >= 8.0:
 		_dance_coin_t = 0.0
-		sim.coins += 1
+		var dcoin: int = _game_reward(1)
+		sim.coins += dcoin
 		fx.burst_sparkles(human.chest_global_position())
-		hud.say("¡Qué ritmo! +1 moneda", 1.2)
+		hud.say("¡Qué ritmo! +%d moneda%s" % [dcoin, "" if dcoin == 1 else "s"], 1.2)
 
 
 func is_gym_unlocked() -> bool:
@@ -1575,10 +1748,16 @@ func _active_wallpaper() -> String:
 
 
 func _on_buy_wallpaper(wp_id: String, price: int) -> void:
-	var owned_wp: Array[String] = _wallpapers_owned()
-	if wp_id in owned_wp or sim.coins < price:
+	if not CountriesConfig.app_enabled(sim.country_id, "wallpapers"):
+		hud.say("No disponible en esta zona", 1.6)
 		return
-	sim.coins -= price
+	var wp_info: Dictionary = Catalog.wallpaper(wp_id)
+	var base_price: int = int(wp_info.get("price", price))
+	var cost: int = CountriesConfig.scaled_price(sim.country_id, base_price) if base_price > 0 else 0
+	var owned_wp: Array[String] = _wallpapers_owned()
+	if wp_id in owned_wp or sim.coins < cost:
+		return
+	sim.coins -= cost
 	owned_wp.append(wp_id)
 	settings["wallpapers_owned"] = owned_wp
 	settings["wallpaper"] = wp_id
@@ -1600,10 +1779,14 @@ func _on_apply_wallpaper(wp_id: String) -> void:
 
 
 func _on_phone_order(item_id: String, price: int) -> void:
+	if not CountriesConfig.app_enabled(sim.country_id, "phone_comidaya"):
+		hud.set_phone_status("No disponible en esta zona")
+		hud.say("ComidaYa no está disponible en esta zona", 1.8)
+		return
 	var item: Dictionary = Catalog.comidaya_item(item_id)
 	if item.is_empty():
 		return
-	var cost: int = int(item.get("price", price))
+	var cost: int = CountriesConfig.scaled_price(sim.country_id, int(item.get("price", price)))
 	var fname: String = str(item.get("name", "Pedido"))
 	if sim.coins < cost:
 		hud.set_phone_status("Saldo insuficiente (necesitas $%d)" % cost)
@@ -1635,9 +1818,21 @@ func _on_phone_order(item_id: String, price: int) -> void:
 
 
 func buy_shop_item(item_id: String, price: int) -> void:
-	if item_id in owned_items or sim.coins < price:
+	if not CountriesConfig.app_enabled(sim.country_id, "shop"):
+		hud.say("Tienda no disponible en esta zona", 1.6)
 		return
-	sim.coins -= price
+	if not CountriesConfig.shop_allowed(sim.country_id, item_id):
+		hud.say("Artículo no disponible en esta zona", 1.6)
+		return
+	var base_price: int = price
+	for it: Dictionary in Catalog.SHOP_ITEMS:
+		if str(it.get("id", "")) == item_id:
+			base_price = int(it.get("price", price))
+			break
+	var cost: int = CountriesConfig.scaled_price(sim.country_id, base_price)
+	if item_id in owned_items or sim.coins < cost:
+		return
+	sim.coins -= cost
 	owned_items.append(item_id)
 	settings["owned"] = owned_items.duplicate()
 	sim.add("fun", 0.05)
@@ -1655,15 +1850,16 @@ func buy_shop_item(item_id: String, price: int) -> void:
 	save()
 
 
-## Monedas ganadas jugando en el PC (Pulso rápido).
+## Monedas ganadas jugando en el PC (Pulso rápido / Pulse Brick).
 func _on_pc_coins(amount: int, msg: String) -> void:
 	if amount <= 0:
 		return
-	sim.coins += amount
+	var paid: int = _game_reward(amount)
+	sim.coins += paid
 	sim.add("fun", 0.02)
 	hud.pc_overlay.update_wallet(sim.coins, owned_items)
 	if msg != "":
-		hud.say(msg, 1.3)
+		hud.say(msg if paid == amount else "%s (+$%d)" % [msg, paid], 1.3)
 	hud.update_state(sim)
 	save()
 
@@ -1742,12 +1938,13 @@ func _on_ball_hit(count: int) -> void:
 func _on_ball_bonus(amount: int, msg: String) -> void:
 	if amount <= 0:
 		return
-	sim.coins += amount
+	var paid: int = _game_reward(amount)
+	sim.coins += paid
 	Sfx.play("coin", -4.0, 1.0 + minf(0.04 * ball.combo, 0.3))
-	if amount >= 3:
+	if paid >= 3:
 		fx.burst_sparkles(ball.global_position + ball.pos)
 	if msg != "":
-		hud.say(msg, 0.9)
+		hud.say(msg if paid == amount else "%s (+$%d)" % [msg, paid], 0.9)
 	hud.update_state(sim)
 
 
@@ -1765,7 +1962,8 @@ func _end_play(score: int) -> void:
 	if mode != "play":
 		return
 	ball.stop()
-	sim.coins += score
+	var reward: int = _game_reward(score)
+	sim.coins += reward
 	sim.add("fun", 0.05)
 	_set_mode("main")
 	if score > 0:
@@ -1773,9 +1971,9 @@ func _end_play(score: int) -> void:
 		human.cheer()
 		if ball.last_was_record and score >= 3:
 			fx.burst_sparkles(human.chest_global_position())
-			hud.say("¡Récord: %d toques! +%d monedas" % [score, score])
+			hud.say("¡Récord: %d toques! +%d monedas" % [score, reward])
 		else:
-			hud.say("¡%d toques! +%d monedas (récord %d)" % [score, score, ball.best_score])
+			hud.say("¡%d toques! +%d monedas (récord %d)" % [score, reward, ball.best_score])
 		get_tree().create_timer(1.6).timeout.connect(_calm_down)
 	else:
 		hud.say("¡Otra vez será!")
@@ -2143,8 +2341,8 @@ func _on_wardrobe(kind: String, value: Variant) -> void:
 		"beard":
 			style[kind] = int(value)
 			human.apply_style(style, wr_set)
-		"skin", "eyes", "gender", "base":
-			# Rasgos permanentes fijados en el hospital: el armario no los cambia.
+		"skin", "eyes", "gender", "base", "country_id":
+			# Rasgos permanentes fijados en el inicio/hospital: el armario no los cambia.
 			return
 		_:
 			if kind.begins_with("color_a:") or kind.begins_with("color_b:"):
@@ -2222,6 +2420,16 @@ func _random_set(prev: Dictionary) -> Dictionary:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not loading_done or hud == null or human == null:
+		return
+	if mode == "origin" and intro_origin != null and is_instance_valid(intro_origin):
+		if event is InputEventScreenTouch:
+			var ot := event as InputEventScreenTouch
+			if ot.pressed:
+				intro_origin.tap_screen(ot.position)
+		elif event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+				intro_origin.tap_screen(mb.position)
 		return
 	if event is InputEventScreenTouch:
 		var t := event as InputEventScreenTouch
@@ -2404,7 +2612,7 @@ func _screen_to_body(pos: Vector2) -> Vector3:
 func _fit_camera() -> void:
 	# Esperar a que los contenedores del HUD calculen su tamaño.
 	await get_tree().process_frame
-	if mode == "intro":
+	if mode == "intro" or mode == "origin":
 		return  # sin barras visibles; se encuadra al terminar la bienvenida
 	if mode == "wardrobe":
 		_define_wardrobe_shots()

@@ -55,6 +55,7 @@ var mode_meter: ProgressBar
 var score_label: Label
 var food_tray: PanelContainer
 var food_cards := {}
+var food_price_labels := {}
 var toast: PanelContainer
 var toast_label: Label
 var _toast_tween: Tween
@@ -126,6 +127,12 @@ var _phone_coins_lbl: Label
 var _phone_body: VBoxContainer
 var _phone_status_msg := ""
 var _phone_coins := 0
+var _country_id := "florida"
+var _outage_on := false
+var _country_name_lbl: Label
+var _country_sub_lbl: Label
+var _country_effects_lbl: Label
+var _living_slots_btn: Button
 var _health_data: Dictionary = {}
 var _dance_row: HBoxContainer
 var _dance_style := "pop"
@@ -425,6 +432,36 @@ func _build_stats_panel() -> PanelContainer:
 		rings[need] = ring
 		row.add_child(ring)
 	col.add_child(row)
+	var ccard := PanelContainer.new()
+	var ccsb := StyleBoxFlat.new()
+	ccsb.bg_color = Color("fff6ec")
+	ccsb.border_color = Color("e8d2be")
+	ccsb.set_border_width_all(2)
+	ccsb.set_corner_radius_all(20)
+	ccsb.content_margin_left = 14
+	ccsb.content_margin_right = 14
+	ccsb.content_margin_top = 8
+	ccsb.content_margin_bottom = 8
+	ccard.add_theme_stylebox_override("panel", ccsb)
+	var cvb := VBoxContainer.new()
+	cvb.add_theme_constant_override("separation", 2)
+	var ctop := HBoxContainer.new()
+	_country_name_lbl = Label.new()
+	_country_name_lbl.add_theme_font_size_override("font_size", 22)
+	_country_name_lbl.add_theme_color_override("font_color", INK)
+	_country_name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ctop.add_child(_country_name_lbl)
+	_country_sub_lbl = UiKit.small("")
+	_country_sub_lbl.add_theme_font_size_override("font_size", 18)
+	ctop.add_child(_country_sub_lbl)
+	cvb.add_child(ctop)
+	_country_effects_lbl = UiKit.small("")
+	_country_effects_lbl.add_theme_font_size_override("font_size", 18)
+	_country_effects_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	cvb.add_child(_country_effects_lbl)
+	ccard.add_child(cvb)
+	col.add_child(ccard)
+	_refresh_country_card()
 	card.add_child(col)
 	return card
 
@@ -948,9 +985,10 @@ func _food_card(f: Dictionary) -> Button:
 	coin.custom_minimum_size = Vector2(28, 28)
 	coin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var pl := Label.new()
-	pl.text = str(f["price"])
+	pl.text = str(CountriesConfig.scaled_price(_country_id, int(f["price"])))
 	pl.add_theme_font_size_override("font_size", 24)
 	pl.add_theme_color_override("font_color", Color("b87400"))
+	food_price_labels[str(f["id"])] = pl
 	price.add_child(coin)
 	price.add_child(pl)
 	box.add_child(price)
@@ -1038,18 +1076,21 @@ func update_state(sim: Biosim) -> void:
 	if _phone_overlay and _phone_overlay.visible:
 		_refresh_phone_header()
 	for id: String in food_cards:
-		var f := Catalog.food(id)
-		(food_cards[id] as Button).modulate.a = 1.0 if sim.coins >= int(f["price"]) else 0.45
+		var f: Dictionary = Catalog.food(id)
+		var eff_price: int = CountriesConfig.scaled_price(_country_id, int(f.get("price", 1)))
+		(food_cards[id] as Button).modulate.a = 1.0 if sim.coins >= eff_price else 0.45
+		if food_price_labels.has(id):
+			(food_price_labels[id] as Label).text = str(eff_price)
 	(buttons["eat"] as RoundButton).set_highlight(sim.get_need("hunger") < 0.3)
 	(buttons["play"] as RoundButton).set_highlight(sim.get_need("fun") < 0.3)
 	(buttons["bath"] as RoundButton).set_highlight(sim.get_need("hygiene") < 0.3)
 	(buttons["sleep"] as RoundButton).set_highlight(sim.get_need("energy") < 0.3 or sim.get_need("sleep") < 0.3)
 
 
-## Modos: main, food, bath, play, sleep, wardrobe, intro, pc, tv, dance, gym, stargaze, busy.
+## Modos: main, food, bath, play, sleep, wardrobe, origin, intro, pc, tv, dance, gym, stargaze, busy.
 func set_mode(mode: String) -> void:
 	_mode = mode
-	var immersive := mode in ["pc", "tv", "slots", "dance", "gym", "stargaze"]
+	var immersive := mode in ["pc", "tv", "slots", "dance", "gym", "stargaze", "origin"]
 	action_bar.visible = mode == "main" or mode == "food"
 	room_bar.visible = mode == "main"
 	living_bar.visible = mode == "main" and _room == "living"
@@ -1082,7 +1123,7 @@ func set_mode(mode: String) -> void:
 	pc_overlay.visible = mode == "pc"
 	tv_overlay.visible = mode == "tv"
 	slots_overlay.visible = mode == "slots"
-	if mode in ["wardrobe", "intro", "pc", "tv", "slots", "dance", "gym", "stargaze"]:
+	if mode in ["wardrobe", "origin", "intro", "pc", "tv", "slots", "dance", "gym", "stargaze"]:
 		open_stats(false)
 		open_weather(false)
 		open_gestures(false)
@@ -1226,6 +1267,7 @@ func _build_living_bar() -> PanelContainer:
 	b_da.add_theme_font_size_override("font_size", 21)
 	var b_sl := UiKit.chip("Tragaperras", true, func() -> void: enter_slots.emit(), Color("f0a038"))
 	b_sl.add_theme_font_size_override("font_size", 21)
+	_living_slots_btn = b_sl
 	var hint := UiKit.small("Toca la PC o TV")
 	hint.add_theme_font_size_override("font_size", 18)
 	hint.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -1627,6 +1669,68 @@ func set_phone_unlocked(on: bool) -> void:
 		_phone_overlay.visible = false
 
 
+func set_country(country_id: String) -> void:
+	_country_id = CountriesConfig.normalize_id(country_id)
+	_refresh_country_card()
+	if pc_overlay:
+		pc_overlay.set_country(_country_id)
+	if tv_overlay:
+		tv_overlay.set_country(_country_id)
+	if _living_slots_btn:
+		_living_slots_btn.visible = CountriesConfig.app_enabled(_country_id, "slots")
+	for id: String in food_price_labels:
+		var f: Dictionary = Catalog.food(id)
+		if not f.is_empty():
+			(food_price_labels[id] as Label).text = str(CountriesConfig.scaled_price(_country_id, int(f.get("price", 1))))
+	if _phone_overlay and _phone_overlay.visible:
+		_fill_phone()
+
+
+func set_power_outage(on: bool) -> void:
+	_outage_on = on
+	if pc_overlay:
+		pc_overlay.set_power_outage(on)
+	if tv_overlay:
+		tv_overlay.set_outage(on)
+	if _phone_overlay and _phone_overlay.visible:
+		_fill_phone()
+
+
+func _refresh_country_card() -> void:
+	if _country_name_lbl == null:
+		return
+	var c: Dictionary = CountriesConfig.get_country(_country_id)
+	var cname: String = str(c.get("name", "Florida, EE. UU."))
+	var sub: String = str(c.get("subtitle", ""))
+	var st: Dictionary = c.get("periodic_stipend", {})
+	var rat: Dictionary = c.get("free_rations", {})
+	var parts: Array[String] = []
+	var s_amt: int = int(st.get("amount", 0))
+	if s_amt > 0:
+		parts.append("%s: +$%d" % [str(st.get("label", "Estipendio")), s_amt])
+	if bool(rat.get("enabled", false)):
+		parts.append("%s gratis" % str(rat.get("label", "Ración")))
+	var h_mult: float = float(c.get("harvest_mult", 1.0))
+	if absf(h_mult - 1.0) > 0.01:
+		parts.append("Huerta x%.2f" % h_mult)
+	var ck_mult: float = float(c.get("cook_bonus", 1.0))
+	if ck_mult > 1.01:
+		parts.append("Cocina +%d%%" % roundi((ck_mult - 1.0) * 100.0))
+	var p_mult: float = float(c.get("price_multiplier", 1.0))
+	parts.append("Precios x%.2f" % p_mult)
+	if not CountriesConfig.app_enabled(_country_id, "phone_comidaya"):
+		parts.append("Sin ComidaYa")
+	if not CountriesConfig.app_enabled(_country_id, "shop"):
+		parts.append("Sin Tienda")
+	elif str(c.get("catalog_filter", "all")) == "regulated":
+		parts.append("Catálogo básico")
+	if float(c.get("outage_chance", 0.0)) >= 0.1:
+		parts.append("Luz/señal intermitente")
+	_country_name_lbl.text = "Lugar: %s" % cname
+	_country_sub_lbl.text = sub
+	_country_effects_lbl.text = " · ".join(parts)
+
+
 func open_phone(on: bool) -> void:
 	if _phone_overlay == null:
 		return
@@ -1689,11 +1793,19 @@ func _fill_phone_home() -> void:
 	welcome.add_theme_font_size_override("font_size", 22)
 	welcome.add_theme_color_override("font_color", Color("e2e8f0"))
 	_phone_body.add_child(welcome)
+	if _outage_on:
+		var ob := Label.new()
+		ob.text = "⚡ Corte breve de energía / señal"
+		ob.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		ob.add_theme_font_size_override("font_size", 15)
+		ob.add_theme_color_override("font_color", Color("fde047"))
+		_phone_body.add_child(ob)
 
+	var delivery_ok: bool = CountriesConfig.app_enabled(_country_id, "phone_comidaya")
 	var card := PanelContainer.new()
 	var csb := StyleBoxFlat.new()
-	csb.bg_color = Color("ea580c")
-	csb.border_color = Color("fed7aa")
+	csb.bg_color = Color("ea580c") if delivery_ok else Color("334155")
+	csb.border_color = Color("fed7aa") if delivery_ok else Color("64748b")
 	csb.set_border_width_all(3)
 	csb.set_corner_radius_all(24)
 	csb.set_content_margin_all(18)
@@ -1707,6 +1819,7 @@ func _fill_phone_home() -> void:
 	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	ic.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	ic.modulate.a = 1.0 if delivery_ok else 0.45
 	vb.add_child(ic)
 	var app_lbl := Label.new()
 	app_lbl.text = "ComidaYa"
@@ -1715,16 +1828,19 @@ func _fill_phone_home() -> void:
 	app_lbl.add_theme_color_override("font_color", Color.WHITE)
 	vb.add_child(app_lbl)
 	var sub := Label.new()
-	sub.text = "Entrega instantánea a domicilio"
+	sub.text = "Entrega instantánea a domicilio" if delivery_ok else "No disponible en esta zona"
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub.add_theme_font_size_override("font_size", 16)
-	sub.add_theme_color_override("font_color", Color("ffedd5"))
+	sub.add_theme_color_override("font_color", Color("ffedd5") if delivery_ok else Color("cbd5e1"))
 	vb.add_child(sub)
-	var open_b := UiKit.chip("Abrir ComidaYa", true, func() -> void:
+	var open_b := UiKit.chip("Abrir ComidaYa" if delivery_ok else "Sin cobertura", delivery_ok, func() -> void:
+		if not delivery_ok:
+			return
 		Sfx.play("click_soft")
 		_phone_screen = "comidaya"
 		_phone_status_msg = ""
 		_fill_phone(), Color("16a34a"))
+	open_b.disabled = not delivery_ok
 	open_b.add_theme_font_size_override("font_size", 20)
 	vb.add_child(open_b)
 	card.add_child(vb)
@@ -1983,10 +2099,20 @@ func _fill_phone_comidaya() -> void:
 		st_box.add_child(st_lbl)
 		_phone_body.add_child(st_box)
 
+	if not CountriesConfig.app_enabled(_country_id, "phone_comidaya"):
+		var na_l := Label.new()
+		na_l.text = "No disponible en esta zona"
+		na_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		na_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		na_l.add_theme_font_size_override("font_size", 19)
+		na_l.add_theme_color_override("font_color", Color("cbd5e1"))
+		_phone_body.add_child(na_l)
+		return
+
 	for item: Dictionary in Catalog.COMIDAYA_ITEMS:
 		var fid: String = str(item["id"])
 		var fname: String = str(item["name"])
-		var price: int = int(item["price"])
+		var price: int = CountriesConfig.scaled_price(_country_id, int(item["price"]))
 		var fdesc: String = str(item["desc"])
 		var can_buy: bool = _phone_coins >= price
 		var card := PanelContainer.new()

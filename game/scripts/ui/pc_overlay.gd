@@ -82,6 +82,11 @@ var _wp_owned: Array[String] = ["bliss_xp"]
 var _wp_active := "bliss_xp"
 var _wp_tex_cache: Dictionary = {}
 var _health_data: Dictionary = {}
+var _country_id := "florida"
+var _power_outage := false
+var _screen: Control
+var _outage_banner: PanelContainer
+var _app_buttons: Dictionary = {}
 var _bg_rect: TextureRect
 var _desktop: Control
 var _window: PanelContainer
@@ -136,6 +141,7 @@ func _ready() -> void:
 	screen.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	screen.clip_contents = true
 	outer.add_child(screen)
+	_screen = screen
 
 	_bg_rect = TextureRect.new()
 	_bg_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -215,6 +221,7 @@ func _ready() -> void:
 		vb.add_child(lbl)
 		btn.add_child(vb)
 		btn.pressed.connect(func() -> void: _open_app(aid))
+		_app_buttons[aid] = btn
 		grid.add_child(btn)
 	desk_margin.add_child(grid)
 
@@ -288,6 +295,34 @@ func _ready() -> void:
 	wcol.add_child(sc)
 	_window.visible = false
 	screen.add_child(_window)
+
+	# Aviso discreto de corte breve de energía/señal.
+	_outage_banner = PanelContainer.new()
+	_outage_banner.anchor_left = 0.0
+	_outage_banner.anchor_right = 1.0
+	_outage_banner.offset_left = 10
+	_outage_banner.offset_right = -10
+	_outage_banner.offset_top = 8
+	_outage_banner.offset_bottom = 44
+	_outage_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var obsb := StyleBoxFlat.new()
+	obsb.bg_color = Color(0.18, 0.16, 0.12, 0.92)
+	obsb.border_color = Color("eab308")
+	obsb.set_border_width_all(2)
+	obsb.set_corner_radius_all(8)
+	obsb.content_margin_left = 10
+	obsb.content_margin_right = 10
+	obsb.content_margin_top = 4
+	obsb.content_margin_bottom = 4
+	_outage_banner.add_theme_stylebox_override("panel", obsb)
+	var obl := Label.new()
+	obl.text = "⚡ Corte breve de energía / señal"
+	obl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	obl.add_theme_font_size_override("font_size", 17)
+	obl.add_theme_color_override("font_color", Color("fef08a"))
+	_outage_banner.add_child(obl)
+	_outage_banner.visible = false
+	screen.add_child(_outage_banner)
 
 	# Barra de tareas azul Luna Blue + botón verde "Inicio" + reloj + "Apagar".
 	var bar := PanelContainer.new()
@@ -381,10 +416,45 @@ func open(coins: int, owned: Array, wp_owned: Array = ["bliss_xp"], wp_active :=
 	_app = ""
 	_window.visible = false
 	_desktop.visible = true
+	_refresh_desktop_apps()
 	_refresh_tray()
 	_task_reset()
 	visible = true
 	Sfx.play("xp_startup", -3.0)
+
+
+func set_country(country_id: String) -> void:
+	_country_id = CountriesConfig.normalize_id(country_id)
+	_refresh_desktop_apps()
+	if visible and _app != "":
+		_fill_app()
+
+
+func set_power_outage(on: bool) -> void:
+	_power_outage = on
+	if _outage_banner != null:
+		_outage_banner.visible = on
+	if _screen != null:
+		_screen.modulate = Color(0.76, 0.78, 0.84) if on else Color.WHITE
+
+
+static func _app_country_key(aid: String) -> String:
+	match aid:
+		"videos":
+			return "media"
+		"leisure":
+			return "notes"
+		_:
+			return aid
+
+
+func _refresh_desktop_apps() -> void:
+	for aid_v: Variant in _app_buttons.keys():
+		var aid: String = str(aid_v)
+		var btn: Button = _app_buttons[aid]
+		if btn != null and is_instance_valid(btn):
+			var allowed: bool = CountriesConfig.app_enabled(_country_id, _app_country_key(aid))
+			btn.modulate.a = 1.0 if allowed else 0.45
 
 
 func set_health_data(data: Dictionary) -> void:
@@ -507,7 +577,8 @@ func _task_reset() -> void:
 
 func _open_app(aid: String) -> void:
 	_stop_brick()
-	if aid == "slots":
+	var ckey: String = _app_country_key(aid)
+	if aid == "slots" and CountriesConfig.app_enabled(_country_id, ckey):
 		stop_track()
 		launch_game.emit("slots")
 		return
@@ -520,9 +591,14 @@ func _open_app(aid: String) -> void:
 func _fill_app() -> void:
 	UiKit.clear(_win_body)
 	_refresh_tray()
+	var app_name: String = _app
 	for app: Dictionary in APPS:
 		if str(app["id"]) == _app:
-			_win_title.text = "%s - Windows XP" % app["name"]
+			app_name = str(app["name"])
+			_win_title.text = "%s - Windows XP" % app_name
+	if not CountriesConfig.app_enabled(_country_id, _app_country_key(_app)):
+		_fill_unavailable(app_name)
+		return
 	match _app:
 		"shop":
 			_fill_shop()
@@ -552,6 +628,42 @@ func _fill_app() -> void:
 				_add_card(l[0], l[1])
 
 
+func _fill_unavailable(app_name: String) -> void:
+	var cdata: Dictionary = CountriesConfig.get_country(_country_id)
+	var cname: String = str(cdata.get("name", "esta zona"))
+	var box := PanelContainer.new()
+	var bsb := StyleBoxFlat.new()
+	bsb.bg_color = Color("f8fafc")
+	bsb.border_color = Color("94a3b8")
+	bsb.set_border_width_all(2)
+	bsb.set_corner_radius_all(8)
+	bsb.set_content_margin_all(16)
+	box.add_theme_stylebox_override("panel", bsb)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 8)
+	var t := Label.new()
+	t.text = "No disponible en esta zona"
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	t.add_theme_font_size_override("font_size", 22)
+	t.add_theme_color_override("font_color", Color("1e293b"))
+	vb.add_child(t)
+	var d := Label.new()
+	d.text = "%s no tiene servicio activo en %s.\nPuedes seguir utilizando las funciones locales disponibles en tu equipo." % [app_name, cname]
+	d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	d.add_theme_font_size_override("font_size", 17)
+	d.add_theme_color_override("font_color", Color("475569"))
+	vb.add_child(d)
+	var back_b := UiKit.chip("← Volver al escritorio", true, func() -> void:
+		_app = ""
+		_window.visible = false
+		_desktop.visible = true, XP_BLUE)
+	back_b.add_theme_font_size_override("font_size", 17)
+	vb.add_child(back_b)
+	box.add_child(vb)
+	_win_body.add_child(box)
+
+
 func _fill_shop() -> void:
 	var cr := UiKit.grid(3)
 	for c: Array in SHOP_CATS:
@@ -563,18 +675,25 @@ func _fill_shop() -> void:
 		cr.add_child(cb)
 	_win_body.add_child(cr)
 	var gr := UiKit.grid(2)
-	for item: Dictionary in Catalog.SHOP_ITEMS:
-		if _cat != "all" and str(item["category"]) != _cat:
+	var items: Array = Catalog.shop_items_for(_country_id)
+	for item_v: Variant in items:
+		if not (item_v is Dictionary):
 			continue
-		var iid := str(item["id"])
-		var price := int(item["price"])
-		var owned := iid in _owned
+		var item: Dictionary = item_v
+		if _cat != "all" and str(item.get("category", "")) != _cat:
+			continue
+		var iid: String = str(item.get("id", ""))
+		var base_price: int = int(item.get("price", 0))
+		var price: int = int(item.get("price_eff", CountriesConfig.scaled_price(_country_id, base_price)))
+		var allowed: bool = bool(item.get("allowed", CountriesConfig.shop_allowed(_country_id, iid)))
+		var status_note: String = str(item.get("status_note", ""))
+		var owned: bool = iid in _owned
 		var card := PanelContainer.new()
 		var csb := StyleBoxFlat.new()
-		var badge: Array = CAT_BADGES.get(str(item["category"]), ["Otros", Color("6b7280")])
+		var badge: Array = CAT_BADGES.get(str(item.get("category", "")), ["Otros", Color("6b7280")])
 		var accent: Color = badge[1]
-		csb.bg_color = Color("eef8ec") if owned else Color.WHITE
-		csb.border_color = Color("7fbf74") if owned else accent.lerp(Color("aca899"), 0.35)
+		csb.bg_color = Color("eef8ec") if owned else (Color.WHITE if allowed else Color("f1f5f9"))
+		csb.border_color = Color("7fbf74") if owned else (accent.lerp(Color("aca899"), 0.35) if allowed else Color("94a3b8"))
 		csb.set_border_width_all(2)
 		csb.border_width_left = 6
 		csb.set_content_margin_all(8)
@@ -582,19 +701,27 @@ func _fill_shop() -> void:
 		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var vb := VBoxContainer.new()
 		vb.add_theme_constant_override("separation", 4)
-		vb.add_child(_cat_badge(str(badge[0]), accent))
+		vb.add_child(_cat_badge(str(badge[0]), accent if allowed else Color("64748b")))
 		var nm := Label.new()
-		nm.text = str(item["name"])
+		nm.text = str(item.get("name", iid))
 		nm.add_theme_font_size_override("font_size", 20)
-		nm.add_theme_color_override("font_color", Color.BLACK)
+		nm.add_theme_color_override("font_color", Color.BLACK if allowed else Color("64748b"))
 		vb.add_child(nm)
-		var btn_txt := "✓ Comprado" if owned else "Comprar $%d" % price
-		var btn := UiKit.chip(btn_txt, not owned and _coins >= price, func() -> void:
-			if not owned and _coins >= price:
+		if not allowed:
+			var nl := Label.new()
+			nl.text = status_note if status_note != "" else "No disponible en esta zona"
+			nl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			nl.add_theme_font_size_override("font_size", 14)
+			nl.add_theme_color_override("font_color", Color("64748b"))
+			vb.add_child(nl)
+		var btn_txt: String = "✓ Comprado" if owned else ("No disponible" if not allowed else "Comprar $%d" % price)
+		var can_buy: bool = allowed and not owned and _coins >= price
+		var btn := UiKit.chip(btn_txt, can_buy, func() -> void:
+			if allowed and not owned and _coins >= price:
 				Sfx.play("coin")
 				buy_item.emit(iid, price)
 				_task_notice("¡Comprado! -$%d" % price), XP_GREEN)
-		btn.disabled = owned or _coins < price
+		btn.disabled = (not allowed) or owned or _coins < price
 		btn.add_theme_font_size_override("font_size", 18)
 		if owned:
 			var done_sb := StyleBoxFlat.new()
@@ -610,11 +737,12 @@ func _fill_shop() -> void:
 		card.add_child(vb)
 		gr.add_child(card)
 	_win_body.add_child(gr)
-	var ext_btn := UiKit.chip("🌐 Ver Proveedor X (Casas & Autos)", true, func() -> void:
-		_browser_site = "proveedor"
-		_open_app("browser"), XP_BLUE)
-	ext_btn.add_theme_font_size_override("font_size", 18)
-	_win_body.add_child(ext_btn)
+	if CountriesConfig.app_enabled(_country_id, "browser"):
+		var ext_btn := UiKit.chip("🌐 Ver Proveedor X (Casas & Autos)", true, func() -> void:
+			_browser_site = "proveedor"
+			_open_app("browser"), XP_BLUE)
+		ext_btn.add_theme_font_size_override("font_size", 18)
+		_win_body.add_child(ext_btn)
 
 
 func _fill_health() -> void:
@@ -793,7 +921,8 @@ func _fill_wallpapers() -> void:
 	for wp: Dictionary in Catalog.WALLPAPERS:
 		var wid: String = str(wp["id"])
 		var wname: String = str(wp["name"])
-		var price: int = int(wp["price"])
+		var base_price: int = int(wp["price"])
+		var price: int = CountriesConfig.scaled_price(_country_id, base_price) if base_price > 0 else 0
 		var is_owned: bool = (price == 0) or (wid in _wp_owned)
 		var is_active: bool = (_wp_active == wid)
 		var card := PanelContainer.new()
@@ -1095,9 +1224,15 @@ func _fill_games() -> void:
 	_win_body.add_child(brow)
 	_update_brick_ui()
 	_add_card("Tragaperras JACKPOT", "Máquina arcade real con palanca y packs Día/Noche.")
-	_win_body.add_child(UiKit.chip("Abrir Tragaperras", true, func() -> void:
-		stop_track()
-		launch_game.emit("slots"), Color("d83838")))
+	if CountriesConfig.app_enabled(_country_id, "slots"):
+		_win_body.add_child(UiKit.chip("Abrir Tragaperras", true, func() -> void:
+			stop_track()
+			launch_game.emit("slots"), Color("d83838")))
+	else:
+		var slot_na := UiKit.small("No disponible en esta zona")
+		slot_na.add_theme_font_size_override("font_size", 17)
+		slot_na.add_theme_color_override("font_color", Color("64748b"))
+		_win_body.add_child(slot_na)
 	_add_card("Bailar en la sala", "Pon música y usa las 19 animaciones Mixamo.")
 	_win_body.add_child(UiKit.chip("Bailar", true, func() -> void:
 		stop_track()

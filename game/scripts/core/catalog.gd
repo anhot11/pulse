@@ -113,6 +113,27 @@ const PLANT_RIPE_STAGE := 3
 const PLANT_STAGE_SECONDS := 35.0
 
 
+static func shop_items_for(country_id: String) -> Array:
+	var country: Dictionary = CountriesConfig.get_country(country_id)
+	var filter_mode: String = str(country.get("catalog_filter", "all"))
+	var out: Array = []
+	for item: Dictionary in SHOP_ITEMS:
+		var entry: Dictionary = item.duplicate(true)
+		var item_id: String = str(item.get("id", ""))
+		var base_price: int = int(item.get("price", 0))
+		var allowed: bool = CountriesConfig.shop_allowed(country_id, item_id)
+		entry["price_eff"] = CountriesConfig.scaled_price(country_id, base_price)
+		entry["allowed"] = allowed
+		if filter_mode == "rural":
+			entry["status_note"] = "No disponible en zona rural"
+		elif filter_mode == "regulated":
+			entry["status_note"] = "Cupo regulado" if allowed else "No disponible (artículo no esencial)"
+		else:
+			entry["status_note"] = "" if allowed else "No disponible"
+		out.append(entry)
+	return out
+
+
 static func wallpaper(id: String) -> Dictionary:
 	for wp: Dictionary in WALLPAPERS:
 		if str(wp["id"]) == id:
