@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://uoym2kibitkl"
-path="res://.godot/imported/cash.svg-6de0543033a73e85a9b61f79c78298d8.ctex"
+uid="uid://bu135pjlkk162"
+path="res://.godot/imported/dw_ufo.svg-63f687b46c54d15a42785e310d722450.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://ui/icons/cash.svg"
-dest_files=["res://.godot/imported/cash.svg-6de0543033a73e85a9b61f79c78298d8.ctex"]
+source_file="res://ui/icons/dw_ufo.svg"
+dest_files=["res://.godot/imported/dw_ufo.svg-63f687b46c54d15a42785e310d722450.ctex"]
 
 [params]
 

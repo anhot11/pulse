@@ -22,6 +22,13 @@ const WR_SHOT := {"hair": "wr_face", "underwear": "wr_torso", "top": "wr_torso",
 	"accessories": "wr_torso", "colors": "wr_body", "bottom": "wr_legs", "full_body": "wr_body",
 	"socks": "wr_feet", "footwear": "wr_feet"}
 const HOSPITAL_X := 40.0
+const STREET_X := 80.0
+## Segundos que tarda el repartidor y probabilidad de que cuente lo de la lista (una vez por partida).
+const DELIVERY_SEC := 20.0
+const DARK_LIST_CHANCE := 0.8
+## Gatear: tiempo manteniendo el suelo y margen de la cabeza por delante de la cadera (m).
+const CRAWL_HOLD := 0.55
+const CRAWL_HEAD := 0.65
 ## Energía que gasta cada repetición del gym (ver _do_gym_pulse): base de la ventaja de Físico.
 const GYM_REP_ENERGY := 0.008
 ## Tiempo mínimo fuera (s) para el bono de bienvenida.
@@ -41,9 +48,9 @@ const NAV_CHAIN_DIST := 1.4
 const QUICK_JUMP_DIST := 2.3
 const QUICK_JUMP_ENTRY := 1.4
 const DEFAULT_INSTALLED_APPS := ["store", "browser", "notepad", "shop", "news", "games", "health"]
-const STORE_OPTIONAL_APPS := ["wallpaper", "antivirus", "media", "slots"]
+const STORE_OPTIONAL_APPS := ["wallpaper", "antivirus", "media", "slots", "tor"]
 ## Clave de `enabled_apps` de cada app del Store; el antivirus es local (como las notas).
-const STORE_APP_KEYS := {"wallpaper": "wallpapers", "antivirus": "notes", "media": "media", "slots": "slots"}
+const STORE_APP_KEYS := {"wallpaper": "wallpapers", "antivirus": "notes", "media": "media", "slots": "slots", "tor": "browser"}
 const MILESTONES: Array[Dictionary] = [
 	{"id": "work_pc", "title": "Trabajar o usar la PC", "reward": 15},
 	{"id": "cook_meal", "title": "Cocinar o comer en casa", "reward": 15},
@@ -223,6 +230,13 @@ var _country_tick := 0.0
 var _outage_on := false
 var _outage_t := 0.0
 var _outage_check_t := 45.0
+var _street: Street
+var _pc_resume := false  # vuelve a una PC que ya estaba encendida
+var _delivery_here := false
+var _courier_talks := -1  # -1 al azar; el autotest fuerza 0 o 1
+var _crawl_on := false
+var _crawl_pending := false
+var _crawl_t := 0.0
 var _slots_from_pc := false  # al salir de la tragaperras se vuelve al escritorio
 var _awake_set := "daily"  # conjunto que llevaba antes de ponerse el pijama
 var _bath_prev_set := "daily"  # conjunto que llevaba antes de ponerse el bañador para la ducha
@@ -393,6 +407,9 @@ func _boot() -> void:
 	hud.buy_wallpaper.connect(_on_buy_wallpaper)
 	hud.apply_wallpaper.connect(_on_apply_wallpaper)
 	hud.order_food.connect(_on_phone_order)
+	hud.go_outside.connect(go_outside)
+	hud.pc_overlay.crashed.connect(_on_pc_crashed)
+	PowerFx.skip = not autotest_cfg.is_empty()
 	hud.pc_coins.connect(_on_pc_coins)
 	hud.pc_game.connect(_on_pc_game)
 	hud.plant_action.connect(on_plant_action)
@@ -587,10 +604,16 @@ func _process_main(delta: float) -> void:
 	human.set_skin_state(_flush, dirt, pale)
 
 	_update_manual_nav(delta)
+	_update_crawl(delta)
+	_update_delivery()
 
 	# La cámara acompaña al personaje al cruzar de un cuarto a otro o caminar hacia los bordes.
 	if mode == "intro":
 		cam.follow_x = HOSPITAL_X
+	elif mode == "street":
+		cam.follow_x = STREET_X
+	elif human.is_crawling():
+		_crawl_camera()
 	elif _nav_active or (human.is_walking() and mode in ["main", "busy"]):
 		var tx: float = clampf(human.global_position.x, House.room_x("bath"), House.room_x("patio"))
 		if cam.has_method("set_follow_x"):
@@ -748,6 +771,11 @@ func set_rain(on: bool) -> void:
 func _update_look() -> void:
 	if mode == "play":
 		human.set_look(ball.global_position + ball.pos)
+	elif mode == "street" and _street != null and _street.courier != null:
+		human.set_look(_street.courier.head_global_position())
+		_street.courier.set_look(human.head_global_position())
+	elif human.is_crawling():
+		human.clear_look()
 	elif mode == "eat" and food and is_instance_valid(food):
 		human.set_look(food.global_position)
 	elif mode == "sleep" or human.lying:
@@ -917,6 +945,7 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
 		_on_back_pressed()
 	elif what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_finger_down = false  # el dedo levantado fuera de la app no avisa
 		if sim and human:
 			if _paused_at <= 0.0:
 				_paused_at = SaveStore.now_utc()
@@ -2130,7 +2159,11 @@ func open_pc() -> void:
 		"owned_decor": owned_decor.duplicate(),
 		"placed_decor": placed_decor.duplicate(),
 		"installed_apps": _installed_apps(),
+		"dark_list": bool(settings.get("dark_list", false)),
+		"user_name": _name(),
+		"resume": _pc_resume,
 	})
+	_pc_resume = false
 	# La experiencia por sentarse a trabajar no se repite abriendo y cerrando.
 	if Time.get_ticks_msec() >= _work_xp_ready_ms:
 		_work_xp_ready_ms = Time.get_ticks_msec() + 60000
@@ -2177,7 +2210,7 @@ func open_slots(pack := "") -> void:
 	hud.slots_overlay.open(sim.coins, pack)
 
 
-## Premios de club que no son dinero (tres cócteles, tres diamantes o tres lunas).
+## Premios de club que no son dinero (tres copas, tres diamantes o tres lunas).
 func _on_slots_perk(kind: String) -> void:
 	match kind:
 		"drink":
@@ -2239,14 +2272,23 @@ func close_immersive() -> void:
 	_set_mode("main")
 	_fit_camera()
 	if back_to_pc:
+		_pc_resume = true
 		open_pc()  # la web se abrió desde el PC: Salir vuelve al escritorio
 
 
 ## Atrás de Android: cierra lo que haya abierto; sin nada abierto, guarda y sale de la app.
 func _on_back_pressed() -> void:
 	if loading_done and hud != null and human != null:
-		if mode in ["pc", "tv", "slots", "dance", "gym", "stargaze", "sofa"]:
+		if mode == "pc":
+			hud.pc_overlay.request_close()
+			return
+		if mode == "tv":
+			hud.tv_overlay.request_close()
+			return
+		if mode in ["slots", "dance", "gym", "stargaze", "sofa"]:
 			close_immersive()
+			return
+		if mode == "street" or human.is_crawling():
 			return
 		if hud.close_top_panel():
 			return
@@ -2764,25 +2806,244 @@ func _on_phone_order(item_id: String, price: int) -> void:
 		hud.set_phone_status("¡Ya estás lleno!")
 		hud.say("¡Estoy lleno!", 1.2)
 		return
+	if settings.get("delivery", null) is Dictionary:
+		hud.set_phone_status("Ya tienes un pedido en camino")
+		return
 	sim.coins -= cost
-	var meal_hunger: float = float(item.get("hunger", 0.35))
-	var meal_kcal: float = Catalog.food_calories(item_id)
-	sim.add("hunger", meal_hunger)
+	var wait: float = DELIVERY_SEC if autotest_cfg.is_empty() else 0.0
+	settings["delivery"] = {"id": item_id, "at": SaveStore.now_utc() + wait}
+	Sfx.play("coin", -2.0)
+	hud.update_state(sim)
+	hud.set_phone_status("✓ Pedido confirmado: %s. El repartidor va de camino" % fname)
+	hud.say("Tu %s viene de camino" % fname, 1.8)
+	save()
+
+
+# --- Reparto a domicilio: salir a la calle ---------------------------------------------
+
+## El repartidor llama cuando pasa el tiempo; espera en la puerta lo que haga falta.
+func _update_delivery() -> void:
+	if _delivery_here or mode != "main" or busy:
+		return
+	var raw: Variant = settings.get("delivery", null)
+	if not (raw is Dictionary):
+		return
+	var at := float((raw as Dictionary).get("at", 0.0))
+	var now: float = SaveStore.now_utc()
+	# Con el reloj atrasado no se queda esperando para siempre.
+	if now >= at or at - now > DELIVERY_SEC * 2.0:
+		_delivery_here = true
+		hud.set_delivery_here(true)
+		Sfx.play("coin", -2.0, 0.75)
+		get_tree().create_timer(0.35).timeout.connect(func() -> void: Sfx.play("coin", -2.0, 0.6))
+		hud.say("¡Ding-dong! Es el repartidor", 2.0)
+
+
+## Va a la Sala, camina hacia delante hasta la salida y aparece en la calle.
+func go_outside() -> void:
+	if busy or mode != "main" or not _delivery_here:
+		return
+	_set_mode("busy")
+	go_to_room("living", _enter_street, Vector3(0.0, 0.0, 1.5), 0.0)
+
+
+func _enter_street() -> void:
+	busy = true
+	Sfx.play("door_open", -4.0)
+	var fade := 0.4 if autotest_cfg.is_empty() else 0.1
+	await hud.fade_transition(true, "En la calle…", fade)
+	_street = Street.new()
+	_street.name = "Street"
+	_street.position = Vector3(STREET_X, 0.0, 0.0)
+	add_child(_street)
+	_street.build(character_id, house.get_night())
+	_street.set_door(1.0)
+	_set_mode("street")
+	human.position = _street.position + Street.DOOR
+	human.set_yaw(0.0)
+	cam.follow_x = STREET_X
+	cam.set_shot("street", true)
+	await get_tree().process_frame
+	await hud.fade_transition(false, "", fade)
+	walk_path(_pts(_street.position + Street.PLAYER_SPOT), PI * 0.38, _courier_greets)
+
+
+func _courier_greets() -> void:
+	busy = true
+	create_tween().tween_method(_street.set_door, 1.0, 0.0, 0.6)
+	var raw: Variant = settings.get("delivery", {})
+	var item: Dictionary = Catalog.comidaya_item(str((raw as Dictionary).get("id", ""))) if raw is Dictionary else {}
+	_street.courier.cheer()
+	hud.show_dialog("Repartidor de ComidaYa", "¡Buenas! Traigo tu %s, calentito." % str(item.get("name", "pedido")),
+		["Recibir el pedido"] as Array[String], func(_i: int) -> void: _courier_delivers(item))
+
+
+func _courier_delivers(item: Dictionary) -> void:
+	_street.hand_over()
+	settings.erase("delivery")
+	_delivery_here = false
+	hud.set_delivery_here(false)
+	Sfx.play("coin", -2.0)
+	save()
+	var tells: bool = randf() < DARK_LIST_CHANCE if _courier_talks < 0 else _courier_talks == 1
+	if bool(settings.get("dark_list", false)) or not tells:
+		_courier_leaves(item, "¡Buen provecho! Y no le abras a cualquiera, eh.")
+		return
+	hud.show_dialog("Repartidor de ComidaYa", "Perdona la tardanza… me encontré una lista de páginas de la darkweb y me quedé leyendo. Hay cosas muy raras ahí.",
+		["¿Me pasas la lista?", "Mejor no quiero saber"] as Array[String], func(i: int) -> void:
+			if i == 0:
+				settings["dark_list"] = true
+				save()
+				_courier_leaves(item, "Te la dejo en el Notepad de tu PC, en «sitios oscuros». Entra con TOR… y yo no te he dicho nada.")
+			else:
+				_courier_leaves(item, "Haces bien. Yo ya no duermo igual. ¡Buen provecho!"))
+
+
+func _courier_leaves(item: Dictionary, line: String) -> void:
+	hud.show_dialog("Repartidor de ComidaYa", line, ["Volver a casa"] as Array[String], func(_i: int) -> void: _leave_street(item))
+
+
+func _leave_street(item: Dictionary) -> void:
+	var fade := 0.4 if autotest_cfg.is_empty() else 0.1
+	await hud.fade_transition(true, "De vuelta en casa", fade)
+	_street.queue_free()
+	_street = null
+	_place_in("living")
+	_set_mode("main")
+	_fit_camera()
+	Sfx.play("door_close", -6.0)
+	await hud.fade_transition(false, "", fade)
+	busy = false
+	if not item.is_empty():
+		_eat_delivery(item)
+
+
+func _eat_delivery(item: Dictionary) -> void:
+	sim.add("hunger", float(item.get("hunger", 0.35)))
 	sim.add("fun", float(item.get("fun", 0.05)))
-	sim.record_meal(meal_kcal)
+	sim.record_meal(Catalog.food_calories(str(item["id"])))
 	human.set_body_weight(sim.body_weight)
 	_sync_health()
 	_flush = maxf(_flush, 0.25)
-	Sfx.play("coin", -2.0)
 	Sfx.play("chew", -3.0, randf_range(0.95, 1.08))
 	fx.burst_sparkles(human.chest_global_position())
 	human.set_pose(Human.Pose.HAPPY)
 	human.cheer()
 	get_tree().create_timer(1.1).timeout.connect(_calm_down)
 	hud.update_state(sim)
-	hud.set_phone_status("✓ ¡%s entregado! (+%d%% saciedad)" % [fname, roundi(float(item.get("hunger", 0.35)) * 100.0)])
-	hud.say("¡ComidaYa entregó tu %s!" % fname, 1.8)
+	hud.say("¡Qué rico el %s!" % str(item["name"]), 1.8)
 	save()
+
+
+## «No eres idiota» tumbó la PC: se apaga sola y vuelve a la Sala.
+func _on_pc_crashed() -> void:
+	if mode != "pc":
+		return
+	close_immersive()
+	hud.say("¡La PC se apagó sola!", 2.4)
+
+
+# --- Gatear -----------------------------------------------------------------------------
+
+## Tocar el suelo (sin nada interactivo) prepara el gateo; hay que mantener el dedo.
+func _floor_touched(pos: Vector2) -> bool:
+	var origin := cam.project_ray_origin(pos)
+	var dir := cam.project_ray_normal(pos)
+	if dir.y > -0.02:
+		return false
+	var p := origin + dir * (-origin.y / dir.y)
+	return p.z > House.BACK_Z and p.z < 2.6
+
+
+func _update_crawl(delta: float) -> void:
+	if _crawl_pending:
+		if not _finger_down or busy or mode != "main" or _finger.distance_to(_finger_start) > 46.0:
+			_crawl_pending = false
+		else:
+			_crawl_t += delta
+			if _crawl_t >= CRAWL_HOLD:
+				_crawl_pending = false
+				_start_crawl(_finger.x < get_viewport().get_visible_rect().size.x * 0.5)
+	if not _crawl_on:
+		return
+	if not _finger_down:
+		_stop_crawl()
+		return
+	# Deslizar el dedo a un lado gira hacia allí. Nunca de cara a la cámara: ese lado no tiene pared.
+	var side := (_finger.x / maxf(get_viewport().get_visible_rect().size.x, 1.0) - 0.5) * 2.0
+	if absf(side) > 0.2 and _crawl_t > 1.6:
+		human.crawl_heading = clampf(human.crawl_heading - side * 1.3 * minf(delta, 0.1), PI * 0.5, PI * 1.5)
+	_crawl_t += delta
+	_bound_crawl()
+	var here: String = House.room_at(human.position.x)
+	if here != room:
+		room = here
+		_set_house_active_room(room)
+		_update_room_bar()
+
+
+func _start_crawl(to_left: bool) -> void:
+	_cancel_manual_nav()
+	_crawl_on = true
+	_crawl_t = 0.0
+	_set_mode("busy")
+	busy = true
+	human.set_crawling(true)
+	human.crawl_heading = PI * 1.5 if to_left else PI * 0.5
+	hud.say("Gateando · desliza el dedo para girar", 1.8)
+
+
+func _stop_crawl() -> void:
+	_crawl_on = false
+	human.set_crawling(false)
+	while human.is_crawling():
+		await get_tree().process_frame
+	_set_mode("main")
+	var x := human.position.x
+	# No se queda de pie en mitad de una puerta.
+	for w: float in CRAWL_WALLS:
+		if absf(x - w) < 0.5:
+			x = w + (0.5 if x >= w else -0.5)
+	walk_path(_pts(Vector3(clampf(x, House.room_x("bath"), House.room_x("patio")), 0.0, 0.0)), 0.0)
+
+
+const CRAWL_WALLS := [-6.75, -2.25, 2.25, 6.75]
+
+## Mantiene cadera y cabeza dentro de la casa: muebles del fondo, tabiques (solo se pasa por la
+## puerta) e isla de la cocina.
+func _bound_crawl() -> void:
+	var fwd := Vector3(sin(human.crawl_heading), 0.0, cos(human.crawl_heading))
+	for reach: float in [CRAWL_HEAD, 0.0]:
+		var p := human.position + fwd * reach
+		var q := p
+		q.x = clampf(q.x, House.room_x("bath") - 1.7, House.room_x("patio") + 1.2)
+		q.z = clampf(q.z, -0.45 if House.room_at(q.x) == "bath" else -0.8, 0.9)
+		if absf(q.x - House.room_x("kitchen")) < 0.95:
+			q.z = minf(q.z, 0.0)
+		for w: float in CRAWL_WALLS:
+			if absf(q.x - w) < 0.3:
+				if absf(q.z) > 0.38 and absf(human.position.x - w) > 0.3:
+					q.x = w + 0.3 * signf(human.position.x - w)
+				else:
+					q.z = clampf(q.z, -0.38, 0.38)
+		human.position += q - p
+
+
+## Tercera persona: detrás, algo por encima y por el lado abierto de la casa.
+func _crawl_camera() -> void:
+	var yaw := human.rotation.y
+	var fwd := Vector3(sin(yaw), 0.0, cos(yaw))
+	var pos := Vector3(-fwd.x * 1.7, 1.3, human.position.z - fwd.z * 1.7 + 1.1 * absf(fwd.x))
+	var cx := human.position.x + pos.x
+	for w: float in CRAWL_WALLS:
+		# Un tabique entre la cámara y el personaje: la cámara cruza la puerta con él.
+		if (w - cx) * (w - human.position.x) < 0.0:
+			pos.x = w + 0.12 * signf(human.position.x - w) - human.position.x
+			pos.y = 1.55
+	cam.define_shot("crawl", pos, Vector3(fwd.x * 0.55, 0.32, human.position.z + fwd.z * 0.55), 48.0)
+	cam.follow_x = human.position.x
+	if cam.shot != "crawl":
+		cam.set_shot("crawl")
 
 
 func buy_shop_item(item_id: String, price: int) -> void:
@@ -3650,6 +3911,9 @@ func tap(pos: Vector2) -> void:
 					_edge_pending_dir = 1
 					_edge_pending_t = 0.0
 					return
+				if not on_char and is_idle() and _floor_touched(pos):
+					_crawl_pending = true
+					_crawl_t = 0.0
 
 
 ## Reacción dedicada de nalgada según hambre, sueño y ánimo (animación, impacto y humor).

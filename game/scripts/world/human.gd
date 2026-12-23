@@ -1847,7 +1847,122 @@ func _process_body(delta: float) -> void:
 		_mannequin.scale = Vector3(1.0, 1.0 + breath * 0.008, 1.0 + breath * 0.012)
 
 
+# --- Gatear --------------------------------------------------------------------------------
+
+const CRAWL_SPEED := 0.34
+const CRAWL_CYCLE := 1.1
+## Fracción del ciclo con la mano o la rodilla apoyada.
+const CRAWL_DUTY := 0.6
+var crawling := false
+## Rumbo pedido (rad, como el giro del cuerpo).
+var crawl_heading := 0.0
+var _crawl_w := 0.0
+var _crawl_ph := 0.0
+
+
+## Se pone a cuatro patas (o se levanta); la transición dura unos 0,7 s.
+func set_crawling(on: bool) -> void:
+	if on and not is_crawling():
+		_halt_walk()
+		crawl_heading = _yaw
+	crawling = on
+
+
+func is_crawling() -> bool:
+	return crawling or _crawl_w > 0.0
+
+
+func _crawl_step(h: float) -> void:
+	_crawl_w = move_toward(_crawl_w, 1.0 if crawling else 0.0, h * 1.5)
+	_yaw += clampf(angle_difference(_yaw, crawl_heading), -1.7 * h, 1.7 * h)
+	_yaw_goal = _yaw
+	_end_yaw = _yaw
+	var k := smoothstep(0.7, 1.0, _crawl_w) if crawling else 0.0
+	position += Vector3(sin(_yaw), 0.0, cos(_yaw)) * (CRAWL_SPEED * k * h)
+	_crawl_ph = fmod(_crawl_ph + h * k / CRAWL_CYCLE, 1.0)
+	_walk_amount = move_toward(_walk_amount, 0.0, h * 4.0)
+	run_amount = move_toward(run_amount, 0.0, h * 4.0)
+
+
+## Avance (x) y altura (y) de un apoyo: retrocede a la velocidad del cuerpo y vuelve por el aire.
+static func crawl_swing(ph: float) -> Vector2:
+	var p := fposmod(ph, 1.0)
+	var a := CRAWL_SPEED * CRAWL_CYCLE * CRAWL_DUTY * 0.5
+	if p < CRAWL_DUTY:
+		return Vector2(lerpf(a, -a, p / CRAWL_DUTY), 0.0)
+	var u := (p - CRAWL_DUTY) / (1.0 - CRAWL_DUTY)
+	return Vector2(lerpf(-a, a, smoothstep(0.0, 1.0, u)), sin(PI * u) * 0.05)
+
+
+## Altura del suelo en el espacio del esqueleto.
+func _floor_h() -> float:
+	return (_ro("ball_l") if _has("ball_l") else _ro("foot_l")).dot(_up) - 0.02
+
+
+## Cadera a la altura del muslo, tronco casi horizontal y cabeza mirando al frente.
+func _crawl_body(own: Dictionary) -> void:
+	var e := smoothstep(0.0, 1.0, _crawl_w)
+	var hip := _ro("thigh_l")
+	var thigh := hip.distance_to(_ro("calf_l"))
+	var drop := hip.dot(_up) - _floor_h() - (thigh * 0.97 + 0.06)
+	var beat := TAU * _crawl_ph
+	_pelvis_off += (-_up * drop - _fwd * 0.2 + _left * sin(beat) * 0.014) * e
+	_add(own, "pelvis", Quaternion(_left, 1.28 * e))
+	_add(own, "spine_01", Quaternion(_left, 0.10 * e) * Quaternion(_fwd, sin(beat) * 0.05 * e))
+	_add(own, "neck_01", Quaternion(_left, -0.50 * e))
+	_add(own, "head", Quaternion(_left, -0.55 * e))
+
+
+## Manos planas en el suelo bajo los hombros; cada una avanza con la rodilla contraria.
+func _crawl_arms(own: Dictionary) -> void:
+	var e := smoothstep(0.0, 1.0, _crawl_w)
+	var rest_d := _hand_rest * Vector3.RIGHT
+	var rest_p := _hand_rest * Vector3.UP
+	for side: String in ["l", "r"]:
+		if not (_has("upperarm_" + side) and _has("lowerarm_" + side) and _has("hand_" + side)):
+			continue
+		var s := 1.0 if side == "l" else -1.0
+		var sh := _P[_bones["upperarm_" + side]]
+		var sw := crawl_swing(_crawl_ph + (0.5 if side == "l" else 0.0))
+		var ground := sh + _up * (_floor_h() + 0.075 + sw.y - sh.dot(_up)) + _fwd * (0.03 + sw.x) + _left * (0.02 * s)
+		var goal := _limit_reach(side, _wrist_goal(side)).lerp(ground, e)
+		_wrist[side] = goal
+		_wrist_vel[side] = Vector3.ZERO
+		_two_bone(own, "upperarm_" + side, "lowerarm_" + side, "hand_" + side, goal, _left * (0.35 * s) - _fwd * 0.9, _fwd, 28.0)
+		_fk(own, _pelvis_off)
+		# El reposo de la mano izquierda es el reflejo del de la derecha.
+		var d := rest_d if side == "r" else rest_d - _left * (2.0 * rest_d.dot(_left))
+		var p := rest_p if side == "r" else rest_p - _left * (2.0 * rest_p.dot(_left))
+		var flat := (_hand_basis(_fwd, -_up) * _hand_basis(d, p).transposed()).get_rotation_quaternion()
+		own[_bones["hand_" + side]] = Quaternion.IDENTITY.slerp((flat * _T[_bones["lowerarm_" + side]].inverse()).normalized(), e)
+
+
+## Rodillas en el suelo bajo la cadera, espinillas hacia atrás y empeines apoyados.
+func _crawl_legs(own: Dictionary) -> void:
+	var e := smoothstep(0.0, 1.0, _crawl_w)
+	for i in 2:
+		var side := "l" if i == 0 else "r"
+		var s := 1.0 - 2.0 * i
+		if not (_has("thigh_" + side) and _has("calf_" + side) and _has("foot_" + side)):
+			continue
+		var hip := _P[_bones["thigh_" + side]]
+		var shin := _ro("calf_" + side).distance_to(_ro("foot_" + side))
+		var sw := crawl_swing(_crawl_ph + (0.0 if side == "l" else 0.5))
+		var back := hip + _up * (_floor_h() + 0.075 + sw.y * 0.6 - hip.dot(_up)) + _fwd * (sw.x - shin * 0.97)
+		var target := _foot_target(i).lerp(back, e)
+		var pole := _fwd.lerp(_fwd * 0.8 - _up * 0.6, e) + _left * (0.08 * s)
+		_two_bone(own, "thigh_" + side, "calf_" + side, "foot_" + side, target, pole, Vector3.ZERO, 0.0, 0.998)
+		_fk(own, _pelvis_off)
+		own[_bones["foot_" + side]] = Quaternion(_left, 2.75 * e) * _T[_bones["calf_" + side]].inverse()
+
+
 func _update_walk(delta: float) -> void:
+	if is_crawling():
+		_crawl_step(minf(delta, 0.1))
+		_walk_last = position
+		rotation = Vector3(0, _yaw, 0)
+		_apply_ground_offset()
+		return
 	if position.distance_squared_to(_walk_last) > 0.09:
 		_halt_walk()
 	_gait_dt = minf(delta, 0.1)
@@ -2561,6 +2676,8 @@ func _update_skeleton(delta: float) -> void:
 		_add(own, "spine_02", Quaternion(_left, lean * 0.35) * Quaternion(_fwd, roll * 0.6))
 		_add(own, "spine_03", Quaternion(_left, lean * 0.20) * Quaternion(_fwd, roll * 0.4))
 	_add(own, "spine_03", Quaternion(_left, -breath * lerpf(0.02, 0.03, _sleep_w)))
+	if _crawl_w > 0.0 and not sleeping:
+		_crawl_body(own)
 	if sleeping:
 		# Respiración profunda: el pecho se abre y los hombros ceden; el cuello deshace el giro
 		# para que la cabeza repose quieta en la almohada, algo ladeada y sin tensión.
@@ -3623,6 +3740,9 @@ func _update_arms(own: Dictionary, delta: float) -> void:
 	_fk(own, _pelvis_off)
 	var full := bool(Graphics.q()["physics_full"])
 	arm_clip = 0.0
+	if _crawl_w > 0.0:
+		_crawl_arms(own)
+		return
 	var gym := action == "workout" and not _clip_active and gym_style in GYM_EQUIPMENT and _reach_t <= 0.0 and _eat_t < 0.0
 	var gym_w := smoothstep(0.0, 1.0, _gym_w)
 	for side: String in ["l", "r"]:
@@ -3862,6 +3982,9 @@ func _measure_a_pose() -> void:
 # --- Piernas: pies apoyados (IK) y ciclo de paso -------------------------------------------
 
 func _update_legs(own: Dictionary) -> void:
+	if _crawl_w > 0.0:
+		_crawl_legs(own)
+		return
 	var r := run_amount
 	var gym_mode := gym_style if (action == "workout" and not _clip_active) else ""
 	var stance_w := 0.0

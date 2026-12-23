@@ -27,6 +27,8 @@ signal shop_buy(item_id: String, price: int)
 signal buy_wallpaper(wp_id: String, price: int)
 signal apply_wallpaper(wp_id: String)
 signal order_food(item_id: String, price: int)
+## Salir a la calle a por el pedido que ya está en la puerta.
+signal go_outside
 signal pc_coins(amount: int, msg: String)
 signal pc_game(game_id: String)
 signal plant_action(slot: int, op: String)
@@ -137,6 +139,12 @@ var _phone_overlay: Control
 var _phone_screen: String = "home"
 var _phone_clock_lbl: Label
 var _phone_coins_lbl: Label
+var _delivery_btn: Button
+var _delivery_here := false
+var _dialog: PanelContainer
+var _dialog_name: Label
+var _dialog_text: Label
+var _dialog_opts: VBoxContainer
 var _phone_frame: Panel
 var _phone_rim: Panel
 var _phone_wall: TextureRect
@@ -306,6 +314,7 @@ func _ready() -> void:
 	root.add_child(_phone_btn)
 	_phone_overlay = _build_phone_overlay()
 	root.add_child(_phone_overlay)
+	_build_street_ui()
 	_gym_vignette = _build_gym_vignette()
 	root.add_child(_gym_vignette)
 	tv_overlay = TvOverlay.new()
@@ -1697,7 +1706,10 @@ func update_state(sim: Biosim) -> void:
 ## Modos: main, food, bath, play, sleep, wardrobe, origin, intro, pc, tv, dance, gym, stargaze, sofa, busy.
 func set_mode(mode: String) -> void:
 	_mode = mode
-	var immersive := mode in ["pc", "tv", "slots", "dance", "gym", "stargaze", "sofa", "origin"]
+	var immersive := mode in ["pc", "tv", "slots", "dance", "gym", "stargaze", "sofa", "origin", "street"]
+	_delivery_btn.visible = _delivery_here and mode == "main"
+	if mode != "street":
+		hide_dialog()
 	action_bar.visible = mode == "main" or mode == "food"
 	room_bar.visible = mode == "main"
 	_nav_box.visible = action_bar.visible
@@ -2119,6 +2131,71 @@ func _build_phone_button(top_inset: float) -> Button:
 	b.pressed.connect(func() -> void: open_phone(true))
 	b.visible = false
 	return b
+
+
+## Aviso de que el repartidor está en la puerta y cuadro de diálogo de la calle.
+func _build_street_ui() -> void:
+	_delivery_btn = UiKit.chip("¡Llegó tu pedido! · Salir a la calle", true, func() -> void: go_outside.emit(), Color("fa0050"))
+	_delivery_btn.add_theme_font_size_override("font_size", 23)
+	_delivery_btn.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_delivery_btn.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_delivery_btn.custom_minimum_size = Vector2(460, 72)
+	_delivery_btn.visible = false
+	root.add_child(_delivery_btn)
+	_dialog = PanelContainer.new()
+	_dialog.add_theme_stylebox_override("panel", UiKit.glass(0.96, 30, 20))
+	_dialog.anchor_left = 0.0
+	_dialog.anchor_right = 1.0
+	_dialog.anchor_top = 1.0
+	_dialog.anchor_bottom = 1.0
+	_dialog.offset_left = 22
+	_dialog.offset_right = -22
+	_dialog.offset_top = -26
+	_dialog.offset_bottom = -26
+	_dialog.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_dialog.visible = false
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 12)
+	_dialog.add_child(vb)
+	_dialog_name = Label.new()
+	_dialog_name.add_theme_font_size_override("font_size", 24)
+	_dialog_name.add_theme_color_override("font_color", Color("fa0050"))
+	vb.add_child(_dialog_name)
+	_dialog_text = Label.new()
+	_dialog_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_dialog_text.add_theme_font_size_override("font_size", 26)
+	vb.add_child(_dialog_text)
+	_dialog_opts = VBoxContainer.new()
+	_dialog_opts.add_theme_constant_override("separation", 10)
+	vb.add_child(_dialog_opts)
+	root.add_child(_dialog)
+
+
+## Aviso flotante con el pedido en la puerta (solo se ve en la pantalla principal).
+func set_delivery_here(on: bool) -> void:
+	_delivery_here = on
+	_delivery_btn.visible = on and _mode == "main"
+
+
+## Frase de un personaje con sus respuestas; `picked` recibe el número de la elegida.
+func show_dialog(speaker: String, text: String, options: Array[String], picked: Callable) -> void:
+	_dialog_name.text = speaker
+	_dialog_text.text = text
+	UiKit.clear(_dialog_opts)
+	for i in options.size():
+		var idx := i
+		var b := UiKit.chip(options[i], i == 0, func() -> void:
+			Sfx.play("click_soft")
+			hide_dialog()
+			picked.call(idx), Color("fa0050"))
+		b.custom_minimum_size.y = maxf(66.0, _touch * 0.75)
+		b.add_theme_font_size_override("font_size", 23)
+		_dialog_opts.add_child(b)
+	_dialog.visible = true
+
+
+func hide_dialog() -> void:
+	_dialog.visible = false
 
 
 ## Celular tipo smartphone real: fondo de pantalla, barra de estado, rejilla de apps y dock.
@@ -2941,6 +3018,8 @@ func _apply_responsive_layout() -> void:
 		_phone_btn.offset_left = -m_right - ph
 		_phone_btn.offset_top = under_top
 		_phone_btn.offset_bottom = under_top + ph
+	if _delivery_btn:
+		_delivery_btn.offset_top = under_top + _touch + 14.0
 	# Cuartos y acciones: apilados en vertical; en horizontal comparten una sola fila.
 	_nav_box.vertical = not _landscape
 	_nav_box.add_theme_constant_override("separation", 12 if _landscape else 8)

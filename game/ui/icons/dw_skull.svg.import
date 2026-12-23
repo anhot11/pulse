@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://dxxb02yjgs42b"
-path="res://.godot/imported/diamond.svg-0c58bc58dbce05111caafc4925d115b0.ctex"
+uid="uid://cwjal3tt6irwr"
+path="res://.godot/imported/dw_skull.svg-68a675011588b79f338ea18ed11c3fc1.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://ui/icons/diamond.svg"
-dest_files=["res://.godot/imported/diamond.svg-0c58bc58dbce05111caafc4925d115b0.ctex"]
+source_file="res://ui/icons/dw_skull.svg"
+dest_files=["res://.godot/imported/dw_skull.svg-68a675011588b79f338ea18ed11c3fc1.ctex"]
 
 [params]
 

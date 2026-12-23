@@ -866,6 +866,7 @@ func _check_patio_and_living() -> void:
 	main.sim.coins = coins_before_slots
 	# El premio de prueba deja la diversión al máximo y taparía la subida del baile.
 	main.sim.needs["fun"] = minf(main.sim.get_need("fun"), 0.6)
+	await _check_street_dark_crawl()
 	# Modo Baile en la sala de la compu: oculta HUD principal, cambia estilos y sube diversión.
 	var fun0: float = main.sim.get_need("fun")
 	main.open_dance("pop")
@@ -882,6 +883,108 @@ func _check_patio_and_living() -> void:
 	main.close_immersive()
 	if main.mode != "main" or main.human.action != "":
 		_fail("al salir del baile no vuelve al modo normal")
+
+
+## Reparto en la calle, lista de la darkweb, TOR, apagados de pantalla y gateo.
+func _check_street_dark_crawl() -> void:
+	var coins0: int = main.sim.coins
+	var needs0: Dictionary = main.sim.needs.duplicate()
+	main.sim.coins = 100
+	main.sim.needs["hunger"] = 0.5
+	main._courier_talks = 1
+	main._on_phone_order("hotdog", 8)
+	await _until(func() -> bool: return main._delivery_here, 4.0)
+	await _wait(0.2)
+	if not main._delivery_here or not main.hud._delivery_btn.visible:
+		_fail("el repartidor no avisa de que ha llegado")
+	await _shot("03i_pedido_en_puerta")
+	main.go_outside()
+	await _until(func() -> bool: return main.hud._dialog.visible, 20.0)
+	await _wait(0.5)
+	if main.mode != "street" or main._street == null:
+		_fail("no sale a la calle a por el pedido (%s)" % main.mode)
+		return
+	await _shot("03i2_calle_repartidor")
+	(main.hud._dialog_opts.get_child(0) as Button).pressed.emit()
+	await _wait(0.2)
+	await _shot("03i3_calle_lista")
+	(main.hud._dialog_opts.get_child(0) as Button).pressed.emit()
+	await _wait(0.1)
+	(main.hud._dialog_opts.get_child(0) as Button).pressed.emit()
+	await _until(func() -> bool: return main.mode == "main" and not main.busy, 8.0)
+	if main.mode != "main" or main.settings.has("delivery") or not bool(main.settings.get("dark_list", false)):
+		_fail("tras recibir el pedido no vuelve a casa con la lista")
+	if main.sim.get_need("hunger") < 0.7:
+		_fail("el pedido a domicilio no quita el hambre")
+	await _wait(1.3)
+
+	# Notepad oscuro, TOR sin instalar, web incautada, ventanas emergentes y «eres un idiota».
+	main.open_pc()
+	var pc: PcOverlay = main.hud.pc_overlay
+	pc.set_installed_apps([])
+	pc._notes_tab = "dark"
+	pc._open_app("notepad")
+	await _wait(0.2)
+	await _shot("03j_sitios_oscuros")
+	pc.open_dark_site("market")
+	if pc._app != "not_installed":
+		_fail("sin TOR instalado no manda a la Store (%s)" % pc._app)
+	pc.set_installed_apps(["tor"])
+	pc.open_dark_site("market")
+	await _wait(0.2)
+	await _shot("03j2_tor_incautada")
+	pc.open_dark_site("laura")
+	await _wait(0.9)
+	if pc._popup_layer.get_child_count() < 1:
+		_fail("no salen ventanas emergentes en la darkweb")
+	await _shot("03j3_tor_popups")
+	pc.open_dark_site("idiot")
+	pc._start_hijack()
+	await _wait(1.6)
+	await _shot("03j4_tor_idiota")
+	await _until(func() -> bool: return main.mode == "main", 12.0)
+	if main.mode != "main":
+		_fail("la web del idiota no apaga la PC")
+
+	# Encendido y apagado animados.
+	PowerFx.skip = false
+	main.open_pc()
+	await _wait(1.0)
+	await _shot("03k_pc_arrancando")
+	await _until(func() -> bool: return not pc._power.busy(), 8.0)
+	pc.request_close()
+	await _until(func() -> bool: return main.mode == "main", 8.0)
+	if main.mode != "main":
+		_fail("Salir no apaga la PC")
+	main.open_tv()
+	await _until(func() -> bool: return not main.hud.tv_overlay._power.busy(), 5.0)
+	main.hud.tv_overlay.request_close()
+	await _until(func() -> bool: return main.mode == "main", 5.0)
+	if main.mode != "main":
+		_fail("Salir no apaga la TV")
+	PowerFx.skip = true
+
+	# Gatear manteniendo el suelo; al soltar se levanta.
+	main._place_in("living")
+	var x0: float = main.human.position.x
+	var vp: Vector2 = get_viewport().get_visible_rect().size
+	main._finger = Vector2(vp.x * 0.55, vp.y * 0.8)
+	main._finger_down = true
+	main._start_crawl(false)
+	await _wait(3.2)
+	_metrics["crawl"] = {"dx": snappedf(main.human.position.x - x0, 0.01), "head_y": snappedf(main.human.head_global_position().y, 0.01)}
+	if main.human.position.x - x0 < 0.3 or main.human.head_global_position().y > 0.95:
+		_fail("mantener el suelo no pone a gatear (%s)" % str(_metrics["crawl"]))
+	await _shot("03l_gateando")
+	main._finger_down = false
+	await _until(func() -> bool: return main.is_idle() and main.mode == "main", 12.0)
+	if main.human.is_crawling() or main.human.head_global_position().y < 1.2 or main.mode != "main":
+		_fail("al soltar no se levanta del suelo")
+	main._place_in("living")
+	main.settings.erase("dark_list")
+	main._courier_talks = -1
+	main.sim.coins = coins0
+	main.sim.needs = needs0
 
 
 func _quest_claimed(qid: String) -> bool:

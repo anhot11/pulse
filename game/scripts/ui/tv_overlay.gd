@@ -91,6 +91,7 @@ const FIT_EX_DUR := 18.0
 const CARTOON_SCENE_DUR := 20.0
 const MUSIC_TRACK_DUR := 24.0
 
+var _power: PowerFx
 var _idx := 0
 var _mat: ShaderMaterial
 ## Rectángulo de la pantalla: su proporción alimenta el uniform `aspect` del shader
@@ -288,6 +289,8 @@ func _ready() -> void:
 	visible = false
 	_apply(true)
 	_update_aspect.call_deferred()
+	_power = PowerFx.new()
+	_screen_rect.get_parent().add_child(_power)
 
 
 func _exit_tree() -> void:
@@ -295,8 +298,15 @@ func _exit_tree() -> void:
 
 
 func _on_exit_pressed() -> void:
+	request_close()
+
+
+## Se apaga la imagen y después se levanta del sofá.
+func request_close() -> void:
+	if _power.busy():
+		return
 	_call_tv_music(false)
-	closed.emit()
+	_power.turn_off(false, func() -> void: closed.emit())
 
 
 func _on_visibility_changed() -> void:
@@ -307,6 +317,8 @@ func _on_visibility_changed() -> void:
 		_sync_music()
 	else:
 		_call_tv_music(false)
+		if _power:
+			_power.cancel()
 
 
 func _process(delta: float) -> void:
@@ -329,6 +341,7 @@ func open() -> void:
 	_sync_weather_from_hud()
 	_apply(true)
 	_zap()
+	_power.turn_on(false)
 	_sync_music()
 	# Al hacerse visible el layout se recalcula: se fija ya y otra vez tras el layout.
 	_update_aspect()

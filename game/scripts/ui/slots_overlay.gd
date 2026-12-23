@@ -165,13 +165,13 @@ func _ready() -> void:
 			"name": "Noche",
 			"accent": Color("c84ea4"),
 			"syms": [
-				{"id": "7", "tex": TEX_7, "mult": 16, "name": "7"},
-				{"id": "cash", "tex": Catalog.icon("cash"), "mult": 9, "name": "Billetes", "smooth": true},
+				{"id": "7", "tex": Catalog.icon("slot_seven"), "mult": 16, "name": "7", "smooth": true},
+				{"id": "cash", "tex": Catalog.icon("slot_cash"), "mult": 9, "name": "Billetes", "smooth": true},
 				{"id": "heels", "tex": TEX_HEELS, "mult": 7, "name": "Tacones", "smooth": true},
-				{"id": "diamond", "tex": Catalog.icon("diamond"), "mult": 13, "name": "Diamante", "smooth": true, "perk": "vip"},
-				{"id": "cocktail", "tex": Catalog.icon("cocktail"), "mult": 5, "name": "Cóctel", "smooth": true, "perk": "drink"},
-				{"id": "moon", "tex": Catalog.icon("moon"), "mult": 5, "name": "Luna", "smooth": true, "perk": "dj"},
-				{"id": "cherry", "tex": TEX_CHERRY, "mult": 4, "name": "Cerezas"},
+				{"id": "diamond", "tex": load("res://assets/ui/slots/sym3d_diamond.png"), "mult": 13, "name": "Diamante", "smooth": true, "perk": "vip"},
+				{"id": "cocktail", "tex": load("res://assets/ui/slots/sym3d_wine.png"), "mult": 5, "name": "Copa de vino", "smooth": true, "perk": "drink"},
+				{"id": "moon", "tex": load("res://assets/ui/slots/sym3d_moon.png"), "mult": 5, "name": "Luna", "smooth": true, "perk": "dj"},
+				{"id": "cherry", "tex": load("res://assets/ui/slots/sym3d_cherry.png"), "mult": 4, "name": "Cerezas", "smooth": true},
 				{"id": "panty", "tex": Catalog.icon("underwear"), "mult": 6, "name": "Panty", "smooth": true},
 			],
 		},
@@ -543,7 +543,7 @@ func show_paytable(on: bool) -> void:
 	if _pack == "night":
 		_pay_rule.text += "\nDe 22:00 a 05:00 los tríos pagan x2, y x3 de 00:00 a 03:00" \
 				+ "\nHappy Hour: todo x2 durante %d s · 3 Billetes: lluvia de billetes" % int(HAPPY_TIME) \
-				+ "\n3 Cócteles: bebida de la casa · 3 Diamantes: sala VIP · 3 Lunas: sesión de DJ"
+				+ "\n3 Copas: bebida de la casa · 3 Diamantes: sala VIP · 3 Lunas: sesión de DJ"
 	UiKit.clear(_pay_body)
 	for pk: String in ["day", "night"]:
 		var pd: Dictionary = _packs[pk]

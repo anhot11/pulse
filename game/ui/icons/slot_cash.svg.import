@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://l2ewkeppmw2x"
-path="res://.godot/imported/cocktail.svg-42a8edd455373e477d72d1b90cbd9617.ctex"
+uid="uid://dythveur86aai"
+path="res://.godot/imported/slot_cash.svg-ec7ac16f0d626d818ab6fc15614127cf.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://ui/icons/cocktail.svg"
-dest_files=["res://.godot/imported/cocktail.svg-42a8edd455373e477d72d1b90cbd9617.ctex"]
+source_file="res://ui/icons/slot_cash.svg"
+dest_files=["res://.godot/imported/slot_cash.svg-ec7ac16f0d626d818ab6fc15614127cf.ctex"]
 
 [params]
 

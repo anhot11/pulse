@@ -14,6 +14,8 @@ signal launch_game(game_id: String)
 signal earned_coins(amount: int, msg: String)
 signal app_installed(app_id: String)
 signal closed
+## Una web de la darkweb apagó la PC a la fuerza.
+signal crashed
 
 const XP_BLUE := Color("0054e3")
 const XP_BLUE_LIGHT := Color("3b84f0")
@@ -36,6 +38,7 @@ const APPS := [
 	{"id": "antivirus", "name": "Antivirus", "xp_icon": "antivirus", "icon": "bolt", "downloadable": true, "store_id": "antivirus"},
 	{"id": "videos", "name": "Media Player", "xp_icon": "media", "icon": "moon", "downloadable": true, "store_id": "media"},
 	{"id": "slots", "name": "Tragaperras", "xp_icon": "slots", "icon": "star", "downloadable": true, "store_id": "slots"},
+	{"id": "tor", "name": "TOR", "xp_icon": "tor", "icon": "star", "downloadable": true, "store_id": "tor"},
 ]
 
 const STORE_APPS := [
@@ -90,6 +93,19 @@ const STORE_APPS := [
 		"accent": Color("d97706"),
 		"desc": "Minijuego clásico de 3 rodillos con temas Día y Noche dentro del navegador.",
 		"country_key": "slots",
+	},
+	{
+		"id": "tor",
+		"open_id": "tor",
+		"name": "TOR Browser",
+		"publisher": "Una cebolla",
+		"size": "61 MB",
+		"rating": "4.2 ★",
+		"xp_icon": "tor",
+		"icon": "star",
+		"accent": Color("7d4698"),
+		"desc": "Navegador lento con VPN y muchas capas. Para webs que no salen en Internet XP.",
+		"country_key": "browser",
 	},
 ]
 
@@ -250,6 +266,16 @@ var _av_status_lbl: Label
 var _av_count_lbl: Label
 var _av_path_lbl: Label
 var _av_scan_btn: Button
+
+var _power: PowerFx
+var _popup_layer: Control
+var _tor: TorBrowser
+var _tor_ready := false  # VPN y protecciones ya activas en esta sesión
+var _dark_list := false  # el repartidor pasó la lista de sitios oscuros
+var _notes_tab := "fav"
+var _user_name := "tú"
+var _hijack_t := -1.0
+var _hijack_layer: Control
 
 var _reflex_score := 0
 var _reflex_best := 0
@@ -485,6 +511,11 @@ func _ready() -> void:
 	_outage_banner.visible = false
 	screen.add_child(_outage_banner)
 
+	_popup_layer = Control.new()
+	_popup_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	screen.add_child(_popup_layer)
+	_popup_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
 	# Barra de tareas azul Luna Blue + botón verde "Inicio" + reloj + "Salir".
 	var bar := PanelContainer.new()
 	var barsb := StyleBoxFlat.new()
@@ -550,16 +581,29 @@ func _ready() -> void:
 	off.add_theme_stylebox_override("hover", osb)
 	off.add_theme_color_override("font_color", Color.WHITE)
 	off.add_theme_font_size_override("font_size", 18)
-	off.pressed.connect(func() -> void:
-		stop_track()
-		stop_games()
-		closed.emit())
+	off.pressed.connect(request_close)
 	brow.add_child(off)
 	bar.add_child(brow)
 	outer.add_child(bar)
 
+	_power = PowerFx.new()
+	add_child(_power)
+	visibility_changed.connect(func() -> void:
+		if not visible:
+			_end_hijack()
+			_clear_popups()
+			_power.cancel())
 	_refresh_desktop_apps()
 	visible = false
+
+
+## Salir: se despide, se apaga el monitor y entonces se cierra.
+func request_close() -> void:
+	if _power.busy():
+		return
+	stop_track()
+	stop_games()
+	_power.turn_off(true, func() -> void: closed.emit())
 
 
 func open(coins: int, owned: Array, wp_owned: Array = ["bliss_xp"], wp_active := "bliss_xp", health_data: Dictionary = {}, state: Dictionary = {}) -> void:
@@ -586,10 +630,15 @@ func open(coins: int, owned: Array, wp_owned: Array = ["bliss_xp"], wp_active :=
 	_window.visible = false
 	_desktop.visible = true
 	_refresh_desktop_apps()
+	_dark_list = bool(state.get("dark_list", false))
+	_user_name = str(state.get("user_name", "tú"))
+	_notes_tab = "fav"
+	_tor_ready = false
 	_refresh_tray()
 	_task_reset()
 	visible = true
-	Sfx.play("xp_startup", -3.0)
+	_power.instant = bool(state.get("resume", false))
+	_power.turn_on(true, func() -> void: Sfx.play("xp_startup", -3.0))
 
 
 func set_country(country_id: String) -> void:
@@ -639,7 +688,7 @@ static func _app_country_key(aid: String) -> String:
 			return "wallpapers"
 		"videos", "media":
 			return "media"
-		"autos", "proveedor", "seized":
+		"autos", "proveedor", "seized", "tor":
 			return "browser"
 		"celulares", "tienda":
 			return "shop"
@@ -796,6 +845,9 @@ func _load_wallpaper_tex(wp_id: String) -> Texture2D:
 
 
 func stop_games() -> void:
+	_clear_popups()
+	if _tor != null and is_instance_valid(_tor):
+		_tor.stop()
 	_stop_brick()
 	_stop_antivirus_scan()
 	_stop_store_install()
@@ -1012,6 +1064,8 @@ func _fill_app() -> void:
 			_render_browser_page("salud")
 		"slots":
 			_render_browser_page("casino")
+		"tor":
+			_fill_tor("")
 		"browser":
 			_render_browser_page(_browser_site)
 		_:
@@ -1436,6 +1490,21 @@ func _fill_notepad() -> void:
 	menu.add_child(ml)
 	_win_body.add_child(menu)
 
+	if _dark_list:
+		var tabs := UiKit.grid(2)
+		for tab: Array in [["fav", "favoritos.txt", XP_BLUE], ["dark", "sitios oscuros", Color("111318")]]:
+			var tid := str(tab[0])
+			var tb := UiKit.chip(str(tab[1]), _notes_tab == tid, func() -> void:
+				_notes_tab = tid
+				Sfx.play("click_soft")
+				_fill_app(), tab[2] as Color)
+			tb.add_theme_font_size_override("font_size", 17)
+			tabs.add_child(tb)
+		_win_body.add_child(tabs)
+		if _notes_tab == "dark":
+			_fill_notepad_dark()
+			return
+
 	var sheet := PanelContainer.new()
 	var ssb := StyleBoxFlat.new()
 	ssb.bg_color = Color.WHITE
@@ -1508,6 +1577,210 @@ func _fill_notepad() -> void:
 
 	sheet.add_child(vb)
 	_win_body.add_child(sheet)
+
+
+## La lista del repartidor: hoja negra, nombre de cada sitio y su dirección cifrada debajo.
+func _fill_notepad_dark() -> void:
+	var vb := _black_sheet()
+	vb.add_child(TorBrowser._label("=== SITIOS OSCUROS ===", 20, Color("ef4444")))
+	vb.add_child(TorBrowser._label("Solo abren con TOR. Yo no te he dado esto.", 15, Color("9ca3af")))
+	for s: Dictionary in TorBrowser.SITES:
+		var sid := str(s["id"])
+		vb.add_child(TorBrowser.link_row(s, func() -> void: open_dark_site(sid)))
+
+
+func _black_sheet() -> VBoxContainer:
+	var sheet := PanelContainer.new()
+	sheet.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color.BLACK
+	sb.border_color = Color("374151")
+	sb.set_border_width_all(2)
+	sb.set_content_margin_all(12)
+	sheet.add_theme_stylebox_override("panel", sb)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 8)
+	sheet.add_child(vb)
+	_win_body.add_child(sheet)
+	return vb
+
+
+# --- TOR y darkweb (ficción) ----------------------------------------------------------
+
+## Abre un sitio oscuro en TOR; sin la app instalada, manda a descargarla a la Store.
+func open_dark_site(site_id: String) -> void:
+	if not _is_app_installed("tor"):
+		_on_desktop_app_pressed("tor")
+		return
+	stop_games()
+	_app = "tor"
+	_desktop.visible = false
+	_window.visible = true
+	UiKit.clear(_win_body)
+	_win_title.text = "TOR Browser"
+	_fill_tor(site_id)
+
+
+func _fill_tor(site_id: String) -> void:
+	var vb := _black_sheet()
+	_tor = TorBrowser.new()
+	_tor.ready_once = _tor_ready
+	_tor.has_list = _dark_list
+	_tor.user_name = _user_name
+	_tor.popup.connect(_show_popup)
+	_tor.hijack.connect(_start_hijack)
+	var t := _tor
+	t.tree_exiting.connect(func() -> void: _tor_ready = _tor_ready or t.ready_once)
+	vb.add_child(_tor)
+	_tor.go(site_id, PowerFx.skip)
+
+
+## Ventanas emergentes de broma: se cierran con la X y algunas llaman a otra.
+const POPUPS := {
+	"laura": {"title": "¡NUEVO MENSAJE!", "text": "LAURA está a 4 km de tu casa y quiere conocerte.", "btn": "Chatear", "col": "db2777"},
+	"laura2": {"title": "Laura (3 km)", "text": "Hola guapo, ¿tienes seguro de hogar?", "btn": "Ver oferta", "col": "db2777"},
+	"laura3": {"title": "Laura (en tu puerta)", "text": "Es broma. Soy un programa de 1998. ¿Seguro que no quieres el seguro?", "btn": "Que no", "col": "db2777"},
+	"visitor": {"title": "¡¡FELICIDADES!!", "text": "Eres el visitante 1.000.000. Has ganado un abrazo (no reembolsable).", "btn": "Reclamar", "col": "d97706"},
+	"virus": {"title": "ALERTA", "text": "Tu PC tiene 37 virus. Uno de ellos dice que le caes bien.", "btn": "Saludar", "col": "b91c1c"},
+	"idiot": {"title": "ja ja ja", "text": "¡ERES UN IDIOTA!   : )", "btn": "Cerrar (no)", "col": "111827"},
+}
+
+
+func _show_popup(kind: String) -> void:
+	if not visible or not POPUPS.has(kind) or _popup_layer.get_child_count() >= 9:
+		return
+	var info: Dictionary = POPUPS[kind]
+	var txt := str(info["text"])
+	if kind == "virus" and _is_app_installed("antivirus"):
+		txt = "Pulse Antivirus ha bloqueado 37 virus. El simpático se queda."
+	var card := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = XP_FACE
+	sb.border_color = Color(str(info["col"]))
+	sb.set_border_width_all(4)
+	sb.set_corner_radius_all(8)
+	sb.set_content_margin_all(10)
+	sb.shadow_color = Color(0, 0, 0, 0.5)
+	sb.shadow_size = 10
+	card.add_theme_stylebox_override("panel", sb)
+	card.custom_minimum_size.x = 340
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 8)
+	card.add_child(vb)
+	var head := HBoxContainer.new()
+	var tl := Label.new()
+	tl.text = str(info["title"])
+	tl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tl.add_theme_font_size_override("font_size", 19)
+	tl.add_theme_color_override("font_color", Color(str(info["col"])))
+	head.add_child(tl)
+	var x := UiKit.chip("X", true, card.queue_free, Color("d8412f"))
+	x.size_flags_horizontal = Control.SIZE_SHRINK_END
+	x.custom_minimum_size = Vector2(56, 48)
+	head.add_child(x)
+	vb.add_child(head)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	if kind.begins_with("laura") or kind == "idiot":
+		var face := Control.new()
+		face.custom_minimum_size = Vector2(84, 84)
+		face.draw.connect(func() -> void: _draw_face(face, kind == "idiot"))
+		row.add_child(face)
+	var bl := Label.new()
+	bl.text = txt
+	bl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bl.add_theme_font_size_override("font_size", 18)
+	bl.add_theme_color_override("font_color", Color("1f2937"))
+	row.add_child(bl)
+	vb.add_child(row)
+	var ok := UiKit.chip(str(info["btn"]), true, func() -> void:
+		Sfx.play("click_soft")
+		if kind == "idiot":
+			return
+		card.queue_free(), Color(str(info["col"])))
+	ok.custom_minimum_size.y = 48
+	vb.add_child(ok)
+	_popup_layer.add_child(card)
+	var room := _popup_layer.size - Vector2(350.0, 210.0)
+	card.position = Vector2(randf_range(6.0, maxf(8.0, room.x)), randf_range(6.0, maxf(8.0, room.y)))
+	Sfx.play("click", -4.0, 0.8)
+
+
+## Caras de dibujo: Laura (melena y sonrisa) y el emoticono burlón.
+func _draw_face(c: Control, mock: bool) -> void:
+	var m := c.size * 0.5
+	if mock:
+		c.draw_circle(m, 36.0, Color("111827"))
+		c.draw_circle(m, 32.0, Color.WHITE)
+	else:
+		c.draw_circle(m, 40.0, Color("f9a8d4"))
+		c.draw_circle(m + Vector2(0, -3), 29.0, Color("7c2d12"))
+		c.draw_rect(Rect2(m.x - 29.0, m.y - 3.0, 58.0, 30.0), Color("7c2d12"))
+		c.draw_circle(m + Vector2(0, 3), 21.0, Color("fcd9bd"))
+	for s: float in [-1.0, 1.0]:
+		c.draw_circle(m + Vector2(8.5 * s, -2.0), 3.4, Color("111827"))
+	c.draw_arc(m + Vector2(0, 3), 11.0, 0.25, PI - 0.25, 14, Color("111827"), 3.0, true)
+
+
+func _clear_popups() -> void:
+	if _popup_layer:
+		UiKit.clear(_popup_layer)
+
+
+const HIJACK_TIME := 4.6
+
+## «Eres un idiota»: la web llena la pantalla, se multiplica en ventanas y apaga la PC.
+func _start_hijack() -> void:
+	if _hijack_t >= 0.0:
+		return
+	if _tor != null and is_instance_valid(_tor):
+		_tor.stop()
+	_hijack_t = 0.0
+	_hijack_layer = Control.new()
+	_hijack_layer.mouse_filter = Control.MOUSE_FILTER_STOP
+	_hijack_layer.draw.connect(_draw_hijack)
+	_screen.add_child(_hijack_layer)
+	_screen.move_child(_hijack_layer, _popup_layer.get_index())
+	_hijack_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	set_process(true)
+
+
+func _end_hijack() -> void:
+	_hijack_t = -1.0
+	if _hijack_layer != null and is_instance_valid(_hijack_layer):
+		_hijack_layer.queue_free()
+	_hijack_layer = null
+
+
+func _process(delta: float) -> void:
+	if _hijack_t < 0.0:
+		return
+	var before := _hijack_t
+	_hijack_t += minf(delta, 0.1)
+	_hijack_layer.queue_redraw()
+	if floorf(_hijack_t / 0.5) != floorf(before / 0.5):
+		_show_popup("idiot")
+		Sfx.giggle("m" if int(_hijack_t / 0.5) % 2 == 0 else "f")
+	if _hijack_t >= HIJACK_TIME:
+		_hijack_t = -1.0
+		_power.turn_off(false, func() -> void: crashed.emit())
+
+
+## Alterna blanco y negro despacio (un cambio cada 0,8 s) para no molestar con destellos.
+func _draw_hijack() -> void:
+	var sz := _hijack_layer.size
+	var dark := int(maxf(_hijack_t, 0.0) / 0.8) % 2 == 0
+	var bg := Color.BLACK if dark else Color.WHITE
+	var ink := Color.WHITE if dark else Color.BLACK
+	_hijack_layer.draw_rect(Rect2(Vector2.ZERO, sz), bg)
+	for i in 3:
+		var m := Vector2(sz.x * (0.2 + 0.3 * float(i)), sz.y * 0.36)
+		_hijack_layer.draw_circle(m, 52.0, ink)
+		for s: float in [-1.0, 1.0]:
+			_hijack_layer.draw_circle(m + Vector2(17.0 * s, -10.0), 7.0, bg)
+		_hijack_layer.draw_arc(m + Vector2(0, 4), 26.0, 0.2, PI - 0.2, 18, bg, 7.0, true)
+	_hijack_layer.draw_string(UiKit.font(), Vector2(0.0, sz.y * 0.72), "¡ERES UN IDIOTA!", HORIZONTAL_ALIGNMENT_CENTER, sz.x, 52, ink)
 
 
 # --- Media Player ---------------------------------------------------------------------

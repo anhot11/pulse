@@ -19,6 +19,8 @@ const SHOTS := {
 	"hospital": {"pos": Vector3(0.1, 1.25, 2.55), "look": Vector3(0.05, 0.85, 0.1), "fov": 42.0},
 	# Gym exterior del patio (relativo al centro del patio).
 	"gym": {"pos": Vector3(1.48, 1.32, 3.25), "look": Vector3(1.48, 0.96, 0.45), "fov": 42.0},
+	# La calle: cliente y repartidor delante de la puerta (relativo a la calle).
+	"street": {"pos": Vector3(0.25, 1.4, 4.1), "look": Vector3(0.12, 1.0, 0.0), "fov": 40.0},
 	# Mirar estrellas acostado en la manta del patio (plano contrapicado al cielo).
 	"stargaze": {"pos": Vector3(-0.6, 0.65, 2.45), "look": Vector3(-0.15, 3.25, -2.0), "fov": 60.0},
 }
@@ -34,7 +36,7 @@ var _sway_t := 0.0
 ## Amplitud actual del balanceo de "cámara en mano" (se funde al cambiar de plano).
 var _sway_k := 1.0
 ## Planos fijos (sentada, dormida, hospital): la cámara queda casi quieta.
-const STILL_SHOTS := {"pc_sit": 0.06, "tv_sit": 0.06, "sleep": 0.05, "hospital": 0.08, "bed": 0.12, "stargaze": 0.15}
+const STILL_SHOTS := {"pc_sit": 0.06, "tv_sit": 0.06, "sleep": 0.05, "hospital": 0.08, "bed": 0.12, "stargaze": 0.15, "crawl": 0.4}
 ## Paso máximo del muelle: un pico de fotograma en Android no dispara ni pasa de largo.
 const MAX_DT := 0.05
 ## Los planos se definen relativos al cuarto; la cámara sigue este X (suavizado).
