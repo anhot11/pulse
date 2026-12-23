@@ -1,0 +1,6 @@
+{
+  "ntfy_base": "https://ntfy.sh",
+  "ntfy_topic": "REEMPLAZAR_POR_TU_TOPIC",
+  "relay_secret": "REEMPLAZAR_POR_HEX_DE_64_CARACTERES",
+  "api_token": "REEMPLAZAR_POR_TU_API_TOKEN"
+}

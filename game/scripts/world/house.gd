@@ -2933,6 +2933,7 @@ func _build_patio_fireflies(cx: float) -> void:
 func _build_patio_gym(gx: float) -> void:
 	_gym_root = Node3D.new()
 	_gym_root.name = "PatioGym"
+	_gym_root.visible = _gym_unlocked
 	add_child(_gym_root)
 	var steel := _mat(Color("343b45"), 0.28, 0.82)
 	var chrome := _mat(Color("cfd6de"), 0.2, 0.9)
@@ -3580,11 +3581,20 @@ func gym_hit(origin: Vector3, dir: Vector3) -> bool:
 	if _gym_root == null or not _gym_root.visible or dir.length_squared() < 1e-8:
 		return false
 	var gx := room_x("patio") + 1.56
-	var box := AABB(Vector3(gx - 0.80, 0.0, -0.72), Vector3(1.80, 2.20, 2.15))
+	var box := AABB(Vector3(gx - 0.72, 0.0, -0.62), Vector3(1.50, 2.12, 1.87))
 	return box.intersects_ray(origin, dir) != null
 
 
-## Detecta toque/clic sobre la pelota del patio (con margen cómodo para móvil).
+## Detecta toque/clic sobre la manta rosa para mirar estrellas del Patio.
+func stargaze_hit(origin: Vector3, dir: Vector3) -> bool:
+	if dir.length_squared() < 1e-8:
+		return false
+	var bx := room_x("patio") - 0.85
+	var box := AABB(Vector3(bx - 0.58, 0.0, 0.05), Vector3(1.16, 0.14, 1.60))
+	return box.intersects_ray(origin, dir) != null
+
+
+## Detecta toque/clic sobre la pelota del patio (ajustada al radio real de 0.14 m).
 func patio_ball_hit(origin: Vector3, dir: Vector3) -> bool:
 	if patio_ball == null or not patio_ball.visible or dir.length_squared() < 1e-8:
 		return false
@@ -3594,22 +3604,36 @@ func patio_ball_hit(origin: Vector3, dir: Vector3) -> bool:
 	var t := to_c.dot(d)
 	if t < 0.0:
 		return false
-	return (origin + d * t).distance_to(c) < 0.30
+	return (origin + d * t).distance_to(c) < 0.19
 
 
 ## Raycast rápido en el Patio para detectar si el usuario tocó una maceta (0..2).
 func planter_hit(origin: Vector3, dir: Vector3) -> int:
+	if dir.length_squared() < 1e-8:
+		return -1
 	var cx := room_x("patio")
 	var plane := Plane(Vector3.BACK, PLANTER_Z)
 	var hit: Variant = plane.intersects_ray(origin, dir)
 	if hit == null:
 		return -1
 	var p: Vector3 = hit
-	if p.y < 0.0 or p.y > 0.85:
+	if p.y < 0.0:
 		return -1
 	var best := -1
-	var best_d := 0.30
+	var best_d := 0.21
 	for idx in PLANTER_XS.size():
+		var has_plant := false
+		if idx < _planters.size():
+			for ch in _planters[idx].get_children():
+				if ch.is_queued_for_deletion():
+					continue
+				if ch is Node3D and not (ch as Node3D).visible:
+					continue
+				has_plant = true
+				break
+		var max_y := 0.56 if has_plant else 0.38
+		if p.y > max_y:
+			continue
 		var px: float = cx + float(PLANTER_XS[idx])
 		var d := absf(p.x - px)
 		if d < best_d:

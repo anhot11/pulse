@@ -28,9 +28,12 @@ const WELCOME_MIN_S := 60.0
 const MANUAL_WALK_SPEED := 1.25
 const MANUAL_RUN_SPEED := 2.35
 const HOLD_RUN_DELAY := 0.35
+const EDGE_START_DELAY := 0.28
 const EDGE_HOLD_STOP_DELAY := 0.25
 const EDGE_LEFT_FRAC := 0.16
 const EDGE_RIGHT_FRAC := 0.84
+const DEFAULT_INSTALLED_APPS := ["store", "browser", "notepad", "shop", "news", "games", "health"]
+const STORE_OPTIONAL_APPS := ["wallpaper", "antivirus", "media", "slots"]
 const MILESTONES: Array[Dictionary] = [
 	{"id": "work_pc", "title": "Trabajar o usar la PC", "reward": 15},
 	{"id": "cook_meal", "title": "Cocinar o comer en casa", "reward": 15},
@@ -174,6 +177,8 @@ var _nav_hold_dir := 0
 var _nav_hold_source := ""  # "", "arrow", "edge"
 var _nav_hold_t := 0.0
 var _nav_running := false
+var _edge_pending_dir := 0
+var _edge_pending_t := 0.0
 var _footstep_connected := false
 
 signal _walked
@@ -248,6 +253,7 @@ func _boot() -> void:
 		(settings["wallpapers_owned"] as Array).append("bliss_xp")
 	if str(settings.get("wallpaper", "")) == "":
 		settings["wallpaper"] = "bliss_xp"
+	settings["installed_apps"] = _installed_apps()
 	_advance_plants_to_now(false)
 	_migrate_mh_default()
 	var saved_sim: Dictionary = data.get("sim", {}) if data.get("sim", null) is Dictionary else {}
@@ -326,6 +332,8 @@ func _boot() -> void:
 	hud.plant_action.connect(on_plant_action)
 	if hud.pc_overlay != null and hud.pc_overlay.has_signal("decor_action"):
 		hud.pc_overlay.connect("decor_action", _on_pc_decor_action)
+	if hud.pc_overlay != null and hud.pc_overlay.has_signal("app_installed"):
+		hud.pc_overlay.connect("app_installed", _on_pc_app_installed)
 	hud.set_plant_states(plants)
 	_sync_gym_unlock()
 	_sync_phone_unlock()
@@ -1285,6 +1293,8 @@ func _cancel_manual_nav() -> void:
 	_nav_hold_dir = 0
 	_nav_hold_source = ""
 	_nav_hold_t = 0.0
+	_edge_pending_dir = 0
+	_edge_pending_t = 0.0
 	_set_running(false)
 
 
@@ -1311,6 +1321,8 @@ func _next_nav_room_x(dir: int) -> float:
 func _start_continuous_nav(dir: int, source: String) -> void:
 	if busy or mode != "main" or dir == 0:
 		return
+	_edge_pending_dir = 0
+	_edge_pending_t = 0.0
 	var target_x: float = _next_nav_room_x(dir)
 	var min_x: float = House.room_x("bath")
 	var max_x: float = House.room_x("patio")
@@ -1337,14 +1349,12 @@ func _start_edge_walk(dir: int) -> void:
 func _stop_edge_walk() -> void:
 	if _nav_hold_source != "edge":
 		return
-	var held_t: float = _nav_hold_t
 	_nav_hold_dir = 0
 	_nav_hold_source = ""
 	_nav_hold_t = 0.0
 	_set_running(false)
-	# Pulsación rápida: termina de caminar al centro del cuarto vecino.
-	# Pulsación mantenida: se frena suavemente donde soltó el jugador.
-	if held_t >= EDGE_HOLD_STOP_DELAY and _nav_active and human.is_walking():
+	# Solo se camina mientras se mantiene el borde; al soltar frena justo donde está.
+	if _nav_active and human.is_walking():
 		var stop_x: float = clampf(human.position.x, House.room_x("bath"), House.room_x("patio"))
 		_nav_target_x = stop_x
 		human.walk_to(Vector3(stop_x, 0.0, 0.0), 0.0)
@@ -1370,9 +1380,20 @@ func _on_room_hold(dir: int) -> void:
 
 func _update_manual_nav(delta: float) -> void:
 	if mode != "main":
-		if _nav_active or _nav_running or _nav_hold_dir != 0:
+		if _nav_active or _nav_running or _nav_hold_dir != 0 or _edge_pending_dir != 0:
 			_cancel_manual_nav()
 		return
+	if _edge_pending_dir != 0:
+		if busy:
+			_edge_pending_dir = 0
+			_edge_pending_t = 0.0
+		else:
+			_edge_pending_t += delta
+			if _edge_pending_t >= EDGE_START_DELAY:
+				var pdir := _edge_pending_dir
+				_edge_pending_dir = 0
+				_edge_pending_t = 0.0
+				_start_edge_walk(pdir)
 	if _nav_hold_dir != 0:
 		_nav_hold_t += delta
 		if _nav_hold_t > HOLD_RUN_DELAY and not _nav_running:
@@ -1485,6 +1506,8 @@ func step_room(dir: int) -> void:
 	_nav_hold_dir = 0
 	_nav_hold_source = ""
 	_nav_hold_t = 0.0
+	_edge_pending_dir = 0
+	_edge_pending_t = 0.0
 	_set_running(false)
 	_nav_active = true
 	_nav_target_x = target_x
@@ -1845,6 +1868,7 @@ func open_pc() -> void:
 	hud.pc_overlay.open(sim.coins, owned_items, _wallpapers_owned(), _active_wallpaper(), build_health_data(), {
 		"owned_decor": owned_decor.duplicate(),
 		"placed_decor": placed_decor.duplicate(),
+		"installed_apps": _installed_apps(),
 	})
 	_award_skill_xp("work", 2.0)
 	_complete_milestone("work_pc")
@@ -2213,11 +2237,58 @@ func is_gym_unlocked() -> bool:
 	return ("gym_pass" in owned_items) or bool(settings.get("gym_unlocked", false))
 
 
-func has_phone() -> bool:
-	if "celular_pulse" in owned_items:
+func _is_phone_item(item_id: String) -> bool:
+	if item_id in ["celular_pulse", "tel_pulse_lite", "tel_pulse_pro"]:
 		return true
+	for it: Dictionary in Catalog.SHOP_ITEMS:
+		if str(it.get("id", "")) == item_id and str(it.get("category", "")) == "telefono":
+			return true
+	return false
+
+
+func has_phone() -> bool:
+	var phone_ids: Array[String] = ["celular_pulse", "tel_pulse_lite", "tel_pulse_pro"]
+	for it: Dictionary in Catalog.SHOP_ITEMS:
+		if str(it.get("category", "")) == "telefono":
+			var pid := str(it.get("id", ""))
+			if pid != "" and pid not in phone_ids:
+				phone_ids.append(pid)
 	var saved_owned: Variant = settings.get("owned", [])
-	return (saved_owned is Array) and ("celular_pulse" in (saved_owned as Array))
+	var saved_arr: Array = (saved_owned as Array) if saved_owned is Array else []
+	for pid: String in phone_ids:
+		if pid in owned_items or pid in saved_arr:
+			return true
+	return false
+
+
+func _installed_apps() -> Array[String]:
+	var out: Array[String] = []
+	for def_id: String in DEFAULT_INSTALLED_APPS:
+		if def_id not in out:
+			out.append(def_id)
+	var raw: Variant = settings.get("installed_apps", [])
+	if raw is Array:
+		for item: Variant in (raw as Array):
+			var aid := str(item)
+			if aid != "" and aid not in out:
+				out.append(aid)
+	if _wallpapers_owned().size() > 1 and "wallpaper" not in out:
+		out.append("wallpaper")
+	return out
+
+
+func _on_pc_app_installed(app_id: String) -> void:
+	var aid := app_id.strip_edges()
+	if aid == "":
+		return
+	var apps: Array[String] = _installed_apps()
+	if aid not in apps:
+		apps.append(aid)
+	settings["installed_apps"] = apps
+	Sfx.play("coin", -3.0, 1.15)
+	if hud:
+		hud.say("¡App instalada!", 1.4)
+	save()
 
 
 func _sync_gym_unlock() -> void:
@@ -2263,6 +2334,7 @@ func _on_buy_wallpaper(wp_id: String, price: int) -> void:
 	owned_wp.append(wp_id)
 	settings["wallpapers_owned"] = owned_wp
 	settings["wallpaper"] = wp_id
+	settings["installed_apps"] = _installed_apps()
 	sim.add("fun", 0.03)
 	hud.pc_overlay.update_wallet(sim.coins, owned_items)
 	hud.pc_overlay.set_wallpapers_state(owned_wp, wp_id)
@@ -2343,9 +2415,9 @@ func buy_shop_item(item_id: String, price: int) -> void:
 		_sync_gym_unlock()
 		hud.say("¡Gym del patio desbloqueado!", 1.8)
 		_complete_milestone("buy_gym")
-	elif item_id == "celular_pulse":
+	elif _is_phone_item(item_id):
 		_sync_phone_unlock()
-		hud.say("¡Celular Pulse activo en tu HUD!", 1.8)
+		hud.say("¡Celular activo en tu HUD!", 1.8)
 	else:
 		hud.say("¡Comprado!", 1.4)
 	hud.pc_overlay.update_wallet(sim.coins, owned_items)
@@ -2952,6 +3024,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		var t := event as InputEventScreenTouch
 		if not t.pressed:
 			_finger_down = false
+			if _edge_pending_dir != 0:
+				_edge_pending_dir = 0
+				_edge_pending_t = 0.0
+				return
 			if _nav_hold_source == "edge":
 				_stop_edge_walk()
 				return
@@ -3101,36 +3177,23 @@ func tap(pos: Vector2) -> void:
 				tickle(pos)
 				return
 			if mode == "main" and room == "patio" and not busy and not on_char and pos.y >= hud.top_ui_bottom() and pos.y <= hud.bottom_ui_top():
-				var patio_cx: float = House.room_x("patio")
-				var ground_hit: Variant = Plane(Vector3.UP, 0.0).intersects_ray(ray_orig, ray_dir)
-				if is_gym_unlocked():
-					var hit_gym: bool = house.has_method("gym_hit") and bool(house.call("gym_hit", ray_orig, ray_dir))
-					if not hit_gym and ground_hit != null:
-						var gp_g: Vector3 = ground_hit
-						hit_gym = gp_g.x >= patio_cx + 0.9 and gp_g.x <= patio_cx + 2.45 and gp_g.z >= -0.8 and gp_g.z <= 1.75
-					if not hit_gym:
-						var gym_plane_hit: Variant = Plane(Vector3.BACK, 0.1).intersects_ray(ray_orig, ray_dir)
-						if gym_plane_hit != null:
-							var gp_w: Vector3 = gym_plane_hit
-							hit_gym = gp_w.x >= patio_cx + 0.9 and gp_w.x <= patio_cx + 2.45 and gp_w.y >= 0.0 and gp_w.y <= 2.25
-					if hit_gym:
-						_cancel_manual_nav()
-						open_gym()
-						return
-				if ground_hit != null:
-					var gp_s: Vector3 = ground_hit
-					var bx: float = patio_cx - 0.85
-					if absf(gp_s.x - bx) <= 0.65 and gp_s.z > 0.1 and gp_s.z <= 1.75:
-						_cancel_manual_nav()
-						open_stargaze()
-						return
+				if is_gym_unlocked() and house.has_method("gym_hit") and bool(house.call("gym_hit", ray_orig, ray_dir)):
+					_cancel_manual_nav()
+					open_gym()
+					return
+				if house.has_method("stargaze_hit") and bool(house.call("stargaze_hit", ray_orig, ray_dir)):
+					_cancel_manual_nav()
+					open_stargaze()
+					return
 			if mode == "main" and not busy and pos.y >= hud.top_ui_bottom() and pos.y <= hud.bottom_ui_top():
 				var vw: float = get_viewport().get_visible_rect().size.x
 				if pos.x < vw * EDGE_LEFT_FRAC:
-					_start_edge_walk(-1)
+					_edge_pending_dir = -1
+					_edge_pending_t = 0.0
 					return
 				elif pos.x > vw * EDGE_RIGHT_FRAC:
-					_start_edge_walk(1)
+					_edge_pending_dir = 1
+					_edge_pending_t = 0.0
 					return
 
 

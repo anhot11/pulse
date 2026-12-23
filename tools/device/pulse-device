@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+import os
+import sys
+import http.client
+import socket
+import ssl
+import urllib.error
+import urllib.parse
+import urllib.request
+
+CFG_PATH = os.path.expanduser("~/.config/om-device/config.json")
+
+
+def load_cfg():
+    if not os.path.exists(CFG_PATH):
+        print("Error: config no encontrada en ~/.config/om-device/config.json", file=sys.stderr)
+        sys.exit(1)
+    with open(CFG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def decrypt_payload(token_str, secret_hex):
+    secret_bytes = bytes.fromhex(secret_hex)
+    raw = base64.urlsafe_b64decode(token_str.strip())
+    if len(raw) < 48:
+        raise ValueError("short payload")
+    iv = raw[:16]
+    mac = raw[-32:]
+    ct = raw[16:-32]
+    enc_key = hashlib.sha256(b"enc" + secret_bytes).digest()
+    mac_key = hashlib.sha256(b"mac" + secret_bytes).digest()
+    expected_mac = hmac.new(mac_key, iv + ct, "sha256").digest()
+    if not hmac.compare_digest(expected_mac, mac):
+        raise ValueError("invalid mac")
+    ks = bytearray()
+    ctr = 0
+    while len(ks) < len(ct):
+        ks.extend(hashlib.sha256(enc_key + iv + ctr.to_bytes(4, "big")).digest())
+        ctr += 1
+    pt = bytes(a ^ b for a, b in zip(ct, ks))
+    return json.loads(pt.decode("utf-8"))
+
+
+def resolve_endpoint(cfg):
+    ntfy_url = f"{cfg.get('ntfy_base', 'https://ntfy.sh').rstrip('/')}/{cfg['ntfy_topic']}/json?poll=1&since=12h"
+    req = urllib.request.Request(ntfy_url, headers={"User-Agent": "pulse-device/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            lines = resp.read().decode("utf-8", "replace").splitlines()
+    except Exception as exc:
+        print(f"Error consultando el relay: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    latest = None
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            evt = json.loads(line)
+        except Exception:
+            continue
+        if evt.get("event") != "message":
+            continue
+        msg = evt.get("message", "")
+        try:
+            data = decrypt_payload(msg, cfg["relay_secret"])
+            if latest is None or int(data.get("ts", 0)) >= int(latest.get("ts", 0)):
+                latest = data
+        except Exception:
+            continue
+
+    if not latest:
+        print("Dispositivo desconectado (sin sesiones recientes en el relay).", file=sys.stderr)
+        sys.exit(2)
+    if latest.get("status") != "online" or not latest.get("url"):
+        print("Dispositivo en pausa temporal (no disponible en este momento).", file=sys.stderr)
+        sys.exit(2)
+    return latest["url"].rstrip("/")
+
+
+def doh_resolve(host):
+    req = urllib.request.Request(
+        f"https://cloudflare-dns.com/dns-query?name={urllib.parse.quote(host)}&type=A",
+        headers={"Accept": "application/dns-json", "User-Agent": "pulse-device/1.0"},
+    )
+    with urllib.request.urlopen(req, timeout=6) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    for ans in data.get("Answer", []):
+        if ans.get("type") == 1 and ans.get("data"):
+            return ans["data"]
+    return None
+
+
+def api_call(cfg, base_url, method, path, data=None, content_type=None, timeout=30):
+    headers = {
+        "Authorization": f"Bearer {cfg['api_token']}",
+        "User-Agent": "pulse-device/1.0",
+    }
+    if content_type:
+        headers["Content-Type"] = content_type
+    req = urllib.request.Request(base_url + path, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.headers.get("Content-Type", ""), resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers.get("Content-Type", ""), e.read()
+    except Exception as exc:
+        # Fallback to Cloudflare DoH if VPS systemd-resolved has stale NXDOMAIN cache
+        try:
+            u = urllib.parse.urlparse(base_url)
+            host = u.hostname
+            ip = doh_resolve(host)
+            if ip:
+                ctx = ssl.create_default_context()
+                raw_sock = socket.create_connection((ip, 443), timeout=timeout)
+                tls_sock = ctx.wrap_socket(raw_sock, server_hostname=host)
+                conn = http.client.HTTPSConnection(host, timeout=timeout)
+                conn.sock = tls_sock
+                req_hdrs = dict(headers)
+                req_hdrs["Host"] = host
+                conn.request(method, path, body=data, headers=req_hdrs)
+                resp = conn.getresponse()
+                body = resp.read()
+                st = resp.status
+                ct = resp.getheader("Content-Type", "")
+                conn.close()
+                return st, ct, body
+        except Exception:
+            pass
+        print(f"Error de conexion con el tunel: {exc}", file=sys.stderr)
+        sys.exit(2)
+
+
+def main():
+    p = argparse.ArgumentParser(prog="pulse-device", description="Cliente de pruebas remotas para Pulse (pulse), OpenManager (om) y MT Manager (mt)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    p_st = sub.add_parser("status", help="Verifica si el dispositivo de pruebas esta disponible")
+    p_st.add_argument("--app", choices=("om", "mt", "pulse"), default="pulse", help="App objetivo: pulse (default), om o mt")
+
+    p_inst = sub.add_parser("install", help="Instala un APK de com.anhot11.pulse en el dispositivo (según ALLOWED_APPS del túnel)")
+    p_inst.add_argument("apk_path")
+
+    p_launch = sub.add_parser("launch", help="Abre la app objetivo (pulse, om o mt)")
+    p_launch.add_argument("--app", choices=("om", "mt", "pulse"), default="pulse", help="App a abrir: pulse (default), om o mt")
+    p_launch.add_argument("--clear", action="store_true", help="Limpia datos de com.anhot11.pulse antes de abrir (según ALLOWED_APPS del túnel)")
+
+    p_stop = sub.add_parser("stop", help="Cierra las apps gestionadas (o la indicada con --app) y apaga la pantalla")
+    p_stop.add_argument("--app", choices=("om", "mt", "pulse"), default=None, help="Opcional: pulse, om o mt (si se omite, cierra ambas)")
+
+    sub.add_parser("sleep", help="Apaga la pantalla del dispositivo")
+
+    p_perf = sub.add_parser("perf", help="Mide RAM, CPU, FPS/Jank y temperatura de pulse, om o mt")
+    p_perf.add_argument("--app", choices=("om", "mt", "pulse"), default="pulse", help="App objetivo: pulse (default), om o mt")
+    p_perf.add_argument("--reset", action="store_true", help="Reinicia contadores de frames gfxinfo")
+
+    p_shot = sub.add_parser("screenshot", help="Captura pantalla PNG mientras la app autorizada esta en primer plano")
+    p_shot.add_argument("output", nargs="?", default="screenshot.png")
+
+    p_ui = sub.add_parser("ui", help="Obtiene arbol XML de UI actual")
+    p_ui.add_argument("output", nargs="?", default=None)
+
+    p_tap = sub.add_parser("tap", help="Toca coordenadas (x, y)")
+    p_tap.add_argument("x", type=int)
+    p_tap.add_argument("y", type=int)
+
+    p_sw = sub.add_parser("swipe", help="Desliza o mantiene presionado de (x1,y1) a (x2,y2) hasta 15000 ms")
+    p_sw.add_argument("x1", type=int)
+    p_sw.add_argument("y1", type=int)
+    p_sw.add_argument("x2", type=int)
+    p_sw.add_argument("y2", type=int)
+    p_sw.add_argument("duration_ms", type=int, nargs="?", default=300)
+
+    p_lp = sub.add_parser("longpress", help="Mantiene presionado en (x,y) por duration_ms (hasta 15000 ms)")
+    p_lp.add_argument("x", type=int)
+    p_lp.add_argument("y", type=int)
+    p_lp.add_argument("duration_ms", type=int, nargs="?", default=1000)
+
+    p_txt = sub.add_parser("text", help="Escribe texto ASCII en el campo enfocado")
+    p_txt.add_argument("text")
+
+    p_key = sub.add_parser("key", help="Envia tecla permitida (BACK, ENTER, DEL, TAB, UP, DOWN, LEFT, RIGHT, OK)")
+    p_key.add_argument("code")
+
+    p_log = sub.add_parser("logcat", help="Muestra logs recientes filtrados de pulse, om o mt")
+    p_log.add_argument("--app", choices=("om", "mt", "pulse"), default="pulse", help="App objetivo: pulse (default), om o mt")
+    p_log.add_argument("lines", type=int, nargs="?", default=200)
+
+    args = p.parse_args()
+    cfg = load_cfg()
+    base = resolve_endpoint(cfg)
+
+    if args.cmd == "status":
+        code, _, body = api_call(cfg, base, "GET", f"/health?app={urllib.parse.quote(args.app)}", timeout=15)
+        print(body.decode("utf-8", "replace"))
+        sys.exit(0 if code == 200 else 1)
+
+    if args.cmd == "perf":
+        if args.reset:
+            payload = json.dumps({"app": args.app}).encode("utf-8")
+            code, _, body = api_call(cfg, base, "POST", "/perf/reset", data=payload, content_type="application/json", timeout=15)
+        else:
+            code, _, body = api_call(cfg, base, "GET", f"/perf?app={urllib.parse.quote(args.app)}", timeout=20)
+        print(body.decode("utf-8", "replace"))
+        sys.exit(0 if code == 200 else 1)
+
+    if args.cmd == "install":
+        if not os.path.isfile(args.apk_path):
+            print(f"No existe el APK: {args.apk_path}", file=sys.stderr)
+            sys.exit(1)
+        data = open(args.apk_path, "rb").read()
+        code, _, body = api_call(cfg, base, "POST", "/install", data=data, content_type="application/octet-stream", timeout=120)
+        print(body.decode("utf-8", "replace"))
+        sys.exit(0 if code == 200 else 1)
+
+    if args.cmd == "launch":
+        payload = json.dumps({"app": args.app, "clear_data": bool(args.clear)}).encode("utf-8")
+        code, _, body = api_call(cfg, base, "POST", "/launch", data=payload, content_type="application/json", timeout=25)
+        print(body.decode("utf-8", "replace"))
+        sys.exit(0 if code == 200 else 1)
+
+    if args.cmd in ("stop", "sleep"):
+        body_obj = {"app": args.app} if (args.cmd == "stop" and args.app) else {}
+        payload = json.dumps(body_obj).encode("utf-8")
+        code, _, body = api_call(cfg, base, "POST", f"/{args.cmd}", data=payload, content_type="application/json", timeout=15)
+        print(body.decode("utf-8", "replace"))
+        sys.exit(0 if code == 200 else 1)
+
+    if args.cmd == "screenshot":
+        code, _, body = api_call(cfg, base, "GET", "/screenshot", timeout=20)
+        if code != 200:
+            print(body.decode("utf-8", "replace"), file=sys.stderr)
+            sys.exit(1)
+        with open(args.output, "wb") as f:
+            f.write(body)
+        print(f"Screenshot guardado en {args.output} ({len(body)} bytes)")
+        sys.exit(0)
+
+    if args.cmd == "ui":
+        code, _, body = api_call(cfg, base, "GET", "/ui", timeout=30)
+        if code != 200:
+            print(body.decode("utf-8", "replace"), file=sys.stderr)
+            sys.exit(1)
+        if args.output:
+            with open(args.output, "wb") as f:
+                f.write(body)
+            print(f"UI XML guardado en {args.output} ({len(body)} bytes)")
+        else:
+            print(body.decode("utf-8", "replace"))
+        sys.exit(0)
+
+    if args.cmd == "tap":
+        payload = json.dumps({"x": args.x, "y": args.y}).encode("utf-8")
+        code, _, body = api_call(cfg, base, "POST", "/tap", data=payload, content_type="application/json")
+        print(body.decode("utf-8", "replace"))
+        sys.exit(0 if code == 200 else 1)
+
+    if args.cmd == "swipe":
+        payload = json.dumps({"x1": args.x1, "y1": args.y1, "x2": args.x2, "y2": args.y2, "duration_ms": args.duration_ms}).encode("utf-8")
+        t_out = max(30, int(args.duration_ms / 1000) + 15)
+        code, _, body = api_call(cfg, base, "POST", "/swipe", data=payload, content_type="application/json", timeout=t_out)
+        print(body.decode("utf-8", "replace"))
+        sys.exit(0 if code == 200 else 1)
+
+    if args.cmd == "longpress":
+        payload = json.dumps({"x": args.x, "y": args.y, "duration_ms": args.duration_ms}).encode("utf-8")
+        t_out = max(30, int(args.duration_ms / 1000) + 15)
+        code, _, body = api_call(cfg, base, "POST", "/longpress", data=payload, content_type="application/json", timeout=t_out)
+        print(body.decode("utf-8", "replace"))
+        sys.exit(0 if code == 200 else 1)
+
+    if args.cmd == "text":
+        payload = json.dumps({"text": args.text}).encode("utf-8")
+        code, _, body = api_call(cfg, base, "POST", "/text", data=payload, content_type="application/json")
+        print(body.decode("utf-8", "replace"))
+        sys.exit(0 if code == 200 else 1)
+
+    if args.cmd == "key":
+        payload = json.dumps({"code": args.code}).encode("utf-8")
+        code, _, body = api_call(cfg, base, "POST", "/keyevent", data=payload, content_type="application/json")
+        print(body.decode("utf-8", "replace"))
+        sys.exit(0 if code == 200 else 1)
+
+    if args.cmd == "logcat":
+        code, _, body = api_call(cfg, base, "GET", f"/logcat?app={urllib.parse.quote(args.app)}&lines={args.lines}", timeout=20)
+        print(body.decode("utf-8", "replace"))
+        sys.exit(0 if code == 200 else 1)
+
+
+if __name__ == "__main__":
+    main()

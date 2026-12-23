@@ -602,6 +602,15 @@ func _check_patio_and_living() -> void:
 		_fail("la maceta no se vacía al cosechar (stage %d)" % int(main.plants[1]["stage"]))
 	if gained < 12 or gained > 18:
 		_fail("la cosecha no da entre $12 y $18 (%d)" % gained)
+	var patio_cx: float = House.room_x("patio")
+	var empty_px: float = patio_cx + float(House.PLANTER_XS[1])
+	var above_hit: int = main.house.planter_hit(Vector3(empty_px, 0.55, House.PLANTER_Z + 1.5), Vector3(0.0, 0.0, -1.0))
+	var pot_hit: int = main.house.planter_hit(Vector3(empty_px, 0.20, House.PLANTER_Z + 1.5), Vector3(0.0, 0.0, -1.0))
+	_metrics["planter_hit_empty"] = {"above": above_hit, "pot": pot_hit}
+	if above_hit != -1:
+		_fail("planter_hit acepta tocar arriba de una maceta vacía (y=0.55 -> %d)" % above_hit)
+	if pot_hit != 1:
+		_fail("planter_hit no detecta la maceta vacía en su cuerpo (y=0.20 -> %d)" % pot_hit)
 	main.set_weather_state("rain")
 	await _wait(1.2)
 	var wet_out: float = main.human.wetness
@@ -711,6 +720,16 @@ func _check_patio_and_living() -> void:
 		main.hud._fill_phone()
 		await _wait(0.1)
 		main.hud.open_phone(false)
+	var saved_owned_items: Array[String] = main.owned_items.duplicate()
+	var saved_settings_owned: Array = (main.settings.get("owned", []) as Array).duplicate() if main.settings.get("owned", null) is Array else []
+	for phone_id: String in ["tel_pulse_lite", "tel_pulse_pro", "celular_pulse"]:
+		main.owned_items.clear()
+		main.owned_items.append(phone_id)
+		main.settings["owned"] = [phone_id]
+		if not main.has_phone():
+			_fail("has_phone() devuelve false para %s" % phone_id)
+	main.owned_items = saved_owned_items
+	main.settings["owned"] = saved_settings_owned
 	# Juegos XP: el arcade Pulse Brick arranca, saca con un toque y se detiene al cerrar.
 	main.hud.pc_overlay.select_tab("games")
 	await _wait(0.2)
@@ -1198,10 +1217,32 @@ func _check_landscape() -> void:
 		await _wait(0.4)
 
 
-## Caminata continua lateral tocando bordes (mantener activa correr) + seguimiento de cámara.
+## Caminata continua lateral tocando bordes (toque rápido NO salta; mantener activa correr) + seguimiento de cámara.
 func _check_edge_walk() -> void:
 	main._place_in("living")
 	await _wait(0.25)
+	# Toque rápido en el borde derecho: no debe mover ni saltar de cuarto.
+	var qx0: float = main.human.position.x
+	var vw: float = main.get_viewport().get_visible_rect().size.x
+	var qy: float = clampf(main.hud.top_ui_bottom() + 24.0, 0.0, main.hud.bottom_ui_top() - 24.0)
+	var edge_pos := Vector2(vw * 0.94, qy)
+	var ev_down := InputEventScreenTouch.new()
+	ev_down.index = 0
+	ev_down.position = edge_pos
+	ev_down.pressed = true
+	main._unhandled_input(ev_down)
+	await _wait(0.08)
+	var ev_up := InputEventScreenTouch.new()
+	ev_up.index = 0
+	ev_up.position = edge_pos
+	ev_up.pressed = false
+	main._unhandled_input(ev_up)
+	await _wait(0.35)
+	var quick_dx: float = absf(main.human.position.x - qx0)
+	var quick_room: String = main.room
+	if quick_dx > 0.05 or quick_room != "living" or bool(main._nav_active) or int(main._edge_pending_dir) != 0:
+		_fail("toque rápido en el borde movió o saltó de cuarto (dx=%.2f, room=%s, active=%s, pending=%d)" % [quick_dx, quick_room, str(main._nav_active), int(main._edge_pending_dir)])
+	# Mantener borde: camina, activa correr y frena al soltar.
 	var x0: float = main.human.position.x
 	var cam_x0: float = main.cam.follow_x
 	main._start_edge_walk(1)
@@ -1212,6 +1253,7 @@ func _check_edge_walk() -> void:
 	var dx: float = x1 - x0
 	var dcam: float = cam_x1 - cam_x0
 	_metrics["edge_walk"] = {
+		"quick_dx": snappedf(quick_dx, 0.01),
 		"x0": snappedf(x0, 0.01),
 		"x1": snappedf(x1, 0.01),
 		"dx": snappedf(dx, 0.01),
