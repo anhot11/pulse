@@ -1,55 +1,56 @@
 # Pulse
 
-Juego de mascota virtual para Android cuyo protagonista es un humano 3D: lo alimentas, juegas con él, lo bañas y lo mandas a dormir.
+Juego de simulación de vida 3D para Android (Godot **4.7.2**, `gl_compatibility`, ARM64). Cuida a tu personaje (**Lía**, **Maya** o **Nico**), elige en qué lugar del mundo nace, camina de forma continua entre los 5 espacios de la casa y el patio, viste conjuntos personalizables, decora a tu gusto, usa la PC estilo Windows XP y progresa en habilidades y objetivos.
 
 <p>
   <img src="docs/img/lia_preview_face.png" width="220" alt="Lía">
   <img src="docs/img/nico_preview_face.png" width="220" alt="Nico">
 </p>
 
-## Qué hay ahora (F1, prototipo)
+## Reglas para continuar en PC
 
-- **Personajes**: Lía y Nico, generados con MPFB en Blender a partir de assets CC0. Tienen esqueleto de 53 huesos y blendshapes faciales: parpadeo, sonrisa, boca, cejas…
-- **Necesidades**: hambre, energía, higiene y diversión. Siguen avanzando con la app cerrada (hasta 72 h).
-- **Acciones**:
-  - **Comer**: una bandeja con 7 comidas que se pagan con monedas.
-  - **Jugar**: un minijuego de toques con la pelota que da monedas.
-  - **Bañar**: frotas con el dedo para enjabonar y luego aclaras.
-  - **Dormir**: se acuesta, la habitación se hace de noche y se despierta solo.
-  - **Cosquillas**: al tocar al personaje.
-- **Sonido**: efectos y ambiente sintetizados en la CI, con volumen de Efectos y Ambiente y opción de silenciar en Ajustes.
-- **Aspecto visual**: shader de piel propio, luz de tres puntos, sombra de contacto, animación procedural (respiración, mirada, expresiones según el ánimo) y cámara que cambia de encuadre según la acción, texturas PBR procedurales y física secundaria sutil (pelo, faldas y tronco). Detalles en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md).
+Consulta **[PROJECT_RULES.md](PROJECT_RULES.md)** antes de hacer cambios o subir releases (convenciones de GDScript 4.7, shaders seguros para Mali, presupuesto `< 150 MB`, flujo de CI y checklist).
+
+## Características principales (v0.18.0)
+
+- **Inicio cinematográfico y 3 países reales (`countries_config.gd`):** carrera biológica → mapa mundi clásico sobre mesa de madera (**Florida**, **Cuba**, **Etiopía**) → 3 escenas de nacimiento distintas. Cada país regula ingresos, raciones, catálogo, clima, apps y cortes eléctricos.
+- **Casa continua y Patio exterior:** 5 espacios unidos (**Baño**, **Dormitorio**, **Sala**, **Cocina**, **Patio**), caminata continua entre cuartos con `< >` o manteniendo los bordes laterales (`≥ 0.28 s`), carrera, animación biomecánica `Idle ↔ Walk ↔ Run` y **46 sonidos procedurales** (pisadas reales por superficie: madera, baldosa, césped y húmedo).
+- **Dirección de arte realista y luz nocturna:** **ACES** equilibrado, nubes **FBM** en 3 capas con *silver lining*, córnea húmeda, AO de contacto, iluminación cálida `2700K–3000K` con **interruptores 3D por cuarto** (dormir apaga solo el dormitorio), luces/sondas por cuarto activo y precalentamiento de shaders en pantalla de carga.
+- **Interactividad 3D directa:** toca **PC**, **TV** (5 canales), **corneta** (bailar), **sofá** (descansar / ver TV), **espejo del baño**, **interruptores**, **pelota**, **macetas**, **manta de estrellas** y **gym del patio** (solo visible cuando se compra: mancuernas en mano, sentadillas, dominadas y saco oscilante).
+- **Objetivos, Habilidades y Decoración:** panel **Objetivos & Habilidades** (diarias + metas + `Trabajo`, `Cocina`, `Físico`, `Jardinería`) y **Catálogo de Decoración** para mantener la casa limpia y colocar los objetos que quieras.
+- **PC Windows XP (`Bliss`) y Celular Pulse:** 10 iconos nuevos, **Store** para instalar apps opcionales (`WallpaperEngine`, `Antivirus`, `Media Player`, `Tragaperras Web`), **Antivirus**, **Notepad** con enlaces web clicables, navegador **Internet XP** con webs (`autos-pulse.xp`, `celulares.xp`, `tienda.xp`, `casino-xp.xp` embebida sin flotar, `noticias.xp`, `juegos.xp`, `salud.xp`) y **Celular Pulse** con `ComidaYa` y `Salud & Gym`.
+- **Armario minimalista y ropa:** conjuntos completos, ropa interior separable (`CONJUNTO · ARRIBA · ABAJO`), zapatos sin hueco (`shoe_poke_count() == 0`) y suela alineada en `y = 0.0`.
+- **Orientación vertical y horizontal (`SENSOR`):** cámara y HUD adaptativos.
 
 ## Estructura
 
 | Ruta | Contenido |
 |---|---|
-| `game/` | Proyecto Godot 4.7 (`scripts/`, `shaders/`, `ui/icons/`, `assets/characters/`) |
-| `tools/blender/` | Generador de personajes (`build_human.py`, presets en `characters/`) |
-| `tools/ci/` | Scripts de CI: instalar Godot y Blender, validar, exportar el APK y ejecutar el emulador |
-| `.github/workflows/` | `android.yml` (APK y emulador) y `assets.yml` (personajes) |
+| `game/` | Proyecto Godot 4.7.2 (`scripts/`, `shaders/`, `ui/icons/`, `assets/`) |
+| `tools/blender/` | Pipeline Blender headless (`build_human.py`, `characters/`, importadores) |
+| `tools/gen/synth_sfx.py` | Generador procedural determinista de los 46 sonidos |
+| `tools/ci/` | Validación local (`check_local.sh`), CI (`godot_checks.sh`, `gen_assets.sh`), exportación (`export_android.sh`) y emulador (`emulator_test.sh`) |
+| `tools/device/` | CLI `pulse-device` (sin secretos) para probar APKs en teléfono Android real ([README](tools/device/README.md)) |
+| `.github/workflows/` | `android.yml` (build/autotest/APK/release) y `assets.yml` (personajes) |
+| `docs/` | Arquitectura técnica (`ARQUITECTURA.md`) y vistas previas |
 
-## CI
+## Cómo probar en tu PC
 
-- **Android**:
-  1. Genera las texturas PBR y los sonidos (`tools/ci/gen_assets.sh`), valida todos los scripts y ejecuta los tests headless.
-  2. Corre el autotest de escritorio con capturas.
-  3. Exporta el APK de depuración (arm64-v8a y x86_64).
-  4. Lo prueba en el emulador (API 30, OpenGL ES sobre ANGLE) en tres pantallas: teléfono grande, teléfono pequeño y tableta. Si alguna captura sale en blanco, la prueba falla.
-
-  Las capturas se publican como artefactos (`capturas-escritorio`, `capturas-emulador`).
-- **Releases**: al subir una etiqueta `v*`, se publica el APK en [Releases](https://github.com/anhot11/pulse/releases), solo si pasó el emulador.
-- **Personajes**: regenera `lia.glb` y `nico.glb` y sus vistas previas cuando cambia `tools/blender/`.
-
-Pruebas locales, con Godot 4.7.2:
+Con **Godot 4.7.2** instalado:
 
 ```sh
-tools/ci/gen_assets.sh   # texturas y sonidos (requiere oggenc)
+# 1. Generar texturas PBR y sonidos (requiere python3 y oggenc)
+tools/ci/gen_assets.sh
+
+# 2. Validar todos los scripts y tests unitarios
+GODOT=/ruta/a/godot tools/ci/check_local.sh
+
+# 3. Correr autotest visual completo con capturas
 cd game
-godot --headless --import
-godot --headless -s res://tests/test_biosim.gd
-godot -- --autotest --out=/tmp/pulse-shots
+/ruta/a/godot --rendering-method gl_compatibility --rendering-driver opengl3 -- --autotest --out=/tmp/pulse-shots
 ```
+
+Para pruebas en un teléfono Android real a través de túnel autenticado, revisa [`tools/device/README.md`](tools/device/README.md) (copia `config.example.json` a `~/.config/om-device/config.json` con tus credenciales locales).
 
 ## Licencias de contenido
 
