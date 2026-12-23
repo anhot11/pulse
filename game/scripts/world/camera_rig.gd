@@ -260,15 +260,15 @@ func _process(delta: float) -> void:
 
 
 ## Muelle críticamente amortiguado (solución exacta, igual a 30 que a 120 FPS): llega sin rebotar.
-## El eje X responde más rápido (ω=12, tope 0.42 m) para no cortar al personaje al correr.
+## El eje X responde más rápido (ω=22, tope 0.22 m): en vertical solo se ven unos 0.6 m a cada lado y al correr se salía.
 ## El paso se acota a MAX_DT para que un fotograma largo no lo vuelva inestable.
 func _smooth(cur: Vector3, goal: Vector3, delta: float, is_pos: bool) -> Vector3:
 	var vel := _vel_pos if is_pos else _vel_look
 	var dt := clampf(delta, 0.0, MAX_DT)
-	var ox := _smooth_1d(cur.x, goal.x, vel.x, dt, 12.0)
+	var ox := _smooth_1d(cur.x, goal.x, vel.x, dt, 22.0)
 	var oy := _smooth_1d(cur.y, goal.y, vel.y, dt, 4.5)
 	var oz := _smooth_1d(cur.z, goal.z, vel.z, dt, 4.5)
-	var nx := clampf(ox.x, goal.x - 0.42, goal.x + 0.42)
+	var nx := clampf(ox.x, goal.x - 0.22, goal.x + 0.22)
 	var out := Vector3(nx, oy.x, oz.x)
 	var nv := Vector3(ox.y, oy.y, oz.y)
 	if is_pos:

@@ -38,8 +38,8 @@ void fragment() {
 		float ratio = clamp(dot(s, vec3(0.299, 0.587, 0.114)) / max(lum_ref, 1e-3), 0.0, 2.0);
 		float lr = pow(max(ratio, 1e-5), 2.2);
 		// Hombro suave en las luces: el iris claro no se quema a blanco.
-		lr = lr <= 1.0 ? lr : 1.0 + (lr - 1.0) / lr;
-		c = mix(c, iris_color.rgb * lr, iris);
+		lr = lr <= 1.0 ? lr : 1.0 + 0.25 * (lr - 1.0) / lr;
+		c = mix(c, iris_color.rgb * lr * 0.72, iris);
 	}
 
 	// Fibras radiales del iris (sin atan(0, 0): NaN en algunos Mali).
