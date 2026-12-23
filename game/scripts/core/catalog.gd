@@ -75,17 +75,17 @@ const COMIDAYA_ITEMS := [
 
 ## Fondos reales de escritorio Windows XP (WallpaperEngine).
 const WALLPAPERS := [
-	{"id": "bliss_xp", "name": "Bliss XP", "price": 0, "file": "res://assets/wallpapers/bliss_xp.jpg"},
-	{"id": "win11_bloom", "name": "Win11 Bloom", "price": 16, "file": "res://assets/wallpapers/win11_bloom.jpg"},
-	{"id": "win10_light", "name": "Win10 Light", "price": 14, "file": "res://assets/wallpapers/win10_light.jpg"},
-	{"id": "win11_abstract", "name": "Win11 Abstract", "price": 18, "file": "res://assets/wallpapers/win11_abstract.jpg"},
-	{"id": "aurora_orb", "name": "Aurora Orb", "price": 22, "file": "res://assets/wallpapers/aurora_orb.jpg"},
-	{"id": "iss_space", "name": "ISS Espacio", "price": 28, "file": "res://assets/wallpapers/iss_space.jpg"},
-	{"id": "sunset_coast", "name": "Costa Atardecer", "price": 15, "file": "res://assets/wallpapers/sunset_coast.png"},
-	{"id": "starry_night", "name": "Noche Estrellada", "price": 15, "file": "res://assets/wallpapers/starry_night.png"},
-	{"id": "neon_synth", "name": "Neón Synth", "price": 20, "file": "res://assets/wallpapers/neon_synth.png"},
-	{"id": "cozy_sakura", "name": "Sakura Cozy", "price": 16, "file": "res://assets/wallpapers/cozy_sakura.png"},
-	{"id": "ocean_breeze", "name": "Brisa Marina", "price": 14, "file": "res://assets/wallpapers/ocean_breeze.png"},
+	{"id": "bliss_xp", "os": "xp", "name": "Bliss XP", "price": 0, "file": "res://assets/wallpapers/bliss_xp.jpg"},
+	{"id": "win11_bloom", "os": "11lite", "name": "Win11 Bloom", "price": 16, "file": "res://assets/wallpapers/win11_bloom.jpg"},
+	{"id": "win10_light", "os": "10", "name": "Win10 Light", "price": 14, "file": "res://assets/wallpapers/win10_light.jpg"},
+	{"id": "win11_abstract", "os": "11", "name": "Win11 Abstract", "price": 18, "file": "res://assets/wallpapers/win11_abstract.jpg"},
+	{"id": "aurora_orb", "os": "11pro", "name": "Aurora Orb", "price": 22, "file": "res://assets/wallpapers/aurora_orb.jpg"},
+	{"id": "iss_space", "os": "10", "name": "ISS Espacio", "price": 28, "file": "res://assets/wallpapers/iss_space.jpg"},
+	{"id": "sunset_coast", "os": "8", "name": "Costa Atardecer", "price": 15, "file": "res://assets/wallpapers/sunset_coast.png"},
+	{"id": "starry_night", "os": "11", "name": "Noche Estrellada", "price": 15, "file": "res://assets/wallpapers/starry_night.png"},
+	{"id": "neon_synth", "os": "11pro", "name": "Neón Synth", "price": 20, "file": "res://assets/wallpapers/neon_synth.png"},
+	{"id": "cozy_sakura", "os": "8", "name": "Sakura Cozy", "price": 16, "file": "res://assets/wallpapers/cozy_sakura.png"},
+	{"id": "ocean_breeze", "os": "7", "name": "Brisa Marina", "price": 14, "file": "res://assets/wallpapers/ocean_breeze.png"},
 ]
 
 ## Calorías estimadas (kcal) por ración de comida.

@@ -61,3 +61,4 @@ Para pruebas en un teléfono Android real a través de túnel autenticado, revis
 - Iconos de la darkweb (`game/ui/icons/dw_*.svg`): [game-icons.net](https://game-icons.net), de Lorc y Delapouite, CC BY 3.0 (sin fondo). Icono `darkweb.png`: [Flaticon n.º 6876149](https://www.flaticon.com/free-icon/_6876149), licencia gratuita con atribución.
 - Logotipo de Tor (`xp_icons/tor.png`): The Tor Project, CC BY-SA 3.0 US. Marca registrada de The Tor Project; el juego no tiene relación con ellos.
 - Las webs, agencias y emblemas de la darkweb del juego son ficción.
+- Logotipos de Windows y de Google Play (`game/assets/ui/os/`): marcas de Microsoft y de Google, usadas como parodia; el juego no tiene relación con ellas. Revisar antes de publicar en una tienda de apps.

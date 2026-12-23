@@ -17,6 +17,9 @@ var step := Step.NONE
 var _t := 0.0
 var _done := Callable()
 var _pc := false
+## Logo y nombre del sistema en el arranque.
+var logo: Texture2D
+var os_name := "Windows XP"
 
 
 func _ready() -> void:
@@ -118,11 +121,10 @@ func _draw_boot() -> void:
 	if _t < 0.35:
 		return
 	var c := size * 0.5 - Vector2(0.0, 40.0)
-	var cols: Array[Color] = [Color("f25022"), Color("7fba00"), Color("00a4ef"), Color("ffb900")]
-	for i in 4:
-		draw_rect(Rect2(c + Vector2(-34.0 + 36.0 * float(i % 2), -52.0 + 36.0 * float(i / 2)), Vector2(32.0, 32.0)), cols[i])
-	_text("Pulse XP", c.y + 62.0, 34, Color.WHITE)
-	var bar := Rect2(size.x * 0.5 - 100.0, c.y + 92.0, 200.0, 18.0)
+	if logo:
+		draw_texture_rect(logo, Rect2(c + Vector2(-46.0, -66.0), Vector2(92.0, 92.0)), false)
+	_text(os_name, c.y + 68.0, 34, Color.WHITE)
+	var bar := Rect2(size.x * 0.5 - 100.0, c.y + 96.0, 200.0, 18.0)
 	draw_rect(bar, Color("6b7280"), false, 2.0)
 	# Tres bloques que cruzan la barra, como en el arranque clásico.
 	for i in 3:

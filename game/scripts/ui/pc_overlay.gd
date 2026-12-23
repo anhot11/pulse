@@ -22,7 +22,16 @@ const XP_BLUE_LIGHT := Color("3b84f0")
 const XP_TASK := Color("245edc")
 const XP_GREEN := Color("3c9a2e")
 const XP_FACE := Color("ece9d8")
-const TASK_IDLE := "Windows XP · Pulse"
+## Sistema según el fondo elegido: logo del botón de inicio, nombre y color de la barra.
+const OS_INFO := {
+	"xp": {"name": "Windows XP", "logo": "win7", "bar": Color("245edc")},
+	"7": {"name": "Windows 7", "logo": "win7", "bar": Color("2f5f8f")},
+	"8": {"name": "Windows 8", "logo": "win8", "bar": Color("2b4c86")},
+	"10": {"name": "Windows 10", "logo": "win10", "bar": Color("15181f")},
+	"11": {"name": "Windows 11", "logo": "win11", "bar": Color("dfe7f2")},
+	"11pro": {"name": "Windows 11 Pro", "logo": "win11pro", "bar": Color("1c2233")},
+	"11lite": {"name": "Windows 11 Lite", "logo": "win11lite", "bar": Color("e8eef7")},
+}
 
 const DEFAULT_INSTALLED_APPS := ["store", "browser", "notepad", "shop", "news", "games", "health"]
 
@@ -268,6 +277,8 @@ var _av_path_lbl: Label
 var _av_scan_btn: Button
 
 var _power: PowerFx
+var _start_btn: Button
+var _task_sb: StyleBoxFlat
 var _popup_layer: Control
 var _tor: TorBrowser
 var _tor_ready := false  # VPN y protecciones ya activas en esta sesión
@@ -367,13 +378,7 @@ func _ready() -> void:
 		ic_wrap.custom_minimum_size = Vector2(92, 92)
 		ic_wrap.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		ic_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var ic_sb := StyleBoxFlat.new()
-		ic_sb.bg_color = Color(0.05, 0.14, 0.30, 0.24)
-		ic_sb.border_color = Color(1.0, 1.0, 1.0, 0.36)
-		ic_sb.set_border_width_all(2)
-		ic_sb.set_corner_radius_all(20)
-		ic_sb.set_content_margin_all(8)
-		ic_wrap.add_theme_stylebox_override("panel", ic_sb)
+		ic_wrap.add_theme_stylebox_override("panel", StyleBoxEmpty.new())  # el icono solo, sin marco
 
 		var ic := TextureRect.new()
 		ic.texture = _load_xp_icon(str(app.get("xp_icon", "")), str(app.get("icon", "star")))
@@ -384,7 +389,7 @@ func _ready() -> void:
 			var tsz := ic.texture.get_size()
 			zoomed.region = Rect2(tsz / 6.0, tsz / 1.5)
 			ic.texture = zoomed
-		ic.custom_minimum_size = Vector2(76, 76)
+		ic.custom_minimum_size = Vector2(88, 88)
 		ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		ic.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -525,23 +530,24 @@ func _ready() -> void:
 	var brow := HBoxContainer.new()
 	brow.add_theme_constant_override("separation", 8)
 	var start_b := Button.new()
-	start_b.text = "Inicio"
-	start_b.custom_minimum_size = Vector2(106, 42)
+	start_b.custom_minimum_size = Vector2(66, 48)
 	start_b.focus_mode = Control.FOCUS_NONE
-	var ssb := StyleBoxFlat.new()
-	ssb.bg_color = XP_GREEN
-	ssb.border_color = Color("a2e68c")
-	ssb.set_border_width_all(2)
-	ssb.set_corner_radius_all(10)
-	start_b.add_theme_stylebox_override("normal", ssb)
-	start_b.add_theme_stylebox_override("hover", ssb)
-	start_b.add_theme_color_override("font_color", Color.WHITE)
-	start_b.add_theme_font_size_override("font_size", 21)
+	start_b.tooltip_text = "Inicio"
+	start_b.flat = true
+	start_b.expand_icon = true
+	start_b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	for st: String in ["normal", "hover", "pressed"]:
+		var stsb := StyleBoxFlat.new()
+		stsb.bg_color = Color(0.5, 0.6, 0.8, 0.0 if st == "normal" else 0.3)
+		stsb.set_corner_radius_all(8)
+		stsb.set_content_margin_all(5)
+		start_b.add_theme_stylebox_override(st, stsb)
+	_start_btn = start_b
+	_task_sb = barsb
 	start_b.pressed.connect(_close_window_to_desktop)
 	brow.add_child(start_b)
 
 	var mid := Label.new()
-	mid.text = TASK_IDLE
 	mid.clip_text = true
 	mid.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_task_lbl = mid
@@ -588,6 +594,7 @@ func _ready() -> void:
 
 	_power = PowerFx.new()
 	add_child(_power)
+	_apply_os()
 	visibility_changed.connect(func() -> void:
 		if not visible:
 			_end_hijack()
@@ -785,6 +792,23 @@ func _sync_wallpapers_state(wp_owned: Array, wp_active: String) -> void:
 	_wp_active = wp_active if wp_active != "" else "bliss_xp"
 	if _bg_rect:
 		_bg_rect.texture = _load_wallpaper_tex(_wp_active)
+		_apply_os()
+
+
+func _os() -> Dictionary:
+	return OS_INFO.get(str(Catalog.wallpaper(_wp_active).get("os", "xp")), OS_INFO["xp"])
+
+
+## El logo de inicio y la barra de tareas acompañan al fondo.
+func _apply_os() -> void:
+	var os := _os()
+	_start_btn.icon = load("res://assets/ui/os/%s.png" % str(os["logo"]))
+	_task_sb.bg_color = os["bar"]
+	var light: bool = (os["bar"] as Color).get_luminance() > 0.6
+	_task_lbl.add_theme_color_override("font_color", Color("1f2937") if light else Color("dce9ff"))
+	_power.logo = _start_btn.icon
+	_power.os_name = str(os["name"])
+	_task_reset()
 
 
 func _load_xp_icon(xp_name: String, fallback_svg: String) -> Texture2D:
@@ -937,7 +961,7 @@ func _task_reset() -> void:
 		_task_tw.kill()
 	if _task_lbl == null:
 		return
-	_task_lbl.text = TASK_IDLE
+	_task_lbl.text = str(_os()["name"]) + " · Pulse"
 	_task_lbl.modulate.a = 1.0
 	_task_lbl.add_theme_color_override("font_color", Color("dce9ff"))
 
@@ -1591,7 +1615,7 @@ func _fill_notepad_dark() -> void:
 
 func _black_sheet() -> VBoxContainer:
 	var sheet := PanelContainer.new()
-	sheet.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sheet.custom_minimum_size.y = maxf(320.0, _screen.size.y - 96.0)  # llena la ventana
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color.BLACK
 	sb.border_color = Color("374151")
@@ -1690,6 +1714,7 @@ func _show_popup(kind: String) -> void:
 	bl.text = txt
 	bl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	bl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bl.custom_minimum_size.x = 210  # sin ancho mínimo, el texto ajustado estira la ventana
 	bl.add_theme_font_size_override("font_size", 18)
 	bl.add_theme_color_override("font_color", Color("1f2937"))
 	row.add_child(bl)
@@ -1702,6 +1727,8 @@ func _show_popup(kind: String) -> void:
 	ok.custom_minimum_size.y = 48
 	vb.add_child(ok)
 	_popup_layer.add_child(card)
+	card.reset_size()
+	card.reset_size.call_deferred()
 	var room := _popup_layer.size - Vector2(350.0, 210.0)
 	card.position = Vector2(randf_range(6.0, maxf(8.0, room.x)), randf_range(6.0, maxf(8.0, room.y)))
 	Sfx.play("click", -4.0, 0.8)

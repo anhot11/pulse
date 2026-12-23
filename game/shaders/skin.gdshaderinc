@@ -43,6 +43,7 @@ uniform float rim_amount : hint_range(0.0, 1.0) = 0.18;
 // (barba, cuero cabelludo, altura real con la pose, oclusión de cuello y pliegues)
 varying vec4 v_m;
 varying vec3 v_p;
+varying float v_wet;  // mojado de esta zona: lo calcula fragment() y lo usa light()
 
 #include "res://shaders/jiggle.gdshaderinc"
 
@@ -122,13 +123,21 @@ void fragment() {
 
 	// Mojado: oscurece ~24% y baja rugosidad a 0.15 (brillo húmedo natural).
 	// Curva suave (sin escalón al empezar a mojarse ni al secarse).
-	float wet_k = smoothstep(0.0, 1.0, clamp(wetness, 0.0, 1.0));
+	// Mojado por zonas: la toalla seca donde se pasa (canal G) y, al aire, brazos, piernas y
+	// cara se secan antes que el pecho, que es lo último que conserva agua.
+	vec2 fuv = vec2((v_p.x + 1.25) / 2.5, 1.0 - (v_p.y + 1.7) / 3.4);
+	vec2 body_map = texture(foam_tex, fuv).rg;
+	float chest_y = (v_p.y - 0.52) / 0.30;
+	float slow = exp(-chest_y * chest_y) * (1.0 - smoothstep(0.26, 0.46, abs(v_p.x)));
+	float lag = 0.45 * (1.0 - slow);
+	float wet_l = clamp((wetness - lag) / (1.0 - lag), 0.0, 1.0) * (1.0 - body_map.g);
+	v_wet = wet_l;
+	float wet_k = smoothstep(0.0, 1.0, wet_l);
 	c *= mix(1.0, 0.76, wet_k);
 	rough = mix(rough, mix(0.24, 0.13, clamp(wet_spec, 0.0, 1.0)), wet_k);
 
 	// Espuma.
-	vec2 fuv = vec2((v_p.x + 1.25) / 2.5, 1.0 - (v_p.y + 1.7) / 3.4);
-	float foam = texture(foam_tex, fuv).r;
+	float foam = body_map.r;
 	if (foam > 0.01) {
 		vec2 q = v_p.xy * vec2(70.0, 70.0) + vec2(v_p.z * 40.0, 0.0);
 		vec2 cell = fract(q) - 0.5;
@@ -147,7 +156,7 @@ void fragment() {
 		NORMAL_MAP_DEPTH = normal_strength;
 	}
 #endif
-	if (wet_flow && wetness > 0.01) {
+	if (wet_flow && wet_l > 0.01) {
 		// Regueros selectivos y orgánicos (NO cubren todo el cuerpo por igual ni parecen falsos);
 		// en las piernas, a media intensidad.
 		float col_var = sin(v_p.x * 11.0 + v_p.z * 7.0) * 0.5 + 0.5;
@@ -163,7 +172,7 @@ void fragment() {
 		vec2 wn = texture(wet_normal_tex, wuv).rg * 2.0 - 1.0;
 		// Relieve en los ejes del cuerpo y no en la tangente del atlas: sin saltos en las
 		// costuras de UV (y LITE no necesita tangentes).
-		vec3 dir = vec3(wn.x * 0.894, -wn.y, wn.x * 0.447) * (wetness * stream_mask * 0.36);
+		vec3 dir = vec3(wn.x * 0.894, -wn.y, wn.x * 0.447) * (wet_l * stream_mask * 0.36);
 		vec3 dv = (VIEW_MATRIX * (MODEL_MATRIX * vec4(dir, 0.0))).xyz;
 		vec3 n0 = NORMAL * inversesqrt(max(dot(NORMAL, NORMAL), 1e-8));
 		vec3 nw = n0 + dv - n0 * dot(n0, dv);
@@ -174,7 +183,7 @@ void fragment() {
 	float rim = pow(max(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 1e-5), 3.0);
 	EMISSION = c * scatter_tint * rim * rim_amount * 0.25;
 #else
-	SPECULAR = mix(0.25, 0.25 + wet_spec, wetness);
+	SPECULAR = mix(0.25, 0.25 + wet_spec, wet_l);
 #endif
 }
 
@@ -191,7 +200,7 @@ void light() {
 	float shininess = exp2(10.0 * (1.0 - ROUGHNESS) + 1.0);
 	float spec = pow(clamp(dot(NORMAL, h), 1e-5, 1.0), shininess) * (shininess + 8.0) / (8.0 * PI);
 	float fresnel = 0.04 + 0.96 * pow(max(1.0 - clamp(dot(VIEW, h), 0.0, 1.0), 1e-5), 5.0);
-	float amount = specular_amount + clamp(wetness, 0.0, 1.0) * wet_spec;
+	float amount = specular_amount + v_wet * wet_spec;
 	SPECULAR_LIGHT += spec * fresnel * amount * clamp(ndl, 0.0, 1.0) * ATTENUATION * LIGHT_COLOR / PI;
 }
 #endif

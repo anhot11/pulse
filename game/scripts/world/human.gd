@@ -349,7 +349,7 @@ func _bind(root: Node) -> void:
 	if extras is Dictionary and (extras as Dictionary).has("pulse_masks"):
 		names = str(extras["pulse_masks"]).split(",", false)
 	map.build(body, skeleton, gender == "f", names)
-	foam_image = Image.create(64, 96, false, Image.FORMAT_L8)
+	foam_image = Image.create(64, 96, false, Image.FORMAT_RG8)  # R: espuma; G: secado con la toalla
 	foam_texture = ImageTexture.create_from_image(foam_image)
 	_make_skin_material(body.get_active_material(0) as StandardMaterial3D)
 	if map.ok:
@@ -684,7 +684,7 @@ func _dress() -> void:
 	var st := current_set_state()
 	outfit.apply(Wardrobe.resolve(st), st.get("colors", {}))
 	reset_secondary_materials()
-	outfit.set_wet(wetness * 0.8)
+	outfit.set_wet(_cloth_wet())
 	_apply_ground_offset()
 	set_body_weight(body_weight)
 	# El gorro aplasta el pelo: se oculta la melena y queda el color en el cuero cabelludo.
@@ -779,11 +779,11 @@ func set_wetness(w: float) -> void:
 	# Solo el peinado visible: los demás lo reciben en set_hair al elegirlos.
 	for k: String in _hair_mats:
 		if (_hair[k] as MeshInstance3D).visible:
-			(_hair_mats[k] as ShaderMaterial).set_shader_parameter("wetness", wetness)
+			(_hair_mats[k] as ShaderMaterial).set_shader_parameter("wetness", wetness * (1.0 - _hair_dry))
 	if _brow_mat:
 		_brow_mat.set_shader_parameter("wetness", wetness)
 	if outfit:
-		outfit.set_wet(wetness * 0.8)
+		outfit.set_wet(_cloth_wet())
 
 
 ## Pinta espuma en un punto del cuerpo (global). Devuelve la cantidad añadida.
@@ -803,10 +803,10 @@ func paint_foam(point_global: Vector3, radius_m := 0.06) -> float:
 			var d := Vector2(x + 0.5 - cx, y + 0.5 - cy).length() / maxf(r, 0.5)
 			if d > 1.0:
 				continue
-			var v := foam_image.get_pixel(x, y).r
-			var nv := minf(1.0, v + (1.0 - d * d) * 0.35)
-			added += nv - v
-			foam_image.set_pixel(x, y, Color(nv, nv, nv))
+			var px := foam_image.get_pixel(x, y)
+			var nv := minf(1.0, px.r + (1.0 - d * d) * 0.35)
+			added += nv - px.r
+			foam_image.set_pixel(x, y, Color(nv, px.g, 0.0))
 	foam_texture.update(foam_image)
 	_rub_point = local
 	_rub_t = 0.6
@@ -827,15 +827,82 @@ func rinse_foam(amount: float, line_u := 9.0) -> float:
 				continue
 			v = maxf(0.0, v - k)
 			left += v
-			foam_image.set_pixel(x, y, Color(v, v, v))
+			foam_image.set_pixel(x, y, Color(v, foam_image.get_pixel(x, y).g, 0.0))
 	foam_texture.update(foam_image)
 	return left
 
 
 func clear_foam() -> void:
 	if foam_image:
-		foam_image.fill(Color.BLACK)
+		for y in 96:
+			for x in 64:
+				foam_image.set_pixel(x, y, Color(0.0, foam_image.get_pixel(x, y).g, 0.0))
 		foam_texture.update(foam_image)
+
+
+# --- Secarse con la toalla ----------------------------------------------------------------
+
+## Suma del mapa de secado que equivale a haber pasado la toalla por todo el cuerpo.
+const DRY_FULL := 900.0
+var _dry_sum := 0.0
+var _hair_dry := 0.0
+
+
+## Pasa la toalla por un punto (global): esa zona queda seca aunque el resto siga mojado.
+func paint_dry(point_global: Vector3, radius_m := 0.1) -> void:
+	if foam_image == null or map == null:
+		return
+	var local := skeleton.global_transform.affine_inverse() * point_global
+	var n := map.norm_point(local)
+	var cx := (n.x + 1.25) / 2.5 * 64.0
+	var cy := (1.0 - (n.y + 1.7) / 3.4) * 96.0
+	var r := radius_m / map.scale / 2.5 * 64.0
+	for y in range(maxi(0, int(cy - r - 1)), mini(96, int(cy + r + 2))):
+		for x in range(maxi(0, int(cx - r - 1)), mini(64, int(cx + r + 2))):
+			var d := Vector2(x + 0.5 - cx, y + 0.5 - cy).length() / maxf(r, 0.5)
+			if d > 1.0:
+				continue
+			var px := foam_image.get_pixel(x, y)
+			var g := minf(1.0, px.g + (1.0 - d * d) * 0.16)
+			_dry_sum += g - px.g
+			foam_image.set_pixel(x, y, Color(px.r, g, 0.0))
+	foam_texture.update(foam_image)
+	_rub_point = local
+	_rub_t = 0.6
+	set_wetness(wetness)
+
+
+func dry_hair(amount: float) -> void:
+	_hair_dry = minf(1.0, _hair_dry + amount)
+	set_wetness(wetness)
+
+
+## Parte del cuerpo ya seca con la toalla (0..1).
+func towel_progress() -> float:
+	return clampf(_dry_sum / DRY_FULL, 0.0, 1.0)
+
+
+## Olvida lo secado: al volver a mojarse o cuando ya no queda agua.
+func clear_dry() -> void:
+	if _dry_sum <= 0.0 and _hair_dry <= 0.0:
+		return
+	_dry_sum = 0.0
+	_hair_dry = 0.0
+	if foam_image:
+		for y in 96:
+			for x in 64:
+				foam_image.set_pixel(x, y, Color(foam_image.get_pixel(x, y).r, 0.0, 0.0))
+		foam_texture.update(foam_image)
+	set_wetness(wetness)
+
+
+## Dónde está la toalla mientras se frota (global).
+func rub_global_position() -> Vector3:
+	return skeleton.global_transform * _rub_point
+
+
+func _cloth_wet() -> float:
+	return wetness * 0.8 * (1.0 - towel_progress())
 
 
 func foam_total() -> float:
@@ -902,6 +969,9 @@ var _gesture_left := 0.0
 
 func set_action(a: String) -> void:
 	action = a
+	if a != "gesture":
+		_posing = false
+		pose_frozen = false
 	if a != "":
 		_grooming = false
 	if a == "dance":
@@ -1065,6 +1135,8 @@ func play_gesture(id: String) -> float:
 	var d := DanceLibrary.find(id)
 	if str(d.get("kind", "proc")) != "clip":
 		return 0.0
+	_posing = false
+	pose_frozen = false
 	action = "gesture"
 	dance_style = str(d["id"])
 	dance_t = 0.0
@@ -1072,6 +1144,31 @@ func play_gesture(id: String) -> float:
 	_clip_active = _active_clip_path != ""
 	_gesture_left = clampf(float(d.get("duration", 2.5)), 0.8, 8.5)
 	return _gesture_left
+
+
+# --- Poses elegidas por el jugador --------------------------------------------------------
+
+## Pose abierta: la animación no se acaba sola. Congelada, se queda en el instante elegido.
+var _posing := false
+var pose_frozen := false
+var _pose_len := 1.0
+
+
+func start_pose(id: String) -> bool:
+	if play_gesture(id) <= 0.0:
+		return false
+	_posing = true
+	_pose_len = maxf(float(DanceLibrary.find(id).get("duration", 1.0)), 0.1)
+	return true
+
+
+func is_posing() -> bool:
+	return _posing and action == "gesture"
+
+
+## Mueve la animación adelante o atrás (k = 1 la recorre entera).
+func scrub_pose(k: float) -> void:
+	dance_t = fposmod(dance_t + k * _pose_len, _pose_len)
 
 
 func set_dance_style(id: String) -> void:
@@ -1421,6 +1518,8 @@ static func _ray_capsule(o: Vector3, d: Vector3, a: Vector3, b: Vector3, r: floa
 ## Caminar hasta un punto (espacio del padre): se gira mientras arranca, anda y vuelve a mirar
 ## a `end_yaw`. Se puede llamar en marcha: conserva la velocidad y corrige el rumbo.
 func walk_to(target: Vector3, end_yaw := 0.0) -> void:
+	if action == "gesture":
+		set_action("")  # al echar a andar suelta la pose
 	_walk_to = Vector3(target.x, position.y, target.z)
 	_end_yaw = end_yaw
 	var to := _walk_to - position
@@ -2570,8 +2669,9 @@ func _update_skeleton(delta: float) -> void:
 	# Si hay un clip externo de Mixamo activo, aplica el retargeting matemático limpio
 	# (sin sumar poses procedurales encima que deforman hombros o brazos).
 	if action in ["dance", "workout", "gesture"] and _clip_active and _active_clip_path != "":
-		dance_t += delta
-		if action == "gesture":
+		if not pose_frozen:
+			dance_t += delta
+		if action == "gesture" and not _posing:
 			_gesture_left -= delta
 			if _gesture_left <= 0.0:
 				set_action("")
@@ -3512,7 +3612,7 @@ func _wrist_goal(side: String) -> Vector3:
 			return top + _left * s * (0.06 + sin(_t * 6.0 + s) * 0.03)
 		"dry":
 			# Una mano en cada borde de la toalla, frotando el pecho a la vez de lado a lado.
-			return chest + _up * 0.045 + _left * s * 0.185 + _fwd * 0.245 + _left * sin(_t * 7.5) * 0.045 + _up * cos(_t * 7.5 + s) * 0.022
+			return chest + _up * 0.045 + _left * s * 0.185 + _fwd * 0.245 + _left * sin(_t * 1.6) * 0.008 + _up * cos(_t * 1.6 + s) * 0.006
 		"cheer":
 			return sh + _frame(side, Vector3(0.16, 0.92, 0.12) * L)
 		"cradle":

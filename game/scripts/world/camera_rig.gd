@@ -20,7 +20,7 @@ const SHOTS := {
 	# Gym exterior del patio (relativo al centro del patio).
 	"gym": {"pos": Vector3(1.48, 1.32, 3.25), "look": Vector3(1.48, 0.96, 0.45), "fov": 42.0},
 	# La calle: cliente y repartidor delante de la puerta (relativo a la calle).
-	"street": {"pos": Vector3(0.25, 1.4, 4.1), "look": Vector3(0.12, 1.0, 0.0), "fov": 40.0},
+	"street": {"pos": Vector3(0.12, 1.45, 5.3), "look": Vector3(0.04, 0.86, 0.0), "fov": 40.0},
 	# Mirar estrellas acostado en la manta del patio (plano contrapicado al cielo).
 	"stargaze": {"pos": Vector3(-0.6, 0.65, 2.45), "look": Vector3(-0.15, 3.25, -2.0), "fov": 60.0},
 }

@@ -16,6 +16,29 @@ const BUILTIN_GYM := [
 ]
 
 
+## Poses que se eligen manteniendo el dedo sobre el personaje: nombre y lo que aporta quedarse
+## en ella (necesidad que recupera; "fitness" entrena la habilidad de Físico).
+const POSES: Array[Dictionary] = [
+	{"id": "arm_stretching", "name": "Estirarse", "gives": "energy"},
+	{"id": "yawn", "name": "Bostezar", "gives": "sleep"},
+	{"id": "praying", "name": "Meditar", "gives": "sleep"},
+	{"id": "sitting_laughing", "name": "Reírse sentado", "gives": "fun"},
+	{"id": "male_laying_pose", "name": "Tumbarse", "gives": "energy"},
+	{"id": "laying_hand_gesture", "name": "Charlar tumbado", "gives": "fun"},
+	{"id": "nervously_look_around", "name": "Mirar con nervios", "gives": "fun"},
+	{"id": "dismissing_gesture", "name": "Pasar del tema", "gives": "fun"},
+	{"id": "hip_hop_dancing", "name": "Hip hop", "gives": "fun"},
+	{"id": "boxing", "name": "Boxear", "gives": "fitness"},
+	{"id": "jogging", "name": "Trotar", "gives": "fitness"},
+	{"id": "speedbag", "name": "Pera de boxeo", "gives": "fitness"},
+	{"id": "snatch", "name": "Arrancada", "gives": "fitness"},
+	{"id": "crouch_to_stand", "name": "Agacharse", "gives": "energy"},
+	{"id": "drunk_walk", "name": "Mareo", "gives": "fun"},
+	{"id": "fall_flat", "name": "Caída", "gives": "fun"},
+	{"id": "running_to_turn", "name": "Media vuelta", "gives": "fun"},
+	{"id": "pike_walk", "name": "Marcha", "gives": "fun"},
+]
+
 const CATEGORIES := ["dance", "gym", "gesture", "rest", "move"]
 static var _clips_cache: Array[Dictionary] = []
 static var _clips_loaded := false

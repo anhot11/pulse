@@ -4,8 +4,8 @@ extends Node3D
 ## main la construye lejos de la casa cuando llega un pedido y la libera al volver a entrar.
 
 const DOOR := Vector3(-0.95, 0.0, -1.25)
-const PLAYER_SPOT := Vector3(-0.45, 0.0, 0.1)
-const COURIER_SPOT := Vector3(0.62, 0.0, 0.1)
+const PLAYER_SPOT := Vector3(-0.36, 0.0, 0.25)
+const COURIER_SPOT := Vector3(0.44, 0.0, 0.25)
 const BACK := -1.6
 
 var courier: Human
@@ -45,7 +45,7 @@ func hand_over() -> void:
 
 func _process(_delta: float) -> void:
 	if courier and _bag and _bag.visible:
-		_bag.global_position = courier.hand_global_position("r") + Vector3(0.0, -0.17, 0.05)
+		_bag.global_position = courier.hand_global_position("l") + Vector3(0.0, -0.17, 0.04)  # la mano del lado de la cámara
 
 
 func _mat(c: Color, rough := 0.8, glow := 0.0) -> StandardMaterial3D:
@@ -148,7 +148,7 @@ func _build_set(night: float) -> void:
 		lamp.omni_range = 5.5
 		lamp.shadow_enabled = false
 		add_child(lamp)
-	_build_bike(Vector3(1.75, 0.0, 0.75))
+	_build_bike(Vector3(0.3, 0.0, -0.85))
 
 	_bag = Node3D.new()
 	add_child(_bag)
@@ -164,7 +164,7 @@ func _build_set(night: float) -> void:
 func _build_bike(at: Vector3) -> void:
 	var bike := Node3D.new()
 	bike.position = at
-	bike.rotation.y = 0.35
+	bike.rotation.y = 0.12
 	add_child(bike)
 	var tires := House.m_new()
 	for x: float in [-0.52, 0.52]:

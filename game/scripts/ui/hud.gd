@@ -22,13 +22,13 @@ signal slots_delta(delta_coins: int, msg: String)
 signal dance_picked(style_id: String)
 signal gym_picked(style_id: String)
 signal gym_pulse
-signal gesture_picked(id: String)
 signal shop_buy(item_id: String, price: int)
 signal buy_wallpaper(wp_id: String, price: int)
 signal apply_wallpaper(wp_id: String)
 signal order_food(item_id: String, price: int)
 ## Salir a la calle a por el pedido que ya está en la puerta.
 signal go_outside
+signal phone_app_installed(app_id: String)
 signal pc_coins(amount: int, msg: String)
 signal pc_game(game_id: String)
 signal plant_action(slot: int, op: String)
@@ -71,7 +71,6 @@ var stats_button: Button
 var stats_panel: PanelContainer
 var weather_button: Button
 var weather_panel: PanelContainer
-var gestures_panel: PanelContainer
 var quests_button: Button
 var quests_panel: PanelContainer
 var _quests_count_lbl: Label
@@ -139,6 +138,8 @@ var _phone_overlay: Control
 var _phone_screen: String = "home"
 var _phone_clock_lbl: Label
 var _phone_coins_lbl: Label
+var _phone_apps: Array[String] = []
+var _phone_installing := ""
 var _delivery_btn: Button
 var _delivery_here := false
 var _dialog: PanelContainer
@@ -239,8 +240,6 @@ func _ready() -> void:
 	col.add_child(stats_panel)
 	weather_panel = _build_weather_panel()
 	col.add_child(weather_panel)
-	gestures_panel = _build_gestures_panel()
-	col.add_child(gestures_panel)
 	quests_panel = _build_quests_panel()
 	col.add_child(quests_panel)
 	set_quests({}, {})
@@ -330,7 +329,7 @@ func _ready() -> void:
 	root.add_child(_transition)
 	_led_rect = _build_led_overlay()
 	root.add_child(_led_rect)
-	for panel: Control in [stats_panel, weather_panel, gestures_panel, quests_panel]:
+	for panel: Control in [stats_panel, weather_panel, quests_panel]:
 		panel.visibility_changed.connect(_sync_phone_btn)
 	set_weather(_weather_kind)
 	set_mode("main")
@@ -372,7 +371,7 @@ func _process(delta: float) -> void:
 
 ## El botón del celular se aparta mientras hay un panel abierto: tapaba su botón de cerrar.
 func _sync_phone_btn() -> void:
-	var covered := stats_panel.visible or weather_panel.visible or gestures_panel.visible or quests_panel.visible
+	var covered := stats_panel.visible or weather_panel.visible or quests_panel.visible
 	_phone_btn.visible = _has_phone and _mode in ["main", "food"] and not covered
 
 
@@ -514,14 +513,11 @@ func _build_top_row() -> Control:
 	stats_button = UiKit.icon_button(Catalog.icon("stats"), TOP_BTN)
 	stats_button.tooltip_text = "Estados"
 	stats_button.pressed.connect(func() -> void: open_stats(not stats_panel.visible))
-	var gest_btn := UiKit.icon_button(Catalog.icon("star"), TOP_BTN)
-	gest_btn.tooltip_text = "Gestos"
-	gest_btn.pressed.connect(func() -> void: open_gestures(not gestures_panel.visible))
 	gear_button = UiKit.icon_button(Catalog.icon("gear"), TOP_BTN)
 	gear_button.tooltip_text = "Ajustes"
 	gear_button.pressed.connect(func() -> void: open_settings(not settings_panel.visible))
 	# Clima, Estados y Ajustes van juntos.
-	_top_icon_btns = [quests_button, gest_btn, weather_button, stats_button, gear_button]
+	_top_icon_btns = [quests_button, weather_button, stats_button, gear_button]
 	for tb: Button in _top_icon_btns:
 		icons.add_child(tb)
 	return bar
@@ -621,7 +617,6 @@ func open_stats(on: bool) -> void:
 	UiKit.set_icon_button_on(stats_button, on)
 	if on:
 		open_weather(false)
-		open_gestures(false)
 		open_quests(false)
 		settings_panel.visible = false
 
@@ -631,17 +626,6 @@ func open_weather(on: bool) -> void:
 	UiKit.set_icon_button_on(weather_button, on)
 	if on:
 		open_stats(false)
-		open_gestures(false)
-		open_quests(false)
-		settings_panel.visible = false
-
-
-func open_gestures(on: bool) -> void:
-	if gestures_panel:
-		gestures_panel.visible = on
-	if on:
-		open_stats(false)
-		open_weather(false)
 		open_quests(false)
 		settings_panel.visible = false
 
@@ -667,7 +651,6 @@ func open_quests(on: bool) -> void:
 	if on:
 		open_stats(false)
 		open_weather(false)
-		open_gestures(false)
 		settings_panel.visible = false
 		_sync_quests_tab()
 
@@ -719,8 +702,6 @@ func close_top_panel() -> bool:
 		open_stats(false)
 	elif weather_panel.visible:
 		open_weather(false)
-	elif gestures_panel.visible:
-		open_gestures(false)
 	else:
 		return false
 	return true
@@ -1266,34 +1247,6 @@ func _next_banner() -> void:
 	show_banner(str(b[0]), str(b[1]), float(b[2]))
 
 
-func _build_gestures_panel() -> PanelContainer:
-	var card := PanelContainer.new()
-	card.add_theme_stylebox_override("panel", UiKit.glass(0.86, 30, 14))
-	card.visible = false
-	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 8)
-	var head := HBoxContainer.new()
-	var t := UiKit.small("Gestos (Mixamo)")
-	t.add_theme_font_size_override("font_size", 26)
-	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	head.add_child(t)
-	var x := UiKit.icon_button(Catalog.icon("close"), 44)
-	x.pressed.connect(func() -> void: open_gestures(false))
-	head.add_child(x)
-	col.add_child(head)
-	var gr := UiKit.grid(3)
-	for g: Dictionary in DanceLibrary.list_gestures():
-		var gid := str(g["id"])
-		var b := UiKit.chip(str(g["name"]), false, func() -> void:
-			gesture_picked.emit(gid)
-			open_gestures(false), Color("8c78d4"))
-		b.add_theme_font_size_override("font_size", 19)
-		gr.add_child(b)
-	col.add_child(gr)
-	card.add_child(col)
-	return card
-
-
 func _build_led_overlay() -> ColorRect:
 	var r := ColorRect.new()
 	r.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -1763,7 +1716,6 @@ func set_mode(mode: String) -> void:
 		hide_toast()
 		open_stats(false)
 		open_weather(false)
-		open_gestures(false)
 	if mode not in ["main", "food", "busy"]:
 		open_quests(false)
 	if mode in ["pc", "tv"]:
@@ -2175,6 +2127,15 @@ func _build_street_ui() -> void:
 func set_delivery_here(on: bool) -> void:
 	_delivery_here = on
 	_delivery_btn.visible = on and _mode == "main"
+	_place_delivery_btn()
+
+
+## Justo encima de la barra de cuartos: no tapa la cara.
+func _place_delivery_btn() -> void:
+	if _delivery_btn == null:
+		return
+	_delivery_btn.offset_bottom = minf(bottom_ui_top(), get_viewport().get_visible_rect().size.y) - 14.0
+	_delivery_btn.offset_top = _delivery_btn.offset_bottom - 72.0
 
 
 ## Frase de un personaje con sus respuestas; `picked` recibe el número de la elegida.
@@ -2487,7 +2448,6 @@ func open_phone(on: bool) -> void:
 	if on:
 		open_stats(false)
 		open_weather(false)
-		open_gestures(false)
 		open_quests(false)
 		settings_panel.visible = false
 		_open_phone_app("home")
@@ -2523,7 +2483,7 @@ func _fill_phone() -> void:
 	if _phone_body == null:
 		return
 	UiKit.clear(_phone_body)
-	var home := _phone_screen not in ["comidaya", "health"]
+	var home := _phone_screen not in ["comidaya", "health", "store"]
 	if home:
 		_phone_screen = "home"
 	_phone_wall.visible = home
@@ -2533,6 +2493,8 @@ func _fill_phone() -> void:
 	_phone_nav.queue_redraw()
 	if home:
 		_fill_phone_home()
+	elif _phone_screen == "store":
+		_fill_phone_store()
 	elif _phone_screen == "comidaya":
 		_fill_phone_comidaya()
 	else:
@@ -2548,21 +2510,136 @@ func _fill_phone_home() -> void:
 		ob.add_theme_color_override("font_color", Color("fde047"))
 		_phone_body.add_child(ob)
 	var gr := UiKit.grid(4)
-	# Como en el PC: una app sin servicio en la zona no aparece.
-	if CountriesConfig.app_enabled(_country_id, "phone_comidaya"):
-		gr.add_child(_phone_app("ComidaYa", load("res://assets/ui/icons/comidaya.png"), Color.TRANSPARENT,
-			func() -> void: _open_phone_app("comidaya"), 1.0, 0.0))
-	gr.add_child(_phone_app("Salud", load("res://assets/ui/xp_icons/health.png"), Color("fff5f5"),
-		func() -> void: _open_phone_app("health"), 1.5, 0.0))
-	gr.add_child(_phone_app("Objetivos", Catalog.icon("star"), Color("6d4bd8"), _phone_shortcut(open_quests)))
 	gr.add_child(_phone_app("Clima", Catalog.icon("sun"), Color("3d8bf2"), _phone_shortcut(open_weather)))
+	# Como en un móvil real: las demás solo salen cuando se instalan desde Play Store.
+	for app: Dictionary in PHONE_APPS:
+		var aid := str(app["id"])
+		if aid in _phone_apps and _phone_app_allowed(app):
+			gr.add_child(_phone_app(str(app["name"]), _phone_app_icon(app), app["bg"] as Color,
+				func() -> void: _launch_phone_app(aid), float(app["zoom"]), float(app["margin"])))
 	_phone_body.add_child(gr)
 	UiKit.clear(_phone_dock)
 	var dock := HBoxContainer.new()
+	dock.add_child(_phone_app("Play Store", load("res://assets/ui/os/playstore.png"), Color("ffffff"),
+		func() -> void: _open_phone_app("store")))
 	dock.add_child(_phone_app("Estados", Catalog.icon("stats"), Color("ffffff"), _phone_shortcut(open_stats)))
-	dock.add_child(_phone_app("Gestos", Catalog.icon("ball"), Color("35c06a"), _phone_shortcut(open_gestures)))
 	dock.add_child(_phone_app("Ajustes", Catalog.icon("gear"), Color("c9ced6"), _phone_shortcut(open_settings)))
 	_phone_dock.add_child(dock)
+
+
+## Apps que se descargan en Play Store. key: permiso del país ("" = en todos).
+const PHONE_APPS: Array[Dictionary] = [
+	{"id": "comidaya", "name": "ComidaYa", "icon": "res://assets/ui/icons/comidaya.png", "bg": Color(0, 0, 0, 0), "zoom": 1.0, "margin": 0.0,
+		"key": "phone_comidaya", "size": "24 MB", "desc": "Pide comida y un repartidor te la lleva a la puerta."},
+	{"id": "health", "name": "Salud", "icon": "res://assets/ui/xp_icons/health.png", "bg": Color("fff5f5"), "zoom": 1.5, "margin": 0.0,
+		"key": "", "size": "11 MB", "desc": "Peso, calorías, ánimo y repeticiones del gym."},
+	{"id": "quests", "name": "Objetivos", "icon": "res://ui/icons/star.svg", "bg": Color("6d4bd8"), "zoom": 1.0, "margin": 14.0,
+		"key": "", "size": "7 MB", "desc": "Misiones del día, metas de vida y habilidades."},
+	{"id": "casino", "name": "Casino XP", "icon": "res://assets/ui/xp_icons/slots.png", "bg": Color("fff3d6"), "zoom": 1.0, "margin": 8.0,
+		"key": "slots", "size": "38 MB", "desc": "La tragaperras de día y el club de noche, en el bolsillo."},
+]
+
+
+static func _phone_app_icon(app: Dictionary) -> Texture2D:
+	return load(str(app["icon"])) as Texture2D
+
+
+func _phone_app_allowed(app: Dictionary) -> bool:
+	return str(app["key"]) == "" or CountriesConfig.app_enabled(_country_id, str(app["key"]))
+
+
+func set_phone_apps(ids: Array) -> void:
+	_phone_apps.clear()
+	for x: Variant in ids:
+		_phone_apps.append(str(x))
+
+
+func _launch_phone_app(aid: String) -> void:
+	match aid:
+		"quests":
+			open_phone(false)
+			open_quests(true)
+		"casino":
+			open_phone(false)
+			enter_slots.emit()
+		_:
+			_open_phone_app(aid)
+
+
+func _fill_phone_store() -> void:
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 12)
+	head.add_child(TorBrowser._pic(load("res://assets/ui/os/playstore.png"), 48.0))
+	var ht := Label.new()
+	ht.text = "Play Store"
+	ht.add_theme_font_size_override("font_size", 28)
+	ht.add_theme_color_override("font_color", Color.WHITE)
+	head.add_child(ht)
+	_phone_body.add_child(head)
+	for app: Dictionary in PHONE_APPS:
+		if not _phone_app_allowed(app):
+			continue
+		var aid := str(app["id"])
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 14)
+		var tile := Panel.new()
+		tile.custom_minimum_size = Vector2(76, 76)
+		tile.clip_contents = true
+		tile.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var tsb := StyleBoxFlat.new()
+		tsb.bg_color = app["bg"]
+		tsb.set_corner_radius_all(18)
+		tile.add_theme_stylebox_override("panel", tsb)
+		var side := (76.0 - float(app["margin"]) * 1.7) * float(app["zoom"])
+		var ic := TorBrowser._pic(_phone_app_icon(app), 0.0)
+		ic.size = Vector2(side, side)
+		ic.position = Vector2.ONE * (76.0 - side) * 0.5
+		tile.add_child(ic)
+		row.add_child(tile)
+		var vb := VBoxContainer.new()
+		vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		vb.add_theme_constant_override("separation", 1)
+		for part: Array in [[str(app["name"]), 21, Color.WHITE], [str(app["desc"]), 15, Color("cbd5e1")], [str(app["size"]), 13, Color("94a3b8")]]:
+			var l := Label.new()
+			l.text = str(part[0])
+			l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			l.add_theme_font_size_override("font_size", int(part[1]))
+			l.add_theme_color_override("font_color", part[2] as Color)
+			vb.add_child(l)
+		row.add_child(vb)
+		var have := aid in _phone_apps
+		var b := UiKit.chip("Abrir" if have else ("…" if _phone_installing == aid else "Instalar"), true, func() -> void:
+			if aid in _phone_apps:
+				_launch_phone_app(aid)
+			else:
+				_install_phone_app(aid), Color("334155") if have else Color("01875f"))
+		b.size_flags_horizontal = Control.SIZE_SHRINK_END
+		b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		b.custom_minimum_size = Vector2(112, 58)
+		b.disabled = _phone_installing != "" and not have
+		row.add_child(b)
+		_phone_body.add_child(row)
+		if _phone_installing == aid:
+			var bar := _phone_bar(0.0, Color("01875f"))
+			_phone_body.add_child(bar)
+			bar.create_tween().tween_property(bar, "value", 1.0, PHONE_INSTALL_TIME)
+
+
+const PHONE_INSTALL_TIME := 1.8
+
+func _install_phone_app(aid: String) -> void:
+	if _phone_installing != "" or aid in _phone_apps:
+		return
+	_phone_installing = aid
+	Sfx.play("click_soft")
+	_fill_phone()
+	await get_tree().create_timer(PHONE_INSTALL_TIME).timeout
+	_phone_installing = ""
+	_phone_apps.append(aid)
+	phone_app_installed.emit(aid)
+	Sfx.play("coin", -4.0, 1.15)
+	if _phone_overlay.visible and _phone_screen in ["store", "home"]:
+		_fill_phone()
 
 
 func _fill_phone_health() -> void:
@@ -3018,8 +3095,7 @@ func _apply_responsive_layout() -> void:
 		_phone_btn.offset_left = -m_right - ph
 		_phone_btn.offset_top = under_top
 		_phone_btn.offset_bottom = under_top + ph
-	if _delivery_btn:
-		_delivery_btn.offset_top = under_top + _touch + 14.0
+	_place_delivery_btn.call_deferred()
 	# Cuartos y acciones: apilados en vertical; en horizontal comparten una sola fila.
 	_nav_box.vertical = not _landscape
 	_nav_box.add_theme_constant_override("separation", 12 if _landscape else 8)
@@ -3046,7 +3122,7 @@ func _apply_responsive_layout() -> void:
 		if b != null:
 			b.custom_minimum_size = Vector2(maxf(_nav_icon_size + 12.0, _touch), _nav_icon_size + btn_h_pad)
 	# Paneles y barras de modo: a todo el ancho en vertical; en horizontal, compactos.
-	for panel: Control in [stats_panel, weather_panel, gestures_panel, quests_panel]:
+	for panel: Control in [stats_panel, weather_panel, quests_panel]:
 		_dock(panel, minf(avail, 684.0), Control.SIZE_SHRINK_END)
 	_dock(mode_bar, minf(avail, 1120.0), Control.SIZE_SHRINK_CENTER)
 	_dock(dance_bar, minf(avail, 1120.0), Control.SIZE_SHRINK_CENTER)
@@ -3245,7 +3321,6 @@ func open_settings(on: bool) -> void:
 	if on:
 		open_stats(false)
 		open_weather(false)
-		open_gestures(false)
 		open_quests(false)
 		_fill_settings()
 

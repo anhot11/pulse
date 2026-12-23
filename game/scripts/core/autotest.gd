@@ -494,9 +494,27 @@ func _run() -> void:
 	await _wait(0.9)
 	await _shot("18_aclarado")
 	await _until(func() -> bool: return main.bath_step == "dry", 6.0)
-	await _wait(1.0)
+	await _wait(0.6)
+	# Secarse es una actividad: la toalla sigue al dedo y seca solo por donde pasa.
+	var tc: Vector2 = main.cam.unproject_position(main.human.chest_global_position())
+	for i in 14:
+		main.scrub(tc + Vector2(-70.0 + 10.0 * i, -40.0 + 9.0 * (i % 5)), 20.0)
+		await _wait(0.03)
 	await _shot("19_secado")
-	await _until(func() -> bool: return main.mode == "main", 6.0)
+	_metrics["towel_part"] = snappedf(main.human.towel_progress(), 0.01)
+	if main.human.towel_progress() <= 0.0 or main.human.wetness < 0.8 or main.bath_step != "dry":
+		_fail("frotar con la toalla no seca por zonas (%s)" % str(_metrics["towel_part"]))
+	var tvp: Vector2 = get_viewport().get_visible_rect().size
+	for pass_i in 6:
+		for gy in 24:
+			for gx in 7:
+				if main.bath_step == "dry":
+					main.scrub(Vector2(tvp.x * (0.2 + 0.1 * gx), tvp.y * (0.14 + 0.03 * gy)), 20.0)
+			await get_tree().process_frame
+	_metrics["towel_full"] = snappedf(main.human.towel_progress(), 0.01)
+	await _until(func() -> bool: return main.mode == "main", 4.0)
+	if main.mode != "main" or main.human.wetness > 0.2:
+		_fail("pasar la toalla por todo el cuerpo no termina de secar (%s)" % str(_metrics["towel_full"]))
 	await _wait(1.5)
 	# Sale de la ducha con el bañador puesto: nada le obliga a vestirse.
 	_metrics["after_bath_set"] = main.human.current_set
@@ -517,12 +535,18 @@ func _run() -> void:
 	for step: String in ["rinse", "dry"]:
 		main.do_action("done")
 		await _until(func() -> bool: return main.bath_step == step, 6.0)
+	main.do_action("done")
 	await _until(func() -> bool: return main.mode == "main", 6.0)
+	if main.human.wetness < 0.7:
+		_fail("sin toalla no sale mojada (%.2f)" % main.human.wetness)
+	await _wait(0.8)
+	await _shot("20c_sale_mojada")
 	await _until(func() -> bool: return main.is_idle(), 10.0)
 	if main.human.current_set != "daily":
 		_fail("tras ducharse vestido no conserva su ropa (%s)" % main.human.current_set)
 	main._on_setting("bath_swimsuit", true)
 	main.human.wear_set("swim")
+	main.human.set_wetness(0.0)
 
 	await _check_secondary("alto")
 	await _check_sound()
@@ -743,6 +767,16 @@ func _check_patio_and_living() -> void:
 		_fail("comprar celular_pulse no activa el celular")
 	else:
 		main.hud.open_phone(true)
+		main.hud.set_phone_apps([])
+		main.hud._open_phone_app("store")
+		await _wait(0.2)
+		await _shot("03h0_play_store")
+		main.hud._install_phone_app("comidaya")
+		await _until(func() -> bool: return "comidaya" in main.hud._phone_apps, 5.0)
+		if "comidaya" not in (main.settings.get("phone_apps", []) as Array):
+			_fail("instalar una app del celular no se guarda")
+		main.hud.set_phone_apps(["comidaya", "health", "quests", "casino"])
+		main.hud._open_phone_app("home")
 		await _wait(0.2)
 		await _shot("03h_celular_inicio")
 		main.hud._open_phone_app("comidaya")
@@ -981,6 +1015,28 @@ func _check_street_dark_crawl() -> void:
 	if main.human.is_crawling() or main.human.head_global_position().y < 1.2 or main.mode != "main":
 		_fail("al soltar no se levanta del suelo")
 	main._place_in("living")
+	# Pose sin botones: mantener sobre el personaje, elegir el instante, soltar y liberar.
+	await _wait(0.6)
+	main._finger = main.cam.unproject_position(main.human.chest_global_position())
+	main._finger_start = main._finger
+	main._finger_down = true
+	main._pose_pending = true
+	main._pose_t = 0.0
+	await _until(func() -> bool: return main._pose_drag, 3.0)
+	for i in 12:
+		main._finger.x += 14.0
+		await get_tree().process_frame
+	main._finger_down = false
+	await _wait(0.4)
+	var frozen_t: float = main.human.dance_t
+	await _wait(0.6)
+	if not main.human.is_posing() or not is_equal_approx(main.human.dance_t, frozen_t) or frozen_t <= 0.0:
+		_fail("la pose elegida no se queda quieta (%.2f -> %.2f)" % [frozen_t, main.human.dance_t])
+	await _shot("03m_pose_fijada")
+	main._pose_pending = true
+	await _wait(0.2)
+	if main.human.is_posing():
+		_fail("un toque corto no libera la pose")
 	main.settings.erase("dark_list")
 	main._courier_talks = -1
 	main.sim.coins = coins0

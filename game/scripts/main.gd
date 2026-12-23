@@ -199,10 +199,21 @@ var _rub_t := 0.0
 var _scrub_snd := 0.0
 var _water_line := 9.0
 var _wet_goal := 0.0
+var _towel_pct := -1
+## Poses: índice en DanceLibrary.POSES, dedo en espera, dedo arrastrando y tiempo aguantado.
+var _pose_idx := 0
+var _pose_pending := false
+var _pose_drag := false
+var _pose_t := 0.0
+var _pose_ref := Vector2.ZERO
+var _pose_held := 0.0
+var _idle_t := 0.0
+var _idle_next := 18.0
+var _tipsy := false
 var _wet_dt := 0.0
 ## Constantes de tiempo τ (s) de las exponenciales e^(-t/τ) de mojado y secado.
 const WET_TAU := 2.0
-const DRY_TAU := 9.0
+const DRY_TAU := 18.0  # sin toalla, en un minuto apenas queda agua (el pecho, lo último)
 const SOLE_WET_TAU := 0.6
 const SOLE_DRY_TAU := 5.0
 const WET_TICK := 0.05
@@ -401,7 +412,7 @@ func _boot() -> void:
 	hud.dance_picked.connect(set_dance_style)
 	hud.gym_picked.connect(set_gym_style)
 	hud.gym_pulse.connect(_do_gym_pulse)
-	hud.gesture_picked.connect(play_gesture)
+	hud.phone_app_installed.connect(_on_phone_app_installed)
 	hud.set_led_fx(bool(settings.get("led_fx", false)))
 	hud.shop_buy.connect(buy_shop_item)
 	hud.buy_wallpaper.connect(_on_buy_wallpaper)
@@ -421,6 +432,7 @@ func _boot() -> void:
 	_sync_gym_unlock()
 	_sync_shop_furniture()
 	_sync_phone_unlock()
+	_sync_phone_apps(not data.is_empty())
 	hud.immersive_closed.connect(close_immersive)
 	hud.set_settings(settings)
 	hud.set_country(sim.country_id)
@@ -605,6 +617,8 @@ func _process_main(delta: float) -> void:
 
 	_update_manual_nav(delta)
 	_update_crawl(delta)
+	_update_pose(delta)
+	_update_idle_life(delta)
 	_update_delivery()
 
 	# La cámara acompaña al personaje al cruzar de un cuarto a otro o caminar hacia los bordes.
@@ -891,6 +905,11 @@ func _update_rain_wetness(delta: float) -> void:
 		return
 	var w := _approach_exp(human.wetness, _wet_goal, WET_TAU if _wet_goal > human.wetness else DRY_TAU, _wet_dt)
 	_wet_dt = 0.0
+	if w > human.wetness and _wet_goal > 0.0:
+		human.clear_dry()
+	if w < 0.03 and _wet_goal <= 0.0:
+		w = 0.0
+		human.clear_dry()
 	if w != human.wetness:
 		human.set_wetness(w)
 
@@ -904,7 +923,7 @@ func _update_bath(delta: float) -> void:
 	else:
 		_update_rain_wetness(delta)
 	Sfx.set_loop("shower", mode == "bath" and bath_step in ["wet", "rinse"], -3.0)
-	Sfx.set_loop("dry", mode == "bath" and bath_step == "dry", -5.0)
+	Sfx.set_loop("dry", mode == "bath" and bath_step == "dry" and _rub_t > 0.0, -5.0)
 	_scrub_snd = maxf(0.0, _scrub_snd - delta)
 	if mode != "bath":
 		return
@@ -920,7 +939,19 @@ func _update_bath(delta: float) -> void:
 			if left < 0.5 and _water_line < -1.0:
 				_bath_dry()
 		"dry":
-			fx.set_towel(true, human.hand_global_position("l"), human.hand_global_position("r"))
+			# La toalla va con el dedo; sin frotar, la sostiene delante.
+			human.set_action("rub" if _rub_t > 0.0 else "dry")
+			if _rub_t > 0.0:
+				var at := human.rub_global_position() + Vector3(0.0, 0.0, 0.07)
+				fx.set_towel(true, at + Vector3(0.19, 0.0, 0.0), at - Vector3(0.19, 0.0, 0.0))
+			else:
+				fx.set_towel(true, human.hand_global_position("l"), human.hand_global_position("r"))
+			var pct := roundi(human.towel_progress() * 100.0)
+			if pct != _towel_pct:
+				_towel_pct = pct
+				hud.set_bath_step("Pasa la toalla con el dedo · %d %%" % pct, "Listo")
+			if pct >= 100:
+				_end_bath()
 
 
 func save() -> void:
@@ -1859,6 +1890,7 @@ func eat(id: String) -> void:
 		return
 	if sim.get_need("hunger") > 0.95:
 		hud.say("¡Estoy lleno!")
+		_react_with("dismissing_gesture")
 		return
 	sim.coins -= cost
 	_food_id = id
@@ -2217,6 +2249,7 @@ func _on_slots_perk(kind: String) -> void:
 			sim.add("fun", 0.08)
 			sim.add("energy", 0.05)
 			hud.say("¡Bebida de la casa! Más energía y diversión", 2.2)
+			_tipsy = true
 		"vip":
 			settings["casino_vip"] = true
 			hud.say("¡Pase VIP! Sala privada y fichas de $500", 2.4)
@@ -2271,6 +2304,9 @@ func close_immersive() -> void:
 	_slots_from_pc = false
 	_set_mode("main")
 	_fit_camera()
+	if _tipsy and mode == "main" and not back_to_pc:
+		_tipsy = false
+		_react_with("drunk_walk")
 	if back_to_pc:
 		_pc_resume = true
 		open_pc()  # la web se abrió desde el PC: Salir vuelve al escritorio
@@ -2412,10 +2448,100 @@ func _on_gym_bag_contact(point: Vector3, dir: Vector3, power: float) -> void:
 func play_gesture(id: String) -> void:
 	if busy or mode != "main":
 		return
-	var dur := human.play_gesture(id)
-	if dur > 0.0:
+	if human.play_gesture(id) > 0.0:
 		sim.add("fun", 0.025)
-		hud.say(DanceLibrary.find(id).get("name", "Gesto"), 1.2)
+
+
+## Reacción espontánea en una situación (al despertar, si está lleno, tras un susto…).
+func _react_with(id: String) -> void:
+	if autotest_cfg.is_empty() and mode == "main" and not busy and human.action == "" and not human.is_walking():
+		human.play_gesture(id)
+
+
+# --- Poses sin botones: mantener el dedo sobre el personaje ------------------------------
+
+const POSE_HOLD := 0.45
+const POSE_STEP_PX := 120.0
+const POSE_MAX_S := 90.0
+
+## Mantener: empieza la pose. Arriba o abajo cambia de animación; a los lados la avanza o la
+## rebobina. Al soltar se queda en ese instante; un toque corto la libera.
+func _update_pose(delta: float) -> void:
+	if _pose_pending:
+		if not _finger_down:
+			_pose_pending = false
+			if human.is_posing():
+				human.set_action("")
+				hud.say("Pose liberada", 0.9)
+		elif mode != "main" or busy or (_finger.distance_to(_finger_start) > 40.0 and not human.is_posing()):
+			_pose_pending = false
+		else:
+			_pose_t += delta
+			if _pose_t >= POSE_HOLD:
+				_pose_pending = false
+				_pose_drag = true
+				_pose_ref = _finger
+				if not human.is_posing():
+					_show_pose(0)
+				Sfx.play("click_soft", -4.0)
+	if _pose_drag:
+		if mode != "main" or busy or not human.is_posing():
+			_pose_drag = false
+		elif not _finger_down:
+			_pose_drag = false
+			human.pose_frozen = true
+			_pose_held = 0.0
+			hud.say("Se queda así · tócale para soltar", 1.6)
+		else:
+			var d := _finger - _pose_ref
+			if absf(d.y) > POSE_STEP_PX:
+				_pose_ref = _finger
+				_show_pose(1 if d.y < 0.0 else -1)
+			elif absf(d.x) > 3.0 and absf(d.x) > absf(d.y):
+				human.pose_frozen = true
+				human.scrub_pose(d.x / maxf(get_viewport().get_visible_rect().size.x, 1.0) * 1.2)
+				_pose_ref.x = _finger.x
+	elif human.is_posing() and human.pose_frozen and mode == "main":
+		_hold_pose(delta)
+
+
+func _show_pose(step: int) -> void:
+	_pose_idx = posmod(_pose_idx + step, DanceLibrary.POSES.size())
+	var p: Dictionary = DanceLibrary.POSES[_pose_idx]
+	human.start_pose(str(p["id"]))
+	hud.say("%s   ·   ↕ cambiar   ↔ mover" % str(p["name"]), 2.0)
+
+
+## Quedarse en la pose sirve de algo: descansa, divierte o entrena, según cuál sea.
+func _hold_pose(delta: float) -> void:
+	if _pose_held >= POSE_MAX_S:
+		return
+	var before := _pose_held
+	_pose_held += delta
+	var gives := str((DanceLibrary.POSES[_pose_idx] as Dictionary)["gives"])
+	if gives == "fitness":
+		if floorf(_pose_held / 10.0) > floorf(before / 10.0):
+			_award_skill_xp("fitness", 2.0)
+	else:
+		sim.add(gives, delta * 0.004)
+
+
+## Con el personaje a su aire, hace lo que pide su estado: bosteza, se estira o mira nervioso.
+func _update_idle_life(delta: float) -> void:
+	if not autotest_cfg.is_empty() or mode != "main" or busy or _finger_down or human.action != "" or human.is_walking() or human.is_crawling():
+		_idle_t = 0.0
+		return
+	_idle_t += delta
+	if _idle_t < _idle_next:
+		return
+	_idle_t = 0.0
+	_idle_next = randf_range(16.0, 34.0)
+	if sim.get_need("sleep") < 0.4 or sim.get_need("energy") < 0.3:
+		_react_with("yawn")
+	elif sim.get_need("fun") < 0.35:
+		_react_with("nervously_look_around")
+	else:
+		_react_with("arm_stretching")
 
 
 func _update_gym(delta: float) -> void:
@@ -2676,6 +2802,21 @@ func _is_phone_item(item_id: String) -> bool:
 	return false
 
 
+## Apps instaladas en el celular. Quien ya tenía celular conserva las que veía.
+func _sync_phone_apps(old_save: bool) -> void:
+	if not (settings.get("phone_apps", null) is Array):
+		settings["phone_apps"] = ["comidaya", "health", "quests"] if old_save and has_phone() else []
+	hud.set_phone_apps(settings["phone_apps"] as Array)
+
+
+func _on_phone_app_installed(aid: String) -> void:
+	var apps: Array = (settings.get("phone_apps", []) as Array).duplicate()
+	if aid not in apps:
+		apps.append(aid)
+	settings["phone_apps"] = apps
+	save()
+
+
 func has_phone() -> bool:
 	var phone_ids: Array[String] = ["celular_pulse", "tel_pulse_lite", "tel_pulse_pro"]
 	for it: Dictionary in Catalog.SHOP_ITEMS:
@@ -2805,6 +2946,7 @@ func _on_phone_order(item_id: String, price: int) -> void:
 	if sim.get_need("hunger") > 0.96:
 		hud.set_phone_status("¡Ya estás lleno!")
 		hud.say("¡Estoy lleno!", 1.2)
+		_react_with("dismissing_gesture")
 		return
 	if settings.get("delivery", null) is Dictionary:
 		hud.set_phone_status("Ya tienes un pedido en camino")
@@ -2941,6 +3083,7 @@ func _on_pc_crashed() -> void:
 		return
 	close_immersive()
 	hud.say("¡La PC se apagó sola!", 2.4)
+	_react_with("nervously_look_around")
 
 
 # --- Gatear -----------------------------------------------------------------------------
@@ -3029,18 +3172,19 @@ func _bound_crawl() -> void:
 		human.position += q - p
 
 
-## Tercera persona: detrás, algo por encima y por el lado abierto de la casa.
+## Tercera persona: en diagonal por detrás y por encima, desde el lado abierto de la casa, a la
+## distancia justa para ver el cuerpo entero.
 func _crawl_camera() -> void:
 	var yaw := human.rotation.y
 	var fwd := Vector3(sin(yaw), 0.0, cos(yaw))
-	var pos := Vector3(-fwd.x * 1.7, 1.3, human.position.z - fwd.z * 1.7 + 1.1 * absf(fwd.x))
+	var pos := Vector3(-fwd.x * 1.5, 1.95, human.position.z - fwd.z * 2.5 + 2.4 * absf(fwd.x))
 	var cx := human.position.x + pos.x
 	for w: float in CRAWL_WALLS:
 		# Un tabique entre la cámara y el personaje: la cámara cruza la puerta con él.
 		if (w - cx) * (w - human.position.x) < 0.0:
 			pos.x = w + 0.12 * signf(human.position.x - w) - human.position.x
-			pos.y = 1.55
-	cam.define_shot("crawl", pos, Vector3(fwd.x * 0.55, 0.32, human.position.z + fwd.z * 0.55), 48.0)
+			pos.y = 2.1
+	cam.define_shot("crawl", pos, Vector3(fwd.x * 0.12, 0.42, human.position.z + fwd.z * 0.3), 46.0)
 	cam.follow_x = human.position.x
 	if cam.shot != "crawl":
 		cam.set_shot("crawl")
@@ -3303,27 +3447,33 @@ func _bath_dry() -> void:
 	fx.set_water(house.shower_global(), human.head_global_position().y + 0.12, false)
 	fx.clear_steam()
 	human.clear_foam()
+	human.clear_dry()
 	human.set_action("dry")
-	_wet_goal = 0.0
-	hud.set_bath_step("Secándose con la toalla", "Listo")
-	get_tree().create_timer(2.6).timeout.connect(func() -> void:
-		if mode == "bath" and bath_step == "dry":
-			_end_bath())
+	# Sigue empapado hasta que se pase la toalla (o se seque solo al salir).
+	_wet_goal = 1.0
+	_rub_t = 0.0
+	_towel_pct = -1
 
 
 func _end_bath() -> void:
 	bath_step = ""
 	fx.set_towel(false)
 	fx.set_water(house.shower_global(), 1.8, false)
-	human.set_wetness(minf(human.wetness, 0.15))
+	var dried := human.towel_progress()
 	_wet_goal = 0.0
+	if dried >= 0.9:
+		human.clear_dry()
+		human.set_wetness(minf(human.wetness, 0.12))
+		sim.add("fun", 0.03)
+	else:
+		_sole_wet = 1.0  # deja huellas por la casa
 	human.set_action("")
 	human.clear_foam()
 	fx.burst_sparkles(human.chest_global_position())
 	human.cheer()
 	_set_mode("main")
 	_fit_camera()
-	hud.say("¡Limpito!")
+	hud.say("¡Limpieza y toalla perfectas!" if dried >= 0.9 else ("Casi… aún gotea un poco" if dried > 0.45 else "Sale chorreando: tardará un minuto en secarse"), 2.2)
 	# Sale de la ducha al centro del baño.
 	walk_path(_pts(House.spot("bath")), 0.0)
 
@@ -3331,13 +3481,20 @@ func _end_bath() -> void:
 ## Frotar en un punto de pantalla: pinta espuma sobre la piel (raycast al cuerpo
 ## aproximado por un plano frente al pecho) y sube la higiene según lo pintado.
 func scrub(screen_pos: Vector2, distance_px: float) -> void:
-	if mode != "bath" or bath_step != "soap":
+	if mode != "bath" or bath_step not in ["soap", "dry"]:
 		return
 	var origin := cam.project_ray_origin(screen_pos)
 	var dir := cam.project_ray_normal(screen_pos)
 	var plane := Plane(Vector3.BACK, human.global_position.z + 0.12)
 	var hit: Variant = plane.intersects_ray(origin, dir)
 	if hit == null:
+		return
+	if bath_step == "dry":
+		human.paint_dry(hit)
+		_rub_t = 0.35
+		var th := human.hit_zone(origin, dir)
+		if not th.is_empty() and String(th["zone"]) in ["head", "face"]:
+			human.dry_hair(0.05)
 		return
 	var added := human.paint_foam(hit, 0.06)
 	_rub_t = 0.4
@@ -3501,7 +3658,7 @@ func _wake(msg: String) -> void:
 	_waking = false
 	_set_mode("main")
 	hud.say(msg)
-	walk_path(_pts(House.spot("bedroom")), 0.0)
+	walk_path(_pts(House.spot("bedroom")), 0.0, func() -> void: _react_with("arm_stretching"))
 
 
 # --- Armario -------------------------------------------------------------------------------
@@ -3832,13 +3989,14 @@ func tap(pos: Vector2) -> void:
 		"main", "food":
 			var ray_orig: Vector3 = cam.project_ray_origin(pos)
 			var ray_dir: Vector3 = cam.project_ray_normal(pos)
-			if not busy and house.has_method("light_switch_hit"):
+			var on_char := not body_hit(pos).is_empty()
+			if not busy and not on_char and house.has_method("light_switch_hit"):
 				var sw_room: String = str(house.call("light_switch_hit", ray_orig, ray_dir))
 				if sw_room != "":
 					_cancel_manual_nav()
 					toggle_room_light(sw_room)
 					return
-			if room == "living" and not busy:
+			if room == "living" and not busy and not on_char:
 				if house.has_method("speaker_hit") and bool(house.call("speaker_hit", ray_orig, ray_dir)):
 					_cancel_manual_nav()
 					_start_dance()
@@ -3868,12 +4026,12 @@ func tap(pos: Vector2) -> void:
 					_cancel_manual_nav()
 					_start_sofa_rest()
 					return
-			if room == "bath" and not busy:
+			if room == "bath" and not busy and not on_char:
 				if house.has_method("mirror_hit") and bool(house.call("mirror_hit", ray_orig, ray_dir)):
 					_cancel_manual_nav()
 					_use_bath_mirror()
 					return
-			if room == "patio" and not busy:
+			if room == "patio" and not busy and not on_char:
 				if house.has_method("patio_ball_hit") and bool(house.call("patio_ball_hit", ray_orig, ray_dir)):
 					_cancel_manual_nav()
 					if sim.get_need("energy") < 0.12:
@@ -3888,7 +4046,11 @@ func tap(pos: Vector2) -> void:
 					var pop := "harvest" if pstage >= Catalog.PLANT_RIPE_STAGE else ("water" if pstage > 0 else "plant")
 					on_plant_action(pslot, pop)
 					return
-			var on_char := not body_hit(pos).is_empty()
+			if mode == "main" and is_idle() and on_char:
+				_pose_pending = true
+				_pose_t = 0.0
+				if human.is_posing():
+					return
 			if _tickle_cd <= 0.0 and is_idle() and on_char:
 				tickle(pos)
 				return
