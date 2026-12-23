@@ -869,14 +869,16 @@ func _build_partitions() -> void:
 		var front_len := front - DOOR_HALF
 		_box(Vector3(t, WALL_H, front_len), wall_mat, Vector3(x, WALL_H * 0.5, DOOR_HALF + front_len * 0.5))
 		_box(Vector3(t, WALL_H - DOOR_H, DOOR_HALF * 2.0), wall_mat, Vector3(x, (WALL_H + DOOR_H) * 0.5, 0.0))
-		_door_casing(x, t, trim, sill, -1.0)
-		# Hoja de la puerta (bisagra en el lado del fondo); se abre hacia el cuarto de la derecha.
+		# Hoja de la puerta (bisagra en el lado del fondo). La del baño abre hacia el baño
+		# (dir = -1) para no golpear jamás el cabecero de la cama del dormitorio (-5.70).
+		var d_dir := -1.0 if x < -5.0 else 1.0
+		_door_casing(x, t, trim, sill, -d_dir)
 		var hinge := Node3D.new()
 		hinge.position = Vector3(x, 0.0, -DOOR_HALF)
 		add_child(hinge)
 		_build_paneled_door(hinge, DOOR_HALF * 2.0 - 0.02, DOOR_H - 0.024, 0.045, oak, oak_panel, brass, true,
 				{"yaw": -PI * 0.5, "hinge_z": -1.0})
-		_doors.append({"node": hinge, "x": x, "open": 0.0, "dir": 1.0})
+		_doors.append({"node": hinge, "x": x, "open": 0.0, "dir": d_dir})
 	# Pared ciega del extremo del baño; en el de la cocina va la puerta de entrada.
 	_box(Vector3(t, WALL_H, front - BACK_Z), wall_mat, Vector3(-11.25, WALL_H * 0.5, (BACK_Z + front) * 0.5))
 	_build_entrance(wall_mat, trim, t, front)
@@ -1037,16 +1039,16 @@ func _door_casing(x: float, t: float, trim: Material, sill: Material, stop: floa
 	var in_z := DOOR_HALF - 0.005  # 5 mm por delante del canto del muro
 	var st := m_new()
 	for s: float in [-1.0, 1.0]:
-		m_box(st, Vector3(t + 0.036, DOOR_H, 0.085), Vector3(0, 0, s * (in_z + 0.0425)))
-		m_box(st, Vector3(t + 0.066, 0.17, 0.098), Vector3(0, 0.085 - up, s * (in_z + 0.0505)))
+		m_box(st, Vector3(t + 0.022, DOOR_H, 0.085), Vector3(0, 0, s * (in_z + 0.0425)))
+		m_box(st, Vector3(t + 0.036, 0.17, 0.098), Vector3(0, 0.085 - up, s * (in_z + 0.0505)))
 		m_box(st, Vector3(0.012, DOOR_H, 0.012), Vector3(stop * (leaf_half + 0.0065), 0, s * (in_z - 0.004)))
 		for f: float in [-1.0, 1.0]:
-			m_box(st, Vector3(0.016, DOOR_H, 0.022), Vector3(f * (t * 0.5 + 0.024), 0, s * (in_z + 0.073)))
-			m_box(st, Vector3(0.01, DOOR_H, 0.01), Vector3(f * (t * 0.5 + 0.021), 0, s * (in_z + 0.014)))
-	m_box(st, Vector3(t + 0.036, 0.104, 1.27), Vector3(0, up + 0.048, 0))
-	m_box(st, Vector3(t + 0.058, 0.014, 1.29), Vector3(0, up + 0.022, 0))
-	m_box(st, Vector3(t + 0.07, 0.022, 1.32), Vector3(0, up + 0.095, 0))
-	m_box(st, Vector3(t + 0.1, 0.024, 1.36), Vector3(0, up + 0.117, 0))
+			m_box(st, Vector3(0.012, DOOR_H, 0.02), Vector3(f * (t * 0.5 + 0.014), 0, s * (in_z + 0.072)))
+			m_box(st, Vector3(0.008, DOOR_H, 0.01), Vector3(f * (t * 0.5 + 0.012), 0, s * (in_z + 0.014)))
+	m_box(st, Vector3(t + 0.022, 0.092, 1.24), Vector3(0, up + 0.044, 0))
+	m_box(st, Vector3(t + 0.030, 0.012, 1.26), Vector3(0, up + 0.020, 0))
+	m_box(st, Vector3(t + 0.036, 0.018, 1.28), Vector3(0, up + 0.086, 0))
+	m_box(st, Vector3(t + 0.048, 0.018, 1.30), Vector3(0, up + 0.104, 0))
 	m_box(st, Vector3(0.012, 0.012, in_z * 2.0), Vector3(stop * (leaf_half + 0.0065), up - 0.01, 0))
 	_merged(st, trim, n)
 	_wood_box(Vector3(t + 0.07, 0.008, in_z * 2.0), sill, Vector3(x, 0.004, 0))
@@ -1189,7 +1191,7 @@ func set_mailbox(k: float) -> void:
 func _build_bath(cx: float) -> void:
 	var white := _mat(Color("f7f9fa"), 0.25)
 	var chrome := _mat(Color("d5dde2"), 0.18, 0.9)
-	var tiles := _shader_mat(TILE_SHADER, {"tile_a": Color("9fd3e6"), "tile_b": Color("8cc6dc"), "tile_size": 0.15})
+	var tiles := _shader_mat(TILE_SHADER, {"tile_a": Color("8ac2d6"), "tile_b": Color("76b2c8"), "tile_size": 0.15})
 	# Hornacina de la ducha: pared alicatada detrás del personaje y plato de ducha.
 	_box(Vector3(1.6, 2.3, 0.1), tiles, Vector3(cx, 1.15, -0.62))
 	# Plato de resina con textura de piedra y bordillo más claro.
@@ -1204,7 +1206,7 @@ func _build_bath(cx: float) -> void:
 	_bath_probe.box_projection = true
 	_bath_probe.interior = true
 	_bath_probe.update_mode = ReflectionProbe.UPDATE_ONCE
-	_bath_probe.intensity = 0.7
+	_bath_probe.intensity = 0.38
 	_bath_probe.visible = false
 	add_child(_bath_probe)
 	for s: float in [-1.0, 1.0]:
@@ -2657,7 +2659,7 @@ func _build_patio(cx: float) -> void:
 		[Vector3(cx + 0.55, 0.04, -1.38), 0.15],
 		[Vector3(cx + 1.68, 0.04, -1.35), 0.16],
 		[Vector3(cx - 1.75, 0.04, 1.35), 0.14],
-		[Vector3(cx - 0.14, 0.03, 1.5), 0.1],
+		[Vector3(cx - 0.14, 0.04, -1.42), 0.1],
 		[Vector3(cx + 1.92, 0.04, 1.15), 0.14],
 	]:
 		_sphere(float(gp[1]), tuft_m, gp[0], Vector3(1.4, 0.55, 1.1))

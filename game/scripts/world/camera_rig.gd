@@ -202,22 +202,31 @@ func _process(delta: float) -> void:
 
 
 ## Muelle críticamente amortiguado (aproximación polinómica de exp(-ωt)): llega sin rebotar.
+## El eje X responde más rápido (ω=12, tope 0.42 m) para no cortar al personaje al correr.
 ## El paso se acota a MAX_DT para que un fotograma largo no lo vuelva inestable.
 func _smooth(cur: Vector3, goal: Vector3, delta: float, is_pos: bool) -> Vector3:
-	var omega := 4.0
 	var vel := _vel_pos if is_pos else _vel_look
 	var dt := clampf(delta, 0.0, MAX_DT)
+	var ox := _smooth_1d(cur.x, goal.x, vel.x, dt, 12.0)
+	var oy := _smooth_1d(cur.y, goal.y, vel.y, dt, 4.5)
+	var oz := _smooth_1d(cur.z, goal.z, vel.z, dt, 4.5)
+	var nx := clampf(ox.x, goal.x - 0.42, goal.x + 0.42)
+	var out := Vector3(nx, oy.x, oz.x)
+	var nv := Vector3(ox.y, oy.y, oz.y)
+	if is_pos:
+		_vel_pos = nv
+	else:
+		_vel_look = nv
+	return out
+
+
+func _smooth_1d(cur: float, goal: float, vel: float, dt: float, omega: float) -> Vector2:
 	var x := omega * dt
 	var e := 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x)
 	var change := cur - goal
 	var temp := (vel + change * omega) * dt
-	vel = (vel - temp * omega) * e
-	var out := goal + (change + temp) * e
-	if is_pos:
-		_vel_pos = vel
-	else:
-		_vel_look = vel
-	return out
+	var nv := (vel - temp * omega) * e
+	return Vector2(goal + (change + temp) * e, nv)
 
 
 func _apply() -> void:
