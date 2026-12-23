@@ -306,8 +306,8 @@ static func _strap_line(m: BodyMap, pts: PackedVector3Array, segs: int) -> Packe
 	var xhi := -1e9
 	var ang := PackedFloat32Array()
 	for p in pts:
-		xlo = minf(xlo, p.x)
-		xhi = maxf(xhi, p.x)
+		xlo = minf(xlo, p.x - 0.008)
+		xhi = maxf(xhi, p.x + 0.008)
 		var a := atan2(p.y - uc, p.z)
 		# La espalda sigue creciendo por detrás del hombro (sin salto en ±180°).
 		ang.append(a if a > -PI * 0.5 else a + TAU)
@@ -355,6 +355,8 @@ static func _strap_line(m: BodyMap, pts: PackedVector3Array, segs: int) -> Packe
 			dense.append(o + dir * best)
 		elif k == 0 or k == SAMPLES:
 			dense.append(pts[0] if k == 0 else pts[pts.size() - 1])
+	if dense.size() < 2:
+		return pts
 	# Reparto uniforme por longitud de arco.
 	var acc := PackedFloat32Array([0.0])
 	for k in range(1, dense.size()):

@@ -413,7 +413,10 @@ void vertex() {
 	v_g = CUSTOM0;
 	v_p = CUSTOM1;
 	v_c = cloth_coords(CUSTOM1.xyz, CUSTOM1.w);
-	VERTEX += body_jiggle(CUSTOM1.xyz, CUSTOM1.w);
+	VERTEX += body_jiggle(CUSTOM1.xyz, CUSTOM1.w) + body_weight_offset(CUSTOM1.xyz, NORMAL, CUSTOM1.w);
+	if ((impact_time < 1.2 && impact_strength > 0.01) || (leg_mark_time < 1.2 && leg_mark_strength > 0.01)) {
+		VERTEX += NORMAL * impact_wave_at(CUSTOM1.xyz);
+	}
 	if (tube) {
 		float t = clamp((drape_range.x - CUSTOM1.y) / max(drape_range.x - drape_range.y, 0.05), 0.0, 1.0);
 		VERTEX += jig_drape * t * t;

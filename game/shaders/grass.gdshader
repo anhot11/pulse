@@ -59,7 +59,8 @@ void fragment() {
 		vec2 jit = vec2(g_hash(cell + vec2(41.0, 7.0)), g_hash(cell + vec2(13.0, 53.0)));
 		vec2 q = (fract(fp) - 0.25 - 0.5 * jit) / 5.0;
 		float r = length(q);
-		float petals = 0.0135 * (0.74 + 0.26 * cos(atan(q.y, q.x) * 5.0 + h * 40.0));
+		float ang = r > 1e-6 ? atan(q.y, q.x) : 0.0;
+		float petals = 0.0135 * (0.74 + 0.26 * cos(ang * 5.0 + h * 40.0));
 		float aa = max(fwidth(p.x), 0.0008);
 		vec3 tint = h > 0.95 ? vec3(0.62, 0.45, 0.80) : (h > 0.9 ? vec3(0.95, 0.78, 0.36) : vec3(0.88, 0.88, 0.80));
 		float m = 1.0 - smoothstep(petals - aa, petals + aa, r);

@@ -346,6 +346,9 @@ func _material(pc: Dictionary) -> ShaderMaterial:
 	var band: Variant = part.get("band", null)
 	if band is Array:
 		m.set_shader_parameter("band", Vector2(float(band[0]), float(band[1])))
+	var band_ub: Variant = part.get("band_ub", null)
+	if band_ub is Array:
+		m.set_shader_parameter("band", Vector2(map.underbust_u + float(band_ub[0]), float(band_ub[1])))
 	# La tela termina debajo del lomo del cordón: nunca asoma por fuera de él.
 	m.set_shader_parameter("hem_cut", float((HEM[part["layer"]] as Array)[2]) * 0.4 / map.scale)
 	m.set_shader_parameter("placket", bool(part.get("placket", false)))

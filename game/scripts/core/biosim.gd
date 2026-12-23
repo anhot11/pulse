@@ -24,6 +24,12 @@ const CRITICAL_PENALTY := 0.6
 var needs := {"hunger": 0.8, "sleep": 0.85, "energy": 0.85, "hygiene": 0.9, "fun": 0.7}
 var asleep := false
 var coins := 30
+## Peso corporal normalizado [-1.0 .. +1.0] (0.0 = equilibrado).
+var body_weight := 0.0
+var total_gym_reps: int = 0
+var total_meals: int = 0
+var calories_in: float = 0.0
+var calories_burned: float = 0.0
 
 
 func get_need(need: String) -> float:
@@ -72,6 +78,9 @@ func _integrate(rates: Dictionary, hours: float) -> void:
 	for need: String in NEEDS:
 		var rate: float = rates[need]
 		needs[need] = clampf(get_need(need) + rate * hours, 0.0, 1.0)
+	if get_need("hunger") < 0.30 and hours > 0.0:
+		# Estar hambriento baja muy suavemente el peso corporal.
+		body_weight = clampf(body_weight - 0.012 * hours, -1.0, 1.0)
 
 
 ## Diccionarios antiguos (o asignados a mano) sin alguna necesidad: la completa con
@@ -124,8 +133,80 @@ func lowest_need() -> String:
 	return best
 
 
+func record_bite(kcal: float, hunger_gain: float, weight_gain_hint := 0.0) -> void:
+	if is_finite(kcal) and kcal > 0.0:
+		calories_in = maxf(0.0, calories_in + kcal)
+	var sat: float = get_need("hunger")
+	if sat > 0.75:
+		var excess: float = clampf((sat - 0.75) / 0.25, 0.35, 1.0)
+		var dw: float = weight_gain_hint if weight_gain_hint > 0.0 else clampf(0.03 + maxf(0.0, hunger_gain) * 0.14 + maxf(0.0, kcal) / 6000.0, 0.03, 0.06)
+		body_weight = clampf(body_weight + dw * excess, -1.0, 1.0)
+
+
+func record_meal(kcal := 0.0) -> void:
+	total_meals += 1
+	if is_finite(kcal) and kcal > 0.0:
+		record_bite(kcal, 0.25, clampf(0.03 + kcal / 18000.0, 0.03, 0.06))
+
+
+func record_gym_rep(kcal := 24.0) -> void:
+	total_gym_reps += 1
+	if is_finite(kcal) and kcal > 0.0:
+		calories_burned = maxf(0.0, calories_burned + kcal)
+	body_weight = clampf(body_weight - 0.02, -1.0, 1.0)
+
+
+func add_calories_burned(kcal: float, weight_loss := 0.0) -> void:
+	if is_finite(kcal) and kcal > 0.0:
+		calories_burned = maxf(0.0, calories_burned + kcal)
+	if is_finite(weight_loss) and weight_loss > 0.0:
+		body_weight = clampf(body_weight - weight_loss, -1.0, 1.0)
+
+
+func weight_kg(gender: String) -> float:
+	if gender == "m":
+		return 76.0 + body_weight * 16.0
+	return 62.0 + body_weight * 14.0
+
+
+func estimated_bmi(gender: String) -> float:
+	var h_m: float = 1.78 if gender == "m" else 1.66
+	return weight_kg(gender) / (h_m * h_m)
+
+
+func physique_label(gender: String) -> String:
+	var male: bool = gender == "m"
+	if body_weight < -0.55:
+		return "Delgado" if male else "Delgada"
+	if body_weight < -0.18:
+		return "Ligero" if male else "Esbelta"
+	if body_weight <= 0.18:
+		return "Fuerte" if total_gym_reps >= 12 else "Equilibrado"
+	if body_weight <= 0.55:
+		if total_gym_reps >= 10:
+			return "Fuerte" if male else "Atlética"
+		return "Corpulento" if male else "Con curvas"
+	return "Robusto" if male else "Robusta"
+
+
+func health_percent() -> int:
+	var base: float = get_need("hunger") * 0.30 + get_need("sleep") * 0.25 + get_need("energy") * 0.25 + get_need("hygiene") * 0.20
+	var bal: float = 1.0 - maxf(0.0, absf(body_weight) - 0.35) * 0.25
+	var fit: float = minf(0.08, float(total_gym_reps) * 0.004)
+	return clampi(roundi((base * bal + fit) * 100.0), 0, 100)
+
+
 func to_dict() -> Dictionary:
-	return {"needs": needs.duplicate(), "asleep": asleep, "coins": coins}
+	return {
+		"needs": needs.duplicate(),
+		"asleep": asleep,
+		"coins": coins,
+		"body_weight": body_weight,
+		"total_gym_reps": total_gym_reps,
+		"total_meals": total_meals,
+		"calories_in": calories_in,
+		"calories_burned": calories_burned,
+	}
 
 
 func from_dict(d: Dictionary) -> void:
@@ -135,3 +216,14 @@ func from_dict(d: Dictionary) -> void:
 			needs[need] = clampf(_sane(saved[need]), 0.0, 1.0)
 	asleep = bool(d.get("asleep", false))
 	coins = maxi(0, int(d.get("coins", coins)))
+	var bw_raw: Variant = d.get("body_weight", 0.0)
+	var bw: float = float(bw_raw) if (bw_raw is float or bw_raw is int) else 0.0
+	body_weight = clampf(bw if is_finite(bw) else 0.0, -1.0, 1.0)
+	total_gym_reps = maxi(0, int(d.get("total_gym_reps", 0)))
+	total_meals = maxi(0, int(d.get("total_meals", 0)))
+	var ci_raw: Variant = d.get("calories_in", 0.0)
+	var ci: float = float(ci_raw) if (ci_raw is float or ci_raw is int) else 0.0
+	calories_in = maxf(0.0, ci if is_finite(ci) else 0.0)
+	var cb_raw: Variant = d.get("calories_burned", 0.0)
+	var cb: float = float(cb_raw) if (cb_raw is float or cb_raw is int) else 0.0
+	calories_burned = maxf(0.0, cb if is_finite(cb) else 0.0)

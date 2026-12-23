@@ -220,12 +220,19 @@ func _run() -> void:
 	if not in_hand:
 		_fail("la comida no se ve en la mano")
 	await _shot("06_comiendo")
-	# Bocados: la comida (no la mano) llega delante de la boca y la muñeca no se dobla
-	# más de lo anatómico.
+	# Bocados interactivos: el personaje espera sosteniendo la comida; cada toque de
+	# "Comer bocado" ejecuta una animación real hasta terminar el plato.
 	var gap := INF
 	var bend := 0.0
 	var t_eat := 0.0
-	while main.mode != "main" and t_eat < 10.0:
+	var bites_triggered := 0
+	var waited_hold := false
+	while main.mode != "main" and t_eat < 15.0:
+		if main.human.eat_stage() == "hold":
+			waited_hold = true
+			main.do_action("eat_bite")
+			if main.human.eat_stage() == "lift":
+				bites_triggered += 1
 		if main.human.eat_stage() == "bite":
 			gap = minf(gap, main.human.bite_gap())
 		bend = maxf(bend, main.human.wrist_bend())
@@ -233,12 +240,20 @@ func _run() -> void:
 		t_eat += get_process_delta_time()
 	_metrics["eat_bite_gap_mm"] = gap * 1000.0 if gap < INF else -1.0
 	_metrics["eat_wrist_deg"] = bend
+	_metrics["eat_waited_hold"] = waited_hold
+	_metrics["eat_bites_triggered"] = bites_triggered
+	if not waited_hold:
+		_fail("la comida no esperó al jugador en fase hold")
+	if bites_triggered < 1:
+		_fail("do_action(eat_bite) no inició ningún bocado")
 	if gap == INF:
 		_fail("no se vio ningún bocado")
 	elif gap > EAT_GAP_MAX:
 		_fail("la comida no llega a la boca (%.0f mm)" % (gap * 1000.0))
 	if bend > rad_to_deg(Human.WRIST_MAX) + 1.0:
 		_fail("la muñeca se dobla demasiado al comer (%.0f°)" % bend)
+	if main.sim.total_meals < 1 or main.sim.calories_in <= 0.0:
+		_fail("no se registraron comidas/calorías al comer (meals=%d cal=%.1f)" % [main.sim.total_meals, main.sim.calories_in])
 	_clip_phase = ""
 	_check_clip("eat")
 	await _wait(0.6)
@@ -545,13 +560,27 @@ func _run() -> void:
 func _check_patio_and_living() -> void:
 	await _go("patio")
 	main.on_plant_action(0, "plant")
+	if int(main.plants[0]["stage"]) != 1 or bool(main.plants[0].get("watered", false)):
+		_fail("plantar no deja la maceta en etapa 1 seca (%s)" % str(main.plants[0]))
 	main.on_plant_action(0, "water")
-	if int(main.plants[0]["stage"]) < 1:
-		_fail("la maceta del patio no cambia al plantar/regar")
+	if int(main.plants[0]["stage"]) != 1 or not bool(main.plants[0].get("watered", false)):
+		_fail("regar no debe crecer la planta al instante (%s)" % str(main.plants[0]))
+	if float(main.plants[0].get("next_stage_at", 0.0)) <= SaveStore.now_utc():
+		_fail("regar no fija timestamp next_stage_at futuro")
+	# Doble riego mientras está regada: no avanza etapa.
+	main.on_plant_action(0, "water")
+	if int(main.plants[0]["stage"]) != 1:
+		_fail("doble riego hace crecer la planta sin esperar")
+	# Al cumplirse el tiempo, avanza a etapa 2 y vuelve a pedir agua.
+	main.plants[0]["next_stage_at"] = SaveStore.now_utc() - 1.0
+	if not main._advance_plants_to_now(false) or int(main.plants[0]["stage"]) != 2 or bool(main.plants[0].get("watered", false)):
+		_fail("la planta no avanza etapa al cumplirse next_stage_at (%s)" % str(main.plants[0]))
 	# Cosecha: una planta madura (etapa 3) da +$12..$18 y la maceta queda vacía.
 	main.plants[1]["stage"] = 3
 	main.plants[1]["growth"] = 2.2
 	main.plants[1]["water"] = 0.5
+	main.plants[1]["watered"] = false
+	main.plants[1]["next_stage_at"] = 0.0
 	var coins_h0: int = main.sim.coins
 	var quest_h0 := _quest_claimed("harvest_1")
 	main.on_plant_action(1, "harvest")
@@ -580,12 +609,24 @@ func _check_patio_and_living() -> void:
 	if puddles <= 0:
 		_fail("al entrar mojado no deja charcos en el suelo")
 	main.set_weather_state("day")
-	# Gym exterior y estrellas en el patio (con cohete y misil deterministas en el test).
+	# Gym exterior bloqueado hasta comprar el Pase Gym Patio en la PC.
 	await _go("patio")
+	main.open_gym("boxing")
+	if main.mode == "gym":
+		_fail("el gym permite entrar sin comprar el Pase Gym")
+	var coins_before_gym: int = main.sim.coins
+	main.sim.coins = maxi(main.sim.coins, 40)
+	main.buy_shop_item("gym_pass", 40)
+	main.sim.coins = coins_before_gym
+	if not main.is_gym_unlocked():
+		_fail("comprar gym_pass no desbloquea el gym")
 	main.open_gym("boxing")
 	await _wait(0.8)
 	if main.hud.top_row.visible or main.human.action != "workout":
 		_fail("el gym del patio no oculta el HUD o no anima workout")
+	if not main.hud._gym_top_bar.visible:
+		_fail("la barra superior de stats del gym no es visible")
+	main.hud.flash_gym_miss()
 	await _shot("03b2_patio_gym")
 	main.close_immersive()
 	main.open_stargaze()
@@ -619,6 +660,28 @@ func _check_patio_and_living() -> void:
 	main.buy_shop_item("deco_cuadro", 18)
 	if not ("deco_cuadro" in main.owned_items):
 		_fail("la tienda de la PC no guarda la compra")
+	# WallpaperEngine + Salud & Gym + Navegador XP (Proveedor X / incautación) + Celular Pulse.
+	main.hud.pc_overlay.select_tab("health")
+	await _wait(0.15)
+	main.hud.pc_overlay.select_tab("wallpapers")
+	await _wait(0.15)
+	main.hud.pc_overlay.select_tab("browser")
+	await _wait(0.15)
+	main.hud.pc_overlay._browser_site = "seized"
+	main.hud.pc_overlay._fill_app()
+	await _wait(0.15)
+	var coins_before_ph: int = main.sim.coins
+	main.sim.coins = maxi(main.sim.coins, 35)
+	main.buy_shop_item("celular_pulse", 35)
+	main.sim.coins = coins_before_ph
+	if not main.has_phone():
+		_fail("comprar celular_pulse no activa el celular")
+	else:
+		main.hud.open_phone(true)
+		main.hud._phone_screen = "health"
+		main.hud._fill_phone()
+		await _wait(0.1)
+		main.hud.open_phone(false)
 	# Juegos XP: el arcade Pulse Brick arranca, saca con un toque y se detiene al cerrar.
 	main.hud.pc_overlay.select_tab("games")
 	await _wait(0.2)

@@ -27,7 +27,7 @@ const PRESETS := {
 	LOW: {"name": "Bajo", "fps": 30, "scale": 0.78, "msaa": 0, "shadow": 1024, "skin": "lite",
 		"particles": 0.6, "mip_bias": 0.5, "wet_normal": true, "physics_hz": 60.0, "physics_full": true,
 		"glow": false, "soft_shadow": 0, "tonemap": 1, "exposure": 0.82, "contrast": 1.08,
-		"reflections": true, "spec": 0.55, "wet_spec": 0.35, "window_light": false},
+		"reflections": false, "spec": 0.55, "wet_spec": 0.35, "window_light": false},
 	MEDIUM: {"name": "Medio", "fps": 60, "scale": 0.9, "msaa": 0, "shadow": 1024, "skin": "full",
 		"particles": 1.0, "mip_bias": 0.0, "wet_normal": true, "physics_hz": 60.0, "physics_full": true,
 		"glow": true, "soft_shadow": 1, "tonemap": 1, "exposure": 0.78, "contrast": 1.12,
@@ -120,7 +120,9 @@ func apply() -> void:
 	vp.texture_mipmap_bias = float(d["mip_bias"])
 	var sh: int = d["shadow"]
 	if sh > 0:
-		RenderingServer.directional_shadow_atlas_set_size(sh, true)
+		# En Alto (2048) usar profundidad de 24 bits (is_16bits = false) evita cuantización
+		# y parpadeo de sombras bajo superficies horizontales cercanas al suelo (cama).
+		RenderingServer.directional_shadow_atlas_set_size(sh, sh < 2048)
 		var soft: int = d["soft_shadow"]
 		RenderingServer.directional_soft_shadow_filter_set_quality(
 			RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM if soft >= 2

@@ -6,11 +6,12 @@ extends Control
 ## verde "Inicio", bandeja del sistema con reloj/monedas y ventanas biseladas XP.
 
 signal buy_item(item_id: String, price: int)
+signal buy_wallpaper(wp_id: String, price: int)
+signal apply_wallpaper(wp_id: String)
 signal launch_game(game_id: String)
 signal earned_coins(amount: int, msg: String)
 signal closed
 
-const XP_BLISS := preload("res://shaders/xp_bliss.gdshader")
 const XP_BLUE := Color("0054e3")
 const XP_BLUE_LIGHT := Color("3b84f0")
 const XP_TASK := Color("245edc")
@@ -19,11 +20,23 @@ const XP_FACE := Color("ece9d8")
 
 const APPS := [
 	{"id": "shop", "name": "Tienda", "icon": "coin"},
+	{"id": "health", "name": "Salud & Gym", "icon": "stats"},
+	{"id": "wallpapers", "name": "WallpaperEngine", "icon": "palette"},
+	{"id": "browser", "name": "Internet XP", "icon": "sun"},
 	{"id": "slots", "name": "Tragaperras", "icon": "star"},
 	{"id": "games", "name": "Juegos", "icon": "ball"},
-	{"id": "news", "name": "Noticias", "icon": "sun"},
 	{"id": "videos", "name": "Media Player", "icon": "moon"},
+	{"id": "news", "name": "Noticias", "icon": "drop"},
 	{"id": "leisure", "name": "Bloc / Ocio", "icon": "cupcake"},
+]
+
+const PROVEEDOR_LISTINGS := [
+	{"name": "Mansión Costa", "price": "$450,000", "desc": "7 baños, vista al mar y piscina infinita de mentira.", "status": "soldout"},
+	{"name": "Casa Moderna", "price": "$185,000", "desc": "Minimalista, paneles solares y vecinos invisibles.", "status": "soldout"},
+	{"name": "Deportivo Turbo", "price": "$95,000", "desc": "0 a 100 en 2.6 s. Color rojo rayo edición limitada.", "status": "soldout"},
+	{"name": "Yate Privado", "price": "$720,000", "desc": "Incluye helipuerto de juguete y ancla de oro.", "status": "soldout"},
+	{"name": "Cabaña del Bosque", "price": "$120,000", "desc": "Adquirida por un oso millonario con sombrero.", "status": "bought"},
+	{"name": "Scooter Eléctrico", "price": "$1,200", "desc": "Última unidad vendida hace 2 minutos.", "status": "bought"},
 ]
 
 const SHOP_CATS := [
@@ -62,8 +75,14 @@ const LEISURE := [
 
 var _app := ""
 var _cat := "all"
+var _browser_site := "proveedor"
 var _coins := 0
 var _owned: Array[String] = []
+var _wp_owned: Array[String] = ["bliss_xp"]
+var _wp_active := "bliss_xp"
+var _wp_tex_cache: Dictionary = {}
+var _health_data: Dictionary = {}
+var _bg_rect: TextureRect
 var _desktop: Control
 var _window: PanelContainer
 var _win_title: Label
@@ -112,60 +131,86 @@ func _ready() -> void:
 	outer.add_theme_constant_override("separation", 0)
 	bezel.add_child(outer)
 
-	# Área de escritorio Bliss (Windows XP).
+	# Área de escritorio Windows XP con wallpaper real (Bliss XP por defecto).
 	var screen := Control.new()
 	screen.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	screen.clip_contents = true
 	outer.add_child(screen)
 
-	var bliss := ColorRect.new()
-	bliss.set_anchors_preset(Control.PRESET_FULL_RECT)
-	var bm := ShaderMaterial.new()
-	bm.shader = XP_BLISS
-	bliss.material = bm
-	screen.add_child(bliss)
+	_bg_rect = TextureRect.new()
+	_bg_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_bg_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_bg_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_bg_rect.texture = _load_wallpaper_tex(_wp_active)
+	_bg_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	screen.add_child(_bg_rect)
 
-	# Cuadrícula de iconos clásicos XP sobre Bliss.
+	# Cuadrícula de iconos grandes y nítidos XP sobre el wallpaper.
+	var desk_scroll := ScrollContainer.new()
+	desk_scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
+	desk_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	screen.add_child(desk_scroll)
+	_desktop = desk_scroll
+
 	var desk_margin := MarginContainer.new()
-	desk_margin.set_anchors_preset(Control.PRESET_FULL_RECT)
-	desk_margin.add_theme_constant_override("margin_left", 12)
-	desk_margin.add_theme_constant_override("margin_right", 12)
-	desk_margin.add_theme_constant_override("margin_top", 12)
-	desk_margin.add_theme_constant_override("margin_bottom", 12)
-	screen.add_child(desk_margin)
-	_desktop = desk_margin
+	desk_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	desk_margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	desk_margin.add_theme_constant_override("margin_left", 14)
+	desk_margin.add_theme_constant_override("margin_right", 14)
+	desk_margin.add_theme_constant_override("margin_top", 14)
+	desk_margin.add_theme_constant_override("margin_bottom", 14)
+	desk_scroll.add_child(desk_margin)
 
 	var grid := GridContainer.new()
 	grid.columns = 3
-	grid.add_theme_constant_override("h_separation", 12)
-	grid.add_theme_constant_override("v_separation", 10)
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("v_separation", 12)
 	for app: Dictionary in APPS:
-		var aid: String = app["id"]
+		var aid: String = str(app["id"])
 		var btn := Button.new()
 		btn.flat = true
 		btn.focus_mode = Control.FOCUS_NONE
-		btn.custom_minimum_size = Vector2(108, 96)
+		btn.custom_minimum_size = Vector2(128, 128)
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var vb := VBoxContainer.new()
 		vb.set_anchors_preset(Control.PRESET_FULL_RECT)
 		vb.alignment = BoxContainer.ALIGNMENT_CENTER
 		vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		vb.add_theme_constant_override("separation", 6)
+		var ic_wrap := PanelContainer.new()
+		ic_wrap.custom_minimum_size = Vector2(84, 84)
+		ic_wrap.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		ic_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var ic_sb := StyleBoxFlat.new()
+		ic_sb.bg_color = Color(0.05, 0.14, 0.30, 0.32)
+		ic_sb.border_color = Color(1.0, 1.0, 1.0, 0.42)
+		ic_sb.set_border_width_all(2)
+		ic_sb.set_corner_radius_all(18)
+		ic_sb.set_content_margin_all(10)
+		ic_wrap.add_theme_stylebox_override("panel", ic_sb)
 		var ic := TextureRect.new()
 		ic.texture = Catalog.icon(str(app["icon"]))
-		ic.custom_minimum_size = Vector2(50, 50)
+		ic.custom_minimum_size = Vector2(64, 64)
 		ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		ic.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		ic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		vb.add_child(ic)
+		ic_wrap.add_child(ic)
+		vb.add_child(ic_wrap)
 		var lbl := Label.new()
 		lbl.text = str(app["name"])
 		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		lbl.add_theme_font_size_override("font_size", 20)
+		lbl.clip_text = true
+		lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		lbl.add_theme_font_size_override("font_size", 19)
 		lbl.add_theme_color_override("font_color", Color.WHITE)
-		lbl.add_theme_color_override("font_outline_color", Color(0.05, 0.14, 0.35, 0.95))
-		lbl.add_theme_constant_override("outline_size", 5)
+		lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.06, 0.18, 0.96))
+		lbl.add_theme_constant_override("outline_size", 6)
+		lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
+		lbl.add_theme_constant_override("shadow_offset_x", 0)
+		lbl.add_theme_constant_override("shadow_offset_y", 2)
 		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		vb.add_child(lbl)
 		btn.add_child(vb)
@@ -324,11 +369,14 @@ func _ready() -> void:
 	visible = false
 
 
-func open(coins: int, owned: Array) -> void:
+func open(coins: int, owned: Array, wp_owned: Array = ["bliss_xp"], wp_active := "bliss_xp", health_data: Dictionary = {}) -> void:
 	_coins = coins
 	_owned.clear()
 	for x in owned:
 		_owned.append(str(x))
+	if not health_data.is_empty():
+		_health_data = health_data.duplicate(true)
+	_sync_wallpapers_state(wp_owned, wp_active)
 	_stop_brick()
 	_app = ""
 	_window.visible = false
@@ -337,6 +385,62 @@ func open(coins: int, owned: Array) -> void:
 	_task_reset()
 	visible = true
 	Sfx.play("xp_startup", -3.0)
+
+
+func set_health_data(data: Dictionary) -> void:
+	_health_data = data.duplicate(true)
+	if visible and _app == "health":
+		_fill_app()
+
+
+func set_wallpapers_state(wp_owned: Array, wp_active: String) -> void:
+	_sync_wallpapers_state(wp_owned, wp_active)
+	if visible and _app == "wallpapers":
+		_fill_app()
+
+
+func _sync_wallpapers_state(wp_owned: Array, wp_active: String) -> void:
+	_wp_owned.clear()
+	for w in wp_owned:
+		var wid := str(w)
+		if wid not in _wp_owned:
+			_wp_owned.append(wid)
+	if "bliss_xp" not in _wp_owned:
+		_wp_owned.append("bliss_xp")
+	_wp_active = wp_active if wp_active != "" else "bliss_xp"
+	if _bg_rect:
+		_bg_rect.texture = _load_wallpaper_tex(_wp_active)
+
+
+func _load_wallpaper_tex(wp_id: String) -> Texture2D:
+	if _wp_tex_cache.has(wp_id):
+		return _wp_tex_cache[wp_id] as Texture2D
+	var wp: Dictionary = Catalog.wallpaper(wp_id)
+	var path: String = str(wp.get("file", "res://assets/wallpapers/bliss_xp.jpg"))
+	var tex: Texture2D = null
+	if ResourceLoader.exists(path):
+		tex = load(path) as Texture2D
+	if tex == null and FileAccess.file_exists(path):
+		var bytes: PackedByteArray = FileAccess.get_file_as_bytes(path)
+		if not bytes.is_empty():
+			var img := Image.new()
+			var ext: String = path.get_extension().to_lower()
+			var err: int = ERR_FILE_UNRECOGNIZED
+			if ext == "jpg" or ext == "jpeg":
+				err = img.load_jpg_from_buffer(bytes)
+			elif ext == "png":
+				err = img.load_png_from_buffer(bytes)
+			elif ext == "webp":
+				err = img.load_webp_from_buffer(bytes)
+			if err != OK:
+				err = img.load_jpg_from_buffer(bytes)
+			if err != OK:
+				err = img.load_png_from_buffer(bytes)
+			if err == OK:
+				tex = ImageTexture.create_from_image(img)
+	if tex != null:
+		_wp_tex_cache[wp_id] = tex
+	return tex
 
 
 ## Detiene el minijuego Pulse Brick (al cerrar la PC desde fuera, p. ej. close_immersive).
@@ -422,6 +526,12 @@ func _fill_app() -> void:
 	match _app:
 		"shop":
 			_fill_shop()
+		"health":
+			_fill_health()
+		"wallpapers":
+			_fill_wallpapers()
+		"browser":
+			_fill_browser()
 		"games":
 			_fill_games()
 		"news":
@@ -500,6 +610,445 @@ func _fill_shop() -> void:
 		card.add_child(vb)
 		gr.add_child(card)
 	_win_body.add_child(gr)
+	var ext_btn := UiKit.chip("🌐 Ver Proveedor X (Casas & Autos)", true, func() -> void:
+		_browser_site = "proveedor"
+		_open_app("browser"), XP_BLUE)
+	ext_btn.add_theme_font_size_override("font_size", 18)
+	_win_body.add_child(ext_btn)
+
+
+func _fill_health() -> void:
+	var h: Dictionary = _health_data
+	var char_name: String = str(h.get("name", "Pulse"))
+	var weight_kg: float = float(h.get("weight_kg", 62.0))
+	var bw: float = float(h.get("body_weight", 0.0))
+	var bmi: float = float(h.get("bmi", 22.5))
+	var physique: String = str(h.get("physique", "Equilibrado"))
+	var health_pct: int = int(h.get("health_pct", 80))
+	var energy: float = clampf(float(h.get("energy", 0.8)), 0.0, 1.0)
+	var hunger: float = clampf(float(h.get("hunger", 0.8)), 0.0, 1.0)
+	var mood_pct: int = clampi(int(h.get("mood_pct", 70)), 0, 100)
+	var mood_txt: String = str(h.get("mood_text", "Contento"))
+	var gym_reps: int = int(h.get("gym_reps", 0))
+	var cal_in: float = float(h.get("calories_in", 0.0))
+	var cal_out: float = float(h.get("calories_burned", 0.0))
+	var meals: int = int(h.get("total_meals", 0))
+	var gym_unlocked: bool = bool(h.get("gym_unlocked", false))
+
+	var head := PanelContainer.new()
+	var hsb := StyleBoxFlat.new()
+	hsb.bg_color = Color("0f766e")
+	hsb.set_corner_radius_all(10)
+	hsb.set_content_margin_all(10)
+	head.add_theme_stylebox_override("panel", hsb)
+	var hvb := VBoxContainer.new()
+	hvb.add_theme_constant_override("separation", 2)
+	var ht := Label.new()
+	ht.text = "Salud & Gym · %s" % char_name
+	ht.add_theme_font_size_override("font_size", 22)
+	ht.add_theme_color_override("font_color", Color.WHITE)
+	hvb.add_child(ht)
+	var hs := Label.new()
+	hs.text = "Estado físico: %s · IMC estimado %.1f" % [physique, bmi]
+	hs.add_theme_font_size_override("font_size", 16)
+	hs.add_theme_color_override("font_color", Color("ccfbf1"))
+	hvb.add_child(hs)
+	head.add_child(hvb)
+	_win_body.add_child(head)
+
+	# Tarjetas principales: Peso y Salud general.
+	var top_grid := UiKit.grid(2)
+	top_grid.add_child(_health_kpi("PESO ACTUAL", "%.1f kg" % weight_kg, physique, Color("0284c7")))
+	top_grid.add_child(_health_kpi("SALUD GENERAL", "%d%%" % health_pct, "Ánimo: %s" % mood_txt, Color("16a34a") if health_pct >= 65 else Color("d97706")))
+	_win_body.add_child(top_grid)
+
+	# Escala visual del peso corporal (-1 .. +1).
+	var scale_card := PanelContainer.new()
+	var scsb := StyleBoxFlat.new()
+	scsb.bg_color = Color.WHITE
+	scsb.border_color = Color("cbd5e1")
+	scsb.set_border_width_all(2)
+	scsb.set_corner_radius_all(8)
+	scsb.set_content_margin_all(8)
+	scale_card.add_theme_stylebox_override("panel", scsb)
+	var svb := VBoxContainer.new()
+	svb.add_theme_constant_override("separation", 4)
+	var slbl := Label.new()
+	slbl.text = "Balance corporal (Ligero ↔ Robusto): %+.2f" % bw
+	slbl.add_theme_font_size_override("font_size", 15)
+	slbl.add_theme_color_override("font_color", Color("334155"))
+	svb.add_child(slbl)
+	var wbar := _health_bar((bw + 1.0) * 0.5, Color("0ea5e9"))
+	svb.add_child(wbar)
+	scale_card.add_child(svb)
+	_win_body.add_child(scale_card)
+
+	# Barras de Energía, Saciedad y Ánimo.
+	var bars_card := PanelContainer.new()
+	bars_card.add_theme_stylebox_override("panel", scsb.duplicate() as StyleBoxFlat)
+	var bvb := VBoxContainer.new()
+	bvb.add_theme_constant_override("separation", 6)
+	bvb.add_child(_health_bar_row("Energía", energy, "%d%%" % roundi(energy * 100.0), Color("f59e0b")))
+	bvb.add_child(_health_bar_row("Saciedad", hunger, "%d%%" % roundi(hunger * 100.0), Color("f97316")))
+	bvb.add_child(_health_bar_row("Ánimo", float(mood_pct) / 100.0, "%d%%" % mood_pct, Color("8b5cf6")))
+	bars_card.add_child(bvb)
+	_win_body.add_child(bars_card)
+
+	# Estadísticas de entrenamiento y nutrición.
+	var st_grid := UiKit.grid(3)
+	st_grid.add_child(_health_kpi("REPS GYM", str(gym_reps), "Totales", Color("ea580c")))
+	st_grid.add_child(_health_kpi("CALORÍAS", "%d / %d" % [roundi(cal_in), roundi(cal_out)], "In / Quem.", Color("dc2626")))
+	st_grid.add_child(_health_kpi("COMIDAS", str(meals), "Tomadas", Color("2563eb")))
+	_win_body.add_child(st_grid)
+
+	var gym_btn := UiKit.chip("Ir al Gym del patio" if gym_unlocked else "Desbloquear Gym en Tienda", true, func() -> void:
+		stop_track()
+		if gym_unlocked:
+			launch_game.emit("gym")
+		else:
+			_cat = "mueble"
+			_open_app("shop"), Color("ea580c") if gym_unlocked else XP_BLUE)
+	gym_btn.add_theme_font_size_override("font_size", 18)
+	_win_body.add_child(gym_btn)
+
+
+func _health_kpi(title_txt: String, value_txt: String, sub_txt: String, accent: Color) -> PanelContainer:
+	var card := PanelContainer.new()
+	var csb := StyleBoxFlat.new()
+	csb.bg_color = Color.WHITE
+	csb.border_color = accent
+	csb.set_border_width_all(2)
+	csb.border_width_left = 6
+	csb.set_corner_radius_all(8)
+	csb.set_content_margin_all(8)
+	card.add_theme_stylebox_override("panel", csb)
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 1)
+	var tl := Label.new()
+	tl.text = title_txt
+	tl.add_theme_font_size_override("font_size", 12)
+	tl.add_theme_color_override("font_color", Color("64748b"))
+	vb.add_child(tl)
+	var vl := Label.new()
+	vl.text = value_txt
+	vl.add_theme_font_size_override("font_size", 21)
+	vl.add_theme_color_override("font_color", accent)
+	vb.add_child(vl)
+	var sl := Label.new()
+	sl.text = sub_txt
+	sl.add_theme_font_size_override("font_size", 13)
+	sl.add_theme_color_override("font_color", Color("475569"))
+	vb.add_child(sl)
+	card.add_child(vb)
+	return card
+
+
+func _health_bar_row(label_txt: String, norm_val: float, pct_txt: String, fill_col: Color) -> VBoxContainer:
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 2)
+	var row := HBoxContainer.new()
+	var nl := Label.new()
+	nl.text = label_txt
+	nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nl.add_theme_font_size_override("font_size", 15)
+	nl.add_theme_color_override("font_color", Color("1e293b"))
+	row.add_child(nl)
+	var pl := Label.new()
+	pl.text = pct_txt
+	pl.add_theme_font_size_override("font_size", 15)
+	pl.add_theme_color_override("font_color", fill_col)
+	row.add_child(pl)
+	vb.add_child(row)
+	vb.add_child(_health_bar(norm_val, fill_col))
+	return vb
+
+
+func _health_bar(norm_val: float, fill_col: Color) -> ProgressBar:
+	var bar := ProgressBar.new()
+	bar.min_value = 0.0
+	bar.max_value = 1.0
+	bar.value = clampf(norm_val, 0.0, 1.0)
+	bar.show_percentage = false
+	bar.custom_minimum_size.y = 12
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color("e2e8f0")
+	bg.set_corner_radius_all(6)
+	var fg := StyleBoxFlat.new()
+	fg.bg_color = fill_col
+	fg.set_corner_radius_all(6)
+	bar.add_theme_stylebox_override("background", bg)
+	bar.add_theme_stylebox_override("fill", fg)
+	return bar
+
+
+func _fill_wallpapers() -> void:
+	var intro := Label.new()
+	intro.text = "WallpaperEngine · Elige y aplica un fondo real para tu escritorio Windows XP."
+	intro.add_theme_font_size_override("font_size", 17)
+	intro.add_theme_color_override("font_color", Color("333333"))
+	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_win_body.add_child(intro)
+	var gr := UiKit.grid(2)
+	for wp: Dictionary in Catalog.WALLPAPERS:
+		var wid: String = str(wp["id"])
+		var wname: String = str(wp["name"])
+		var price: int = int(wp["price"])
+		var is_owned: bool = (price == 0) or (wid in _wp_owned)
+		var is_active: bool = (_wp_active == wid)
+		var card := PanelContainer.new()
+		var csb := StyleBoxFlat.new()
+		csb.bg_color = Color("eef8ec") if is_active else Color.WHITE
+		csb.border_color = XP_GREEN if is_active else (XP_BLUE_LIGHT if is_owned else Color("aca899"))
+		csb.set_border_width_all(3 if is_active else 2)
+		csb.set_corner_radius_all(8)
+		csb.set_content_margin_all(6)
+		card.add_theme_stylebox_override("panel", csb)
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var vb := VBoxContainer.new()
+		vb.add_theme_constant_override("separation", 5)
+		var thumb := TextureRect.new()
+		thumb.texture = _load_wallpaper_tex(wid)
+		thumb.custom_minimum_size = Vector2(0, 108)
+		thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		vb.add_child(thumb)
+		var nm := Label.new()
+		nm.text = wname
+		nm.add_theme_font_size_override("font_size", 18)
+		nm.add_theme_color_override("font_color", Color.BLACK)
+		nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		vb.add_child(nm)
+		var btn_txt := "✓ Activo" if is_active else ("Aplicar" if is_owned else "Comprar $%d" % price)
+		var btn_col := XP_GREEN if is_active else (XP_BLUE if is_owned else Color("d97706"))
+		var btn := UiKit.chip(btn_txt, not is_active and (is_owned or _coins >= price), func() -> void:
+			if is_active:
+				return
+			if is_owned:
+				Sfx.play("click_soft")
+				apply_wallpaper.emit(wid)
+				_task_notice("Fondo aplicado: %s" % wname)
+			elif _coins >= price:
+				Sfx.play("coin")
+				buy_wallpaper.emit(wid, price)
+				_task_notice("¡Fondo comprado! -$%d" % price), btn_col)
+		btn.disabled = is_active or (not is_owned and _coins < price)
+		btn.add_theme_font_size_override("font_size", 17)
+		if is_active:
+			var done_sb := StyleBoxFlat.new()
+			done_sb.bg_color = Color("cfeac8")
+			done_sb.set_corner_radius_all(20)
+			done_sb.set_content_margin_all(8)
+			btn.add_theme_stylebox_override("disabled", done_sb)
+			btn.add_theme_color_override("font_disabled_color", Color("25691a"))
+		elif not is_owned and _coins < price:
+			btn.add_theme_stylebox_override("disabled", btn.get_theme_stylebox("normal"))
+			btn.add_theme_color_override("font_disabled_color", Color(UiKit.INK, 0.55))
+		vb.add_child(btn)
+		card.add_child(vb)
+		gr.add_child(card)
+	_win_body.add_child(gr)
+
+
+func _fill_browser() -> void:
+	# Barra de direcciones estilo Internet Explorer XP.
+	var addr_panel := PanelContainer.new()
+	var asb := StyleBoxFlat.new()
+	asb.bg_color = Color.WHITE
+	asb.border_color = Color("7f9db9")
+	asb.set_border_width_all(2)
+	asb.set_corner_radius_all(4)
+	asb.content_margin_left = 8
+	asb.content_margin_right = 8
+	asb.content_margin_top = 4
+	asb.content_margin_bottom = 4
+	addr_panel.add_theme_stylebox_override("panel", asb)
+	var addr_lbl := Label.new()
+	addr_lbl.text = "http://proveedor-x.xp/casas-autos" if _browser_site == "proveedor" else "http://mercado-oculto.xp/importador-rapido"
+	addr_lbl.add_theme_font_size_override("font_size", 17)
+	addr_lbl.add_theme_color_override("font_color", Color("1f2937"))
+	addr_lbl.clip_text = true
+	addr_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	addr_panel.add_child(addr_lbl)
+	_win_body.add_child(addr_panel)
+
+	var nav := UiKit.grid(2)
+	var b1 := UiKit.chip("Proveedor X", _browser_site == "proveedor", func() -> void:
+		_browser_site = "proveedor"
+		_fill_app(), XP_BLUE)
+	b1.add_theme_font_size_override("font_size", 17)
+	var b2 := UiKit.chip("mercado-oculto.xp", _browser_site == "seized", func() -> void:
+		_browser_site = "seized"
+		_fill_app(), Color("b91c1c"))
+	b2.add_theme_font_size_override("font_size", 17)
+	nav.add_child(b1)
+	nav.add_child(b2)
+	_win_body.add_child(nav)
+
+	if _browser_site == "seized":
+		_fill_browser_seized()
+	else:
+		_fill_browser_proveedor()
+
+
+func _fill_browser_proveedor() -> void:
+	var head := PanelContainer.new()
+	var hsb := StyleBoxFlat.new()
+	hsb.bg_color = Color("1e3a8a")
+	hsb.set_corner_radius_all(8)
+	hsb.set_content_margin_all(10)
+	head.add_theme_stylebox_override("panel", hsb)
+	var hvb := VBoxContainer.new()
+	var ht := Label.new()
+	ht.text = "PROVEEDOR X · Casas & Autos de Lujo"
+	ht.add_theme_font_size_override("font_size", 21)
+	ht.add_theme_color_override("font_color", Color("fde047"))
+	hvb.add_child(ht)
+	var hs := Label.new()
+	hs.text = "Catálogo exclusivo en línea (solo exhibición, todo vuela en segundos)."
+	hs.add_theme_font_size_override("font_size", 16)
+	hs.add_theme_color_override("font_color", Color.WHITE)
+	hs.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hvb.add_child(hs)
+	head.add_child(hvb)
+	_win_body.add_child(head)
+
+	var gr := UiKit.grid(2)
+	for entry: Dictionary in PROVEEDOR_LISTINGS:
+		var is_bought: bool = str(entry["status"]) == "bought"
+		var card := PanelContainer.new()
+		var csb := StyleBoxFlat.new()
+		csb.bg_color = Color("f8fafc")
+		csb.border_color = Color("64748b") if is_bought else Color("dc2626")
+		csb.set_border_width_all(2)
+		csb.set_corner_radius_all(8)
+		csb.set_content_margin_all(8)
+		card.add_theme_stylebox_override("panel", csb)
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var vb := VBoxContainer.new()
+		vb.add_theme_constant_override("separation", 4)
+		var stamp := _cat_badge("COMPRADO" if is_bought else "AGOTADO · SIN STOCK", Color("475569") if is_bought else Color("b91c1c"))
+		vb.add_child(stamp)
+		var nm := Label.new()
+		nm.text = str(entry["name"])
+		nm.add_theme_font_size_override("font_size", 19)
+		nm.add_theme_color_override("font_color", Color.BLACK)
+		vb.add_child(nm)
+		var pr := Label.new()
+		pr.text = str(entry["price"])
+		pr.add_theme_font_size_override("font_size", 18)
+		pr.add_theme_color_override("font_color", Color("0f766e"))
+		vb.add_child(pr)
+		var ds := Label.new()
+		ds.text = str(entry["desc"])
+		ds.add_theme_font_size_override("font_size", 15)
+		ds.add_theme_color_override("font_color", Color("475569"))
+		ds.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		vb.add_child(ds)
+		var act_btn := UiKit.chip("Sin disponibilidad" if not is_bought else "Ya vendido", false, func() -> void:
+			_task_notice("Sin stock · lista de espera #4,812"))
+		act_btn.add_theme_font_size_override("font_size", 15)
+		vb.add_child(act_btn)
+		card.add_child(vb)
+		gr.add_child(card)
+	_win_body.add_child(gr)
+
+	var shady := PanelContainer.new()
+	var ssb := StyleBoxFlat.new()
+	ssb.bg_color = Color("fef2f2")
+	ssb.border_color = Color("ef4444")
+	ssb.set_border_width_all(2)
+	ssb.set_corner_radius_all(8)
+	ssb.set_content_margin_all(10)
+	shady.add_theme_stylebox_override("panel", ssb)
+	var svb := VBoxContainer.new()
+	svb.add_theme_constant_override("separation", 6)
+	var stxt := Label.new()
+	stxt.text = "¿Precios demasiado buenos para ser verdad? Enlace externo dudoso:"
+	stxt.add_theme_font_size_override("font_size", 16)
+	stxt.add_theme_color_override("font_color", Color("7f1d1d"))
+	stxt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	svb.add_child(stxt)
+	var sbtn := UiKit.chip("Abrir Importador Rápido (mercado-oculto.xp) →", true, func() -> void:
+		Sfx.play("click_soft", -2.0, 0.75)
+		_browser_site = "seized"
+		_fill_app(), Color("b91c1c"))
+	sbtn.add_theme_font_size_override("font_size", 16)
+	svb.add_child(sbtn)
+	shady.add_child(svb)
+	_win_body.add_child(shady)
+
+
+func _fill_browser_seized() -> void:
+	var box := PanelContainer.new()
+	var bsb := StyleBoxFlat.new()
+	bsb.bg_color = Color("0f172a")
+	bsb.border_color = Color("facc15")
+	bsb.set_border_width_all(5)
+	bsb.set_corner_radius_all(10)
+	bsb.set_content_margin_all(14)
+	box.add_theme_stylebox_override("panel", bsb)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 10)
+
+	var stamp_box := PanelContainer.new()
+	stamp_box.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var stsb := StyleBoxFlat.new()
+	stsb.bg_color = Color("dc2626")
+	stsb.border_color = Color("facc15")
+	stsb.set_border_width_all(3)
+	stsb.set_corner_radius_all(6)
+	stsb.content_margin_left = 18
+	stsb.content_margin_right = 18
+	stsb.content_margin_top = 4
+	stsb.content_margin_bottom = 4
+	stamp_box.add_theme_stylebox_override("panel", stsb)
+	var slbl := Label.new()
+	slbl.text = "⚠  INCAUTADO  ⚠"
+	slbl.add_theme_font_size_override("font_size", 24)
+	slbl.add_theme_color_override("font_color", Color("fef08a"))
+	stamp_box.add_child(slbl)
+	vb.add_child(stamp_box)
+
+	var title := Label.new()
+	title.text = "ESTE SITIO HA SIDO TUMBADO / INCAUTADO POR EL GOBIERNO"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title.add_theme_font_size_override("font_size", 23)
+	title.add_theme_color_override("font_color", Color("fef08a"))
+	vb.add_child(title)
+
+	var sub := Label.new()
+	sub.text = "Operación «Mansión Barata 2026»\nDepartamento Federal de Ofertas Demasiado Sospechosas"
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sub.add_theme_font_size_override("font_size", 17)
+	sub.add_theme_color_override("font_color", Color("f87171"))
+	vb.add_child(sub)
+
+	var msg := Label.new()
+	msg.text = "Este dominio («Importador Rápido») vendía mansiones por $3, deportivos sin motor y yates inflables. Tanto la mercancía como el servidor con Windows XP fueron confiscados.\n\nMejor cierra esta pestaña antes de que te cobren impuestos por mirar."
+	msg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	msg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	msg.add_theme_font_size_override("font_size", 17)
+	msg.add_theme_color_override("font_color", Color("e2e8f0"))
+	vb.add_child(msg)
+
+	var exp_lbl := Label.new()
+	exp_lbl.text = "Expediente oficial: EXP-XP-404-GATO"
+	exp_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	exp_lbl.add_theme_font_size_override("font_size", 15)
+	exp_lbl.add_theme_color_override("font_color", Color("94a3b8"))
+	vb.add_child(exp_lbl)
+
+	var back := UiKit.chip("← Volver a Proveedor X", true, func() -> void:
+		_browser_site = "proveedor"
+		_fill_app(), XP_BLUE)
+	back.add_theme_font_size_override("font_size", 17)
+	vb.add_child(back)
+
+	box.add_child(vb)
+	_win_body.add_child(box)
 
 
 ## Etiqueta de color con el nombre de la categoría.

@@ -1,9 +1,10 @@
 class_name TvOverlay
 extends Control
 ## Modo TV inmersivo: Smart TV enmarcada en la MITAD SUPERIOR de la pantalla (chasis mate
-## oscuro con LED verde), pantalla con shader animado por canal, insignia del canal,
-## ticker inferior y mando compacto debajo (CH -, 1..4, CH +, Salir). La mitad inferior
-## queda libre para ver al personaje sentado en el sofá.
+## oscuro con LED verde), pantalla con shader animado por canal de 5 programas largos:
+##   1 Noticias Pulse  · 2 Fit TV (rutina) · 3 El Clima (radar real)
+##   4 Comiquita (episodio multi-escena)   · 5 Música Pulse (vinilo + audio lo-fi)
+## La mitad inferior queda libre para ver al personaje sentado en el sofá.
 
 signal channel_changed(channel_id: String)
 signal closed
@@ -11,18 +12,70 @@ signal closed
 const TV_SHADER := preload("res://shaders/tv_screen.gdshader")
 
 const CHANNELS := [
-	{"id": "news", "name": "1 · Noticias Pulse", "color": Color("d23a3a"), "text": "ÚLTIMA HORA: El barrio celebra la inauguración del nuevo patio con macetas."},
-	{"id": "music", "name": "2 · Música Lo-Fi", "color": Color("b04ad8"), "text": "♪  Suaves acordes para relajarse en la sala  ♪"},
-	{"id": "weather", "name": "3 · El Clima", "color": Color("2f9e74"), "text": "Consulta el botón de Clima para ver día, atardecer, noche, lluvia, tormenta o granizo."},
-	{"id": "series", "name": "4 · Serie Favorita", "color": Color("d08a3a"), "text": "Capítulo 12: «La maceta secreta del patio» — ¡En emisión!"},
+	{"id": "news", "name": "1 · Noticias Pulse", "color": Color("d23a3a"), "music": ""},
+	{"id": "fit", "name": "2 · Fit TV", "color": Color("1fb59e"), "music": "music_fit"},
+	{"id": "weather", "name": "3 · El Clima", "color": Color("2f9e74"), "music": ""},
+	{"id": "cartoon", "name": "4 · Comiquita", "color": Color("ee8f2d"), "music": ""},
+	{"id": "music", "name": "5 · Música Pulse", "color": Color("b04ad8"), "music": "music_lofi"},
 ]
+
+const NEWS_HEADLINES := [
+	"ÚLTIMA HORA: El barrio celebra la inauguración del nuevo patio con macetas y fuentes.",
+	"MODA: Llegan los nuevos tonos pastel y vestidos de verano a la tienda Pulse.",
+	"DEPORTE: Gran reto matinal de Fit TV en el canal 2 — ¡5 ejercicios para activar el día!",
+	"CULTURA: Estreno hoy en el canal 4 de «La pelota viajera», episodio completo animado.",
+	"MÚSICA: Sesión chill continua de Studio Pulse en el canal 5 con nuevos vinilos nocturnos.",
+]
+
+const FIT_ROUTINE := [
+	{"name": "Jumping Jacks", "reps": 10, "tip": "Salta abriendo brazos y piernas con ritmo constante."},
+	{"name": "Sentadillas", "reps": 8, "tip": "Baja despacio con la espalda recta y exhala al subir."},
+	{"name": "Elevación de brazos", "reps": 10, "tip": "Eleva ambos brazos controlando la respiración."},
+	{"name": "Zancadas", "reps": 8, "tip": "Alterna cada pierna manteniendo el equilibrio."},
+	{"name": "Estiramientos", "reps": 6, "tip": "Inclínate suavemente a cada lado y relaja los hombros."},
+]
+
+const CARTOON_SCENES := [
+	{"title": "Pradera soleada", "text": "Ep. 4 «La pelota viajera» · Escena 1/4: El gatito sale a jugar bajo el sol sonriente."},
+	{"title": "Parque de la tarde", "text": "Ep. 4 «La pelota viajera» · Escena 2/4: Saltos alegres entre árboles y flores."},
+	{"title": "Colina al atardecer", "text": "Ep. 4 «La pelota viajera» · Escena 3/4: La pelota rueda frente al cielo dorado."},
+	{"title": "Noche mágica", "text": "Ep. 4 «La pelota viajera» · Escena 4/4: ¡Luciérnagas y una estrella fugaz iluminan el juego!"},
+]
+
+const MUSIC_TRACKS := [
+	"♪  «Luces de lluvia» — Studio Pulse (Lo-Fi Nocturno)  ♪",
+	"♪  «Atardecer en cinta» — DJ Nube (Synth Chill)  ♪",
+	"♪  «Brisa de neón» — Los Eco (Ambient Wave)  ♪",
+	"♪  «Vinilo tibio» — Luna Beat (Midnight Groove)  ♪",
+]
+
+const WEATHER_ORDER := ["day", "sunset", "night", "rain", "storm", "hail"]
+const WEATHER_COPY := {
+	"day": "Día despejado: cielo luminoso, brisa suave y visibilidad perfecta en la ciudad.",
+	"sunset": "Atardecer cálido: tonos dorados en el horizonte y nubes altas tranquilas.",
+	"night": "Noche serena: cielo despejado, temperaturas frescas y grillos en el patio.",
+	"rain": "Lluvia moderada: radar activo con frentes húmedos cruzando de oeste a este.",
+	"storm": "Tormenta eléctrica: ecos densos y posibles destellos — mejor quedarse en el sofá.",
+	"hail": "Alerta de granizo: núcleos fríos en radar; evita salir al patio hasta que escampe.",
+}
+const WEATHER_SHORT := {
+	"day": "Día",
+	"sunset": "Atardecer",
+	"night": "Noche",
+	"rain": "Lluvia",
+	"storm": "Tormenta",
+	"hail": "Granizo",
+}
+
 const CHASSIS := Color("16181d")
 const KEY_BG := Color("2a2e37")
-## Velocidad del ticker (px/s).
-const TICKER_SPEED := 90.0
-## Margen lateral del texto del ticker y pausa (s) para leer el arranque antes de correr.
+const TICKER_SPEED := 88.0
 const TICKER_PAD := 14.0
-const TICKER_HOLD := 1.6
+const TICKER_HOLD := 1.4
+const NEWS_DUR := 14.0
+const FIT_EX_DUR := 18.0
+const CARTOON_SCENE_DUR := 20.0
+const MUSIC_TRACK_DUR := 24.0
 
 var _idx := 0
 var _mat: ShaderMaterial
@@ -32,11 +85,17 @@ var _screen_rect: ColorRect
 var _badge: PanelContainer
 var _badge_sb: StyleBoxFlat
 var _ch_lbl: Label
+var _status_badge: PanelContainer
+var _status_lbl: Label
 var _ticker_box: Control
 var _ticker: Label
 var _ticker_hold := 0.0
 var _num_keys: Array[Button] = []
 var _zap_tw: Tween
+var _tv_time := 0.0
+var _weather_kind := "day"
+var _last_segment_key := ""
+var _active_music := ""
 
 
 func _ready() -> void:
@@ -102,14 +161,38 @@ func _ready() -> void:
 	_badge_sb.content_margin_top = 4
 	_badge_sb.content_margin_bottom = 4
 	_badge.add_theme_stylebox_override("panel", _badge_sb)
-	_ch_lbl = _outlined_label(22)
+	_ch_lbl = _outlined_label(20)
 	_badge.add_child(_ch_lbl)
 	screen.add_child(_badge)
 
-	# Ticker inferior con contorno oscuro legible sobre cualquier canal: banda a todo el
-	# ancho y texto recortado con margen, para que no muera contra el marco de la tele.
+	# Pastilla contextual (arriba a la derecha: EN VIVO / rep Fit TV / clima / escena / audio).
+	_status_badge = PanelContainer.new()
+	_status_badge.anchor_left = 1.0
+	_status_badge.anchor_right = 1.0
+	_status_badge.anchor_top = 0.0
+	_status_badge.anchor_bottom = 0.0
+	_status_badge.offset_left = -220
+	_status_badge.offset_right = -12
+	_status_badge.offset_top = 12
+	_status_badge.offset_bottom = 44
+	_status_badge.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_status_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var ssb := StyleBoxFlat.new()
+	ssb.bg_color = Color(0.04, 0.05, 0.08, 0.68)
+	ssb.set_corner_radius_all(8)
+	ssb.content_margin_left = 10
+	ssb.content_margin_right = 10
+	ssb.content_margin_top = 3
+	ssb.content_margin_bottom = 3
+	_status_badge.add_theme_stylebox_override("panel", ssb)
+	_status_lbl = _outlined_label(16)
+	_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_status_badge.add_child(_status_lbl)
+	screen.add_child(_status_badge)
+
+	# Ticker inferior con contorno oscuro legible sobre cualquier canal.
 	var tbg := ColorRect.new()
-	tbg.color = Color(0.0, 0.0, 0.0, 0.5)
+	tbg.color = Color(0.0, 0.0, 0.0, 0.56)
 	tbg.anchor_right = 1.0
 	tbg.anchor_top = 1.0
 	tbg.anchor_bottom = 1.0
@@ -127,8 +210,8 @@ func _ready() -> void:
 	_ticker_box.clip_contents = true
 	_ticker_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	screen.add_child(_ticker_box)
-	_ticker = _outlined_label(24)
-	_ticker.position = Vector2(4, 5)
+	_ticker = _outlined_label(22)
+	_ticker.position = Vector2(4, 6)
 	_ticker_box.add_child(_ticker)
 
 	var foot := HBoxContainer.new()
@@ -152,7 +235,7 @@ func _ready() -> void:
 	foot.add_child(led)
 	inner.add_child(foot)
 
-	# Mando compacto debajo de la pantalla (no invade la mitad inferior).
+	# Mando compacto debajo de la pantalla (CH-, 1..5, CH+, Salir).
 	var remote := PanelContainer.new()
 	remote.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	remote.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -164,27 +247,56 @@ func _ready() -> void:
 	rsb.content_margin_right = 10
 	remote.add_theme_stylebox_override("panel", rsb)
 	var keys := HBoxContainer.new()
-	keys.add_theme_constant_override("separation", 6)
+	keys.add_theme_constant_override("separation", 5)
 	remote.add_child(keys)
-	keys.add_child(_key("CH -", KEY_BG, func() -> void: set_channel(_idx - 1)))
+	var prev_btn := _key("CH-", KEY_BG, func() -> void: set_channel(_idx - 1))
+	prev_btn.custom_minimum_size = Vector2(60, 44)
+	keys.add_child(prev_btn)
 	for i in CHANNELS.size():
 		var idx := i
 		var k := _key(str(i + 1), KEY_BG, func() -> void: set_channel(idx))
-		k.custom_minimum_size = Vector2(54, 46)
+		k.custom_minimum_size = Vector2(46, 44)
 		_num_keys.append(k)
 		keys.add_child(k)
-	keys.add_child(_key("CH +", KEY_BG, func() -> void: set_channel(_idx + 1)))
-	keys.add_child(_key("Salir", Color("d96b59"), func() -> void: closed.emit()))
+	var next_btn := _key("CH+", KEY_BG, func() -> void: set_channel(_idx + 1))
+	next_btn.custom_minimum_size = Vector2(60, 44)
+	keys.add_child(next_btn)
+	var exit_btn := _key("Salir", Color("d96b59"), func() -> void: _on_exit_pressed())
+	exit_btn.custom_minimum_size = Vector2(68, 44)
+	keys.add_child(exit_btn)
 	col.add_child(remote)
 
+	visibility_changed.connect(_on_visibility_changed)
 	visible = false
-	_apply()
+	_apply(true)
 	_update_aspect.call_deferred()
+
+
+func _exit_tree() -> void:
+	_call_tv_music(false)
+
+
+func _on_exit_pressed() -> void:
+	_call_tv_music(false)
+	closed.emit()
+
+
+func _on_visibility_changed() -> void:
+	if visible:
+		_sync_weather_from_hud()
+		_update_aspect()
+		_update_aspect.call_deferred()
+		_sync_music()
+	else:
+		_call_tv_music(false)
 
 
 func _process(delta: float) -> void:
 	if not visible or _ticker == null:
 		return
+	_tv_time = fmod(_tv_time + delta, 3600.0)
+	_sync_weather_from_hud()
+	_update_program_state()
 	# El ticker espera un instante y cruza la pantalla de derecha a izquierda en bucle.
 	if _ticker_hold > 0.0:
 		_ticker_hold -= delta
@@ -196,11 +308,22 @@ func _process(delta: float) -> void:
 
 func open() -> void:
 	visible = true
-	_apply()
+	_sync_weather_from_hud()
+	_apply(true)
 	_zap()
+	_sync_music()
 	# Al hacerse visible el layout se recalcula: se fija ya y otra vez tras el layout.
 	_update_aspect()
 	_update_aspect.call_deferred()
+
+
+## Permite fijar el clima real desde fuera si se desea sincronización directa.
+func set_weather(kind: String) -> void:
+	if not WEATHER_COPY.has(kind):
+		return
+	_weather_kind = kind
+	if visible and current_channel() == "weather":
+		_update_program_state()
 
 
 ## Ancho/alto real de la pantalla para el shader (uniform float aspect).
@@ -213,29 +336,158 @@ func _update_aspect() -> void:
 
 func set_channel(idx: int) -> void:
 	_idx = posmod(idx, CHANNELS.size())
-	_apply()
+	_apply(true)
 	_zap()
+	_sync_music()
 	Sfx.play("click_soft")
-	channel_changed.emit(str(CHANNELS[_idx]["id"]))
+	var ch: Dictionary = CHANNELS[_idx]
+	channel_changed.emit(str(ch["id"]))
 
 
 func current_channel() -> String:
-	return str(CHANNELS[_idx]["id"])
+	var ch: Dictionary = CHANNELS[_idx]
+	return str(ch["id"])
 
 
-func _apply() -> void:
+func _apply(reset_ticker: bool) -> void:
 	var ch: Dictionary = CHANNELS[_idx]
 	var accent: Color = ch["color"]
 	_ch_lbl.text = str(ch["name"])
 	_badge_sb.bg_color = accent
-	_ticker.text = str(ch["text"])
-	# Al cambiar de texto el ancho anterior no debe retrasar el final del bucle.
-	_ticker.reset_size()
-	_ticker.position.x = 4.0
-	_ticker_hold = TICKER_HOLD
 	_mat.set_shader_parameter("channel", _idx)
 	for i in _num_keys.size():
 		_style_key(_num_keys[i], accent if i == _idx else KEY_BG, i == _idx)
+	_last_segment_key = ""
+	_update_program_state()
+	if reset_ticker:
+		_reset_ticker()
+
+
+func _reset_ticker() -> void:
+	_ticker.reset_size()
+	_ticker.position.x = 4.0
+	_ticker_hold = TICKER_HOLD
+
+
+func _update_program_state() -> void:
+	if _mat == null:
+		return
+	_mat.set_shader_parameter("tv_time", _tv_time)
+	var cid := current_channel()
+	var seg_key := cid
+	var ticker_txt := ""
+	var badge_txt := ""
+
+	if cid == "news":
+		var ni := int(floor(_tv_time / NEWS_DUR)) % NEWS_HEADLINES.size()
+		_mat.set_shader_parameter("news_idx", float(ni))
+		var headline: String = NEWS_HEADLINES[ni]
+		ticker_txt = headline
+		badge_txt = "● EN VIVO"
+		seg_key = "news_%d" % ni
+	elif cid == "fit":
+		var total_ex := FIT_ROUTINE.size()
+		var fi := int(floor(_tv_time / FIT_EX_DUR)) % total_ex
+		var ex_t := fmod(_tv_time, FIT_EX_DUR)
+		var prog := clampf(ex_t / FIT_EX_DUR, 0.0, 1.0)
+		var ex: Dictionary = FIT_ROUTINE[fi]
+		var reps: int = int(ex["reps"])
+		var rep_pos := prog * float(reps)
+		var rep_num := mini(int(floor(rep_pos)) + 1, reps)
+		var rep_frac := fposmod(rep_pos, 1.0)
+		_mat.set_shader_parameter("fit_exercise", float(fi))
+		_mat.set_shader_parameter("fit_progress", prog)
+		_mat.set_shader_parameter("fit_rep_frac", rep_frac)
+		var ex_name: String = str(ex["name"])
+		var ex_tip: String = str(ex["tip"])
+		badge_txt = "%d/%d · Rep %d/%d" % [fi + 1, total_ex, rep_num, reps]
+		ticker_txt = "RUTINA %d/%d: %s — %s" % [fi + 1, total_ex, ex_name, ex_tip]
+		seg_key = "fit_%d" % fi
+	elif cid == "weather":
+		var w_idx := maxi(0, WEATHER_ORDER.find(_weather_kind))
+		_mat.set_shader_parameter("weather_kind", float(w_idx))
+		var short_lbl: String = str(WEATHER_SHORT.get(_weather_kind, "Día"))
+		var w_copy: String = str(WEATHER_COPY.get(_weather_kind, WEATHER_COPY["day"]))
+		badge_txt = "Radar · %s" % short_lbl
+		ticker_txt = "CLIMA (%s): %s" % [short_lbl.to_upper(), w_copy]
+		seg_key = "weather_%s" % _weather_kind
+	elif cid == "cartoon":
+		var total_sc := CARTOON_SCENES.size()
+		var si := int(floor(_tv_time / CARTOON_SCENE_DUR)) % total_sc
+		var sc_t := fmod(_tv_time, CARTOON_SCENE_DUR)
+		var fade := 0.0
+		if sc_t < 0.7:
+			fade = 1.0 - (sc_t / 0.7)
+		elif sc_t > CARTOON_SCENE_DUR - 0.7:
+			fade = (sc_t - (CARTOON_SCENE_DUR - 0.7)) / 0.7
+		_mat.set_shader_parameter("cartoon_scene", float(si))
+		_mat.set_shader_parameter("cartoon_fade", clampf(fade, 0.0, 1.0))
+		var sc: Dictionary = CARTOON_SCENES[si]
+		badge_txt = "Escena %d/%d" % [si + 1, total_sc]
+		ticker_txt = str(sc["text"])
+		seg_key = "cartoon_%d" % si
+	else: # music
+		var mi := int(floor(_tv_time / MUSIC_TRACK_DUR)) % MUSIC_TRACKS.size()
+		_mat.set_shader_parameter("music_theme", float(mi))
+		var track: String = MUSIC_TRACKS[mi]
+		badge_txt = "♪ En vivo"
+		ticker_txt = track
+		seg_key = "music_%d" % mi
+
+	_status_lbl.text = badge_txt
+	if seg_key != _last_segment_key:
+		_last_segment_key = seg_key
+		_ticker.text = ticker_txt
+		_reset_ticker()
+
+
+func _sync_weather_from_hud() -> void:
+	var n: Node = get_parent()
+	while n != null:
+		var wk: Variant = n.get("_weather_kind")
+		if wk is String and WEATHER_COPY.has(wk):
+			_weather_kind = wk
+			return
+		n = n.get_parent()
+
+
+func _sync_music() -> void:
+	if not visible:
+		_call_tv_music(false)
+		return
+	var ch: Dictionary = CHANNELS[_idx]
+	var desired: String = str(ch["music"])
+	if desired != "":
+		_call_tv_music(true, desired)
+	else:
+		_call_tv_music(false)
+
+
+func _call_tv_music(on: bool, track := "") -> void:
+	var target := track if on else ""
+	if target == _active_music:
+		return
+	var inst: Sfx = Sfx.instance()
+	var invoked := false
+	if inst != null and inst.has_method("set_tv_music"):
+		if on and track != "":
+			inst.call("set_tv_music", true, track)
+		else:
+			inst.call("set_tv_music", false)
+		invoked = true
+	else:
+		var scr: Script = Sfx
+		if scr != null:
+			for m: Dictionary in scr.get_script_method_list():
+				if str(m.get("name", "")) == "set_tv_music":
+					if on and track != "":
+						scr.call("set_tv_music", true, track)
+					else:
+						scr.call("set_tv_music", false)
+					invoked = true
+					break
+	if invoked or not on:
+		_active_music = target
 
 
 ## Estática breve de cambio de canal (zap 1 -> 0 en 0,18 s).
@@ -252,7 +504,7 @@ func _outlined_label(font_size: int) -> Label:
 	l.add_theme_font_size_override("font_size", font_size)
 	l.add_theme_color_override("font_color", Color.WHITE)
 	l.add_theme_color_override("font_outline_color", Color(0.02, 0.02, 0.05, 0.95))
-	l.add_theme_constant_override("outline_size", 6)
+	l.add_theme_constant_override("outline_size", 5)
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return l
 
@@ -261,8 +513,8 @@ func _key(text: String, color: Color, cb: Callable) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(70, 46)
-	b.add_theme_font_size_override("font_size", 20)
+	b.custom_minimum_size = Vector2(64, 44)
+	b.add_theme_font_size_override("font_size", 18)
 	_style_key(b, color, false)
 	b.pressed.connect(cb)
 	return b
@@ -272,8 +524,8 @@ func _style_key(b: Button, color: Color, on: bool) -> void:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = color
 	sb.set_corner_radius_all(14)
-	sb.content_margin_left = 8
-	sb.content_margin_right = 8
+	sb.content_margin_left = 7
+	sb.content_margin_right = 7
 	sb.content_margin_top = 4
 	sb.content_margin_bottom = 4
 	if on:

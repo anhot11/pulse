@@ -23,6 +23,9 @@ signal gym_picked(style_id: String)
 signal gym_pulse
 signal gesture_picked(id: String)
 signal shop_buy(item_id: String, price: int)
+signal buy_wallpaper(wp_id: String, price: int)
+signal apply_wallpaper(wp_id: String)
+signal order_food(item_id: String, price: int)
 signal pc_coins(amount: int, msg: String)
 signal pc_game(game_id: String)
 signal plant_action(slot: int, op: String)
@@ -47,6 +50,7 @@ var mode_bar: PanelContainer
 var mode_hint: Label
 var mode_button: Button
 var mode_alt_button: Button
+var eat_bite_button: Button
 var mode_meter: ProgressBar
 var score_label: Label
 var food_tray: PanelContainer
@@ -95,16 +99,34 @@ var _plants_drawer: HBoxContainer
 var _plants_open := false
 ## Botón "Regar N" de cada maceta: pasa a "Cosechar N" cuando la planta está madura.
 var _plant_water_btns: Array[Button] = []
+var _last_plants: Array = []
+var _plant_lbl_t := 0.0
 var dance_bar: PanelContainer
 var patio_exit_bar: PanelContainer
 var _patio_exit_lbl: Label
+var _gym_btn: Button
+var _gym_top_bar: PanelContainer
+var _gym_reps_lbl: Label
+var _gym_combo_val_lbl: Label
+var _gym_goal_lbl: Label
+var _gym_vignette: Control
+var _gym_vig_tw: Tween
 var _gym_scroll: ScrollContainer
 var _gym_row: HBoxContainer
 var _gym_meter_box: Control
 var _gym_track: Panel
 var _gym_cursor: ColorRect
-var _gym_combo_lbl: Label
 var _gym_style := "workout"
+var _has_phone := false
+var _phone_btn: Button
+var _phone_overlay: Control
+var _phone_screen: String = "home"
+var _phone_clock_lbl: Label
+var _phone_coins_lbl: Label
+var _phone_body: VBoxContainer
+var _phone_status_msg := ""
+var _phone_coins := 0
+var _health_data: Dictionary = {}
 var _dance_row: HBoxContainer
 var _dance_style := "pop"
 var _room := "living"
@@ -146,6 +168,8 @@ func _ready() -> void:
 
 	top_row = _build_top_row()
 	col.add_child(top_row)
+	_gym_top_bar = _build_gym_top_bar()
+	col.add_child(_gym_top_bar)
 	stats_panel = _build_stats_panel()
 	col.add_child(stats_panel)
 	weather_panel = _build_weather_panel()
@@ -207,10 +231,18 @@ func _ready() -> void:
 	root.add_child(settings_panel)
 	pc_overlay = PcOverlay.new()
 	pc_overlay.buy_item.connect(func(id: String, price: int) -> void: shop_buy.emit(id, price))
+	pc_overlay.buy_wallpaper.connect(func(id: String, price: int) -> void: buy_wallpaper.emit(id, price))
+	pc_overlay.apply_wallpaper.connect(func(id: String) -> void: apply_wallpaper.emit(id))
 	pc_overlay.launch_game.connect(func(id: String) -> void: pc_game.emit(id))
 	pc_overlay.earned_coins.connect(func(amount: int, msg: String) -> void: pc_coins.emit(amount, msg))
 	pc_overlay.closed.connect(func() -> void: immersive_closed.emit())
 	root.add_child(pc_overlay)
+	_phone_btn = _build_phone_button(insets.x)
+	root.add_child(_phone_btn)
+	_phone_overlay = _build_phone_overlay()
+	root.add_child(_phone_overlay)
+	_gym_vignette = _build_gym_vignette()
+	root.add_child(_gym_vignette)
 	tv_overlay = TvOverlay.new()
 	tv_overlay.closed.connect(func() -> void: immersive_closed.emit())
 	root.add_child(tv_overlay)
@@ -228,10 +260,15 @@ func _ready() -> void:
 	set_mode("main")
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	fps_label.visible = Graphics.show_fps
 	if fps_label.visible:
 		fps_label.text = "%d FPS · %s" % [Engine.get_frames_per_second(), Graphics.q()["name"]]
+	if plant_bar and plant_bar.visible and _plants_open and not _last_plants.is_empty():
+		_plant_lbl_t += delta
+		if _plant_lbl_t >= 1.0:
+			_plant_lbl_t = 0.0
+			set_plant_states(_last_plants)
 
 
 func _safe_insets() -> Vector2:
@@ -837,6 +874,10 @@ func _build_mode_bar() -> PanelContainer:
 	var btns := HBoxContainer.new()
 	btns.alignment = BoxContainer.ALIGNMENT_CENTER
 	btns.add_theme_constant_override("separation", 10)
+	eat_bite_button = UiKit.chip("Comer bocado", true, func() -> void: action.emit("eat_bite"), Color("22a35a"))
+	eat_bite_button.add_theme_font_size_override("font_size", 24)
+	eat_bite_button.visible = false
+	btns.add_child(eat_bite_button)
 	mode_button = Button.new()
 	mode_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	mode_button.focus_mode = Control.FOCUS_NONE
@@ -993,6 +1034,9 @@ func update_state(sim: Biosim) -> void:
 			tw.tween_property(coins_label, "scale", Vector2.ONE, 0.15)
 		_coins_shown = sim.coins
 		coins_label.text = str(sim.coins)
+	_phone_coins = sim.coins
+	if _phone_overlay and _phone_overlay.visible:
+		_refresh_phone_header()
 	for id: String in food_cards:
 		var f := Catalog.food(id)
 		(food_cards[id] as Button).modulate.a = 1.0 if sim.coins >= int(f["price"]) else 0.45
@@ -1012,6 +1056,12 @@ func set_mode(mode: String) -> void:
 	plant_bar.visible = mode == "main" and _room == "patio"
 	dance_bar.visible = mode == "dance"
 	patio_exit_bar.visible = mode in ["gym", "stargaze"]
+	if _gym_top_bar:
+		_gym_top_bar.visible = mode == "gym"
+	if _phone_btn:
+		_phone_btn.visible = _has_phone and mode in ["main", "food"]
+	if _phone_overlay and mode not in ["main", "food"]:
+		_phone_overlay.visible = false
 	if mode == "gym":
 		_patio_exit_lbl.text = "Gym exterior · ¡Sigue la zona verde!"
 		if _gym_scroll:
@@ -1051,8 +1101,10 @@ func set_mode(mode: String) -> void:
 			mode_hint.text = "Shhh… está durmiendo (o sal y vuelve luego)"
 			mode_button.text = "Despertar"
 		"eat":
-			mode_hint.text = "Toca para dar el siguiente bocado"
-			mode_button.text = "Parar"
+			mode_hint.text = "Toca Comer bocado para dar cada mordida"
+			mode_button.text = "Terminar"
+	if eat_bite_button:
+		eat_bite_button.visible = mode == "eat"
 	if mode_alt_button:
 		mode_alt_button.visible = mode == "sleep"
 	if mode_meter:
@@ -1083,16 +1135,31 @@ func set_room(room_name: String, can_left: bool, can_right: bool, room_id := "")
 	(room_bar.get_meta("right") as Button).modulate.a = 1.0 if can_right else 0.35
 
 
-## Refleja el estado de las macetas en el cajón: las maduras muestran "Cosechar N".
+## Refleja el estado de las macetas en el cajón: las maduras muestran "Cosechar N",
+## las regadas muestran el tiempo restante ("Crece 28s") y las secas "Regar N".
 func set_plant_states(plants: Array) -> void:
+	_last_plants = plants
+	var now: float = SaveStore.now_utc()
 	for i in mini(plants.size(), _plant_water_btns.size()):
 		var b := _plant_water_btns[i]
 		if not is_instance_valid(b):
 			continue
 		var d: Dictionary = plants[i]
-		var ripe := int(d.get("stage", 0)) >= Catalog.PLANT_RIPE_STAGE
-		b.text = ("Cosechar %d" if ripe else "Regar %d") % (i + 1)
-		var col := Color("e0a92e") if ripe else Color("4fa3e0")
+		var stage: int = int(d.get("stage", 0))
+		var ripe: bool = stage >= Catalog.PLANT_RIPE_STAGE
+		var watered: bool = bool(d.get("watered", false))
+		var next_at: float = float(d.get("next_stage_at", 0.0))
+		var growing: bool = stage > 0 and not ripe and watered and next_at > now
+		var col := Color("4fa3e0")
+		if ripe:
+			b.text = "Cosechar %d" % (i + 1)
+			col = Color("e0a92e")
+		elif growing:
+			var left: int = maxi(1, ceili(next_at - now))
+			b.text = "Crece %ds" % left
+			col = Color("52a874")
+		else:
+			b.text = "Regar %d" % (i + 1)
 		for st: String in ["normal", "hover", "focus", "pressed"]:
 			var sb := b.get_theme_stylebox(st) as StyleBoxFlat
 			if sb:
@@ -1221,8 +1288,9 @@ func _build_plant_bar() -> PanelContainer:
 	# Fila compacta única: deja despejado casi todo el patio.
 	var act_row := HBoxContainer.new()
 	act_row.add_theme_constant_override("separation", 6)
-	var b_g := UiKit.chip("Gym", true, func() -> void: enter_gym.emit(), Color("e07b5a"))
+	var b_g := UiKit.chip("Gym 🔒", true, func() -> void: enter_gym.emit(), Color("e07b5a"))
 	b_g.add_theme_font_size_override("font_size", 21)
+	_gym_btn = b_g
 	var b_s := UiKit.chip("Estrellas", true, func() -> void: enter_stargaze.emit(), Color("4a5ba8"))
 	b_s.add_theme_font_size_override("font_size", 21)
 	var b_pl := UiKit.chip("Macetas", false, func() -> void:
@@ -1310,10 +1378,6 @@ func _build_patio_exit_bar() -> PanelContainer:
 	pulse_btn.add_theme_font_size_override("font_size", 21)
 	grow.add_child(pulse_btn)
 	gbox.add_child(grow)
-	_gym_combo_lbl = UiKit.small("Reps: 0 · Combo: x0")
-	_gym_combo_lbl.add_theme_font_size_override("font_size", 20)
-	_gym_combo_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	gbox.add_child(_gym_combo_lbl)
 	_gym_meter_box = gbox
 	_gym_meter_box.visible = false
 	col.add_child(_gym_meter_box)
@@ -1321,6 +1385,646 @@ func _build_patio_exit_bar() -> PanelContainer:
 	card.visible = false
 	set_gym_style(_gym_style)
 	return card
+
+
+func _build_gym_top_bar() -> PanelContainer:
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.10, 0.12, 0.18, 0.86)
+	sb.border_color = Color(1.0, 0.65, 0.35, 0.72)
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(26)
+	sb.content_margin_left = 20
+	sb.content_margin_right = 20
+	sb.content_margin_top = 8
+	sb.content_margin_bottom = 8
+	card.add_theme_stylebox_override("panel", sb)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 24)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_gym_reps_lbl = _add_gym_stat(row, "REPS", "0", Color("fff7ed"))
+	_gym_combo_val_lbl = _add_gym_stat(row, "COMBO", "x0", Color("fde047"))
+	_gym_goal_lbl = _add_gym_stat(row, "OBJETIVO", "5", Color("6ee7b7"))
+	card.add_child(row)
+	card.visible = false
+	return card
+
+
+func _add_gym_stat(parent: HBoxContainer, title_txt: String, val_txt: String, val_color: Color) -> Label:
+	var vb := VBoxContainer.new()
+	vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	vb.add_theme_constant_override("separation", -2)
+	var tl := Label.new()
+	tl.text = title_txt
+	tl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	tl.add_theme_font_size_override("font_size", 14)
+	tl.add_theme_color_override("font_color", Color(0.85, 0.88, 0.94, 0.85))
+	vb.add_child(tl)
+	var vl := Label.new()
+	vl.text = val_txt
+	vl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vl.add_theme_font_size_override("font_size", 30)
+	vl.add_theme_color_override("font_color", val_color)
+	vb.add_child(vl)
+	parent.add_child(vb)
+	return vl
+
+
+func set_gym_unlocked(on: bool) -> void:
+	if _gym_btn == null:
+		return
+	_gym_btn.text = "Gym" if on else "Gym 🔒"
+	var col := Color("e07b5a") if on else Color("7c7c88")
+	for st: String in ["normal", "hover", "focus", "pressed"]:
+		var sb := _gym_btn.get_theme_stylebox(st) as StyleBoxFlat
+		if sb:
+			sb.bg_color = col.darkened(0.1) if st == "pressed" else col
+			sb.border_color = col.darkened(0.25)
+
+
+## Viñeta de borde rojo oscuro suave alrededor de los 4 bordes de la pantalla.
+func _build_gym_vignette() -> Control:
+	var wrap := Control.new()
+	wrap.set_anchors_preset(Control.PRESET_FULL_RECT)
+	wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wrap.modulate.a = 0.0
+	wrap.visible = false
+	var c_edge := Color(0.55, 0.02, 0.04, 0.86)
+	var c_mid := Color(0.55, 0.02, 0.04, 0.0)
+	# Superior
+	wrap.add_child(_vig_strip(0.0, 1.0, 0.0, 0.22, Vector2(0, 0), Vector2(0, 1), c_edge, c_mid))
+	# Inferior
+	wrap.add_child(_vig_strip(0.0, 1.0, 0.78, 1.0, Vector2(0, 1), Vector2(0, 0), c_edge, c_mid))
+	# Izquierda
+	wrap.add_child(_vig_strip(0.0, 0.20, 0.0, 1.0, Vector2(0, 0), Vector2(1, 0), c_edge, c_mid))
+	# Derecha
+	wrap.add_child(_vig_strip(0.80, 1.0, 0.0, 1.0, Vector2(1, 0), Vector2(0, 0), c_edge, c_mid))
+	return wrap
+
+
+func _vig_strip(al: float, ar: float, at: float, ab: float, ffrom: Vector2, fto: Vector2, c0: Color, c1: Color) -> TextureRect:
+	var g := Gradient.new()
+	g.set_color(0, c0)
+	g.set_color(1, c1)
+	var gt := GradientTexture2D.new()
+	gt.gradient = g
+	gt.fill_from = ffrom
+	gt.fill_to = fto
+	gt.width = 64
+	gt.height = 64
+	var tr := TextureRect.new()
+	tr.anchor_left = al
+	tr.anchor_right = ar
+	tr.anchor_top = at
+	tr.anchor_bottom = ab
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = TextureRect.STRETCH_SCALE
+	tr.texture = gt
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return tr
+
+
+func flash_gym_miss() -> void:
+	if _gym_vignette == null:
+		return
+	if _gym_vig_tw:
+		_gym_vig_tw.kill()
+	_gym_vignette.visible = true
+	_gym_vignette.modulate.a = 0.0
+	_gym_vig_tw = create_tween()
+	_gym_vig_tw.tween_property(_gym_vignette, "modulate:a", 1.0, 0.07)
+	_gym_vig_tw.tween_property(_gym_vignette, "modulate:a", 0.0, 0.38)
+	_gym_vig_tw.tween_callback(_gym_vignette.hide)
+
+
+# --- Celular Pulse & App ComidaYa ---------------------------------------------------
+
+func _build_phone_button(top_inset: float) -> Button:
+	var b := Button.new()
+	b.text = "📱"
+	b.tooltip_text = "Celular Pulse"
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(62, 68)
+	b.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	b.offset_right = -18
+	b.offset_left = -80
+	b.offset_top = 86 + top_inset
+	b.offset_bottom = 154 + top_inset
+	b.add_theme_font_size_override("font_size", 30)
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.11, 0.14, 0.22, 0.90)
+	sb.border_color = Color("38bdf8")
+	sb.set_border_width_all(3)
+	sb.set_corner_radius_all(18)
+	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.35)
+	sb.shadow_size = 8
+	sb.shadow_offset = Vector2(0, 4)
+	for st: String in ["normal", "hover", "focus"]:
+		b.add_theme_stylebox_override(st, sb)
+	var sb_p := sb.duplicate() as StyleBoxFlat
+	sb_p.bg_color = Color("1e293b")
+	b.add_theme_stylebox_override("pressed", sb_p)
+	b.pressed.connect(func() -> void: open_phone(true))
+	b.visible = false
+	return b
+
+
+func _build_phone_overlay() -> Control:
+	var shade := ColorRect.new()
+	shade.color = Color(0.04, 0.06, 0.12, 0.55)
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.visible = false
+	shade.gui_input.connect(func(e: InputEvent) -> void:
+		if e is InputEventMouseButton and (e as InputEventMouseButton).pressed:
+			open_phone(false))
+
+	var bezel := PanelContainer.new()
+	bezel.set_anchors_preset(Control.PRESET_CENTER)
+	bezel.custom_minimum_size = Vector2(400, 620)
+	bezel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	bezel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	var bsb := StyleBoxFlat.new()
+	bsb.bg_color = Color("0f172a")
+	bsb.border_color = Color("475569")
+	bsb.set_border_width_all(6)
+	bsb.set_corner_radius_all(38)
+	bsb.shadow_color = Color(0.0, 0.0, 0.0, 0.55)
+	bsb.shadow_size = 24
+	bsb.set_content_margin_all(14)
+	bezel.add_theme_stylebox_override("panel", bsb)
+	bezel.mouse_filter = Control.MOUSE_FILTER_STOP
+	shade.add_child(bezel)
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 10)
+	bezel.add_child(col)
+
+	# Barra superior tipo smartphone: hora, notch y batería.
+	var status := HBoxContainer.new()
+	_phone_clock_lbl = Label.new()
+	_phone_clock_lbl.add_theme_font_size_override("font_size", 18)
+	_phone_clock_lbl.add_theme_color_override("font_color", Color.WHITE)
+	_phone_clock_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	status.add_child(_phone_clock_lbl)
+
+	var notch := ColorRect.new()
+	notch.color = Color("020617")
+	notch.custom_minimum_size = Vector2(96, 16)
+	notch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	status.add_child(notch)
+
+	var right_s := HBoxContainer.new()
+	right_s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right_s.alignment = BoxContainer.ALIGNMENT_END
+	var bat := Label.new()
+	bat.text = "5G  ▮94%"
+	bat.add_theme_font_size_override("font_size", 16)
+	bat.add_theme_color_override("font_color", Color("86efac"))
+	right_s.add_child(bat)
+	status.add_child(right_s)
+	col.add_child(status)
+
+	# Monedas actuales dentro del celular.
+	_phone_coins_lbl = Label.new()
+	_phone_coins_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_phone_coins_lbl.add_theme_font_size_override("font_size", 19)
+	_phone_coins_lbl.add_theme_color_override("font_color", Color("fde047"))
+	col.add_child(_phone_coins_lbl)
+
+	var sc := ScrollContainer.new()
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_phone_body = VBoxContainer.new()
+	_phone_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_phone_body.add_theme_constant_override("separation", 12)
+	sc.add_child(_phone_body)
+	col.add_child(sc)
+
+	# Barra inferior con botón Inicio / Cerrar.
+	var foot := HBoxContainer.new()
+	foot.alignment = BoxContainer.ALIGNMENT_CENTER
+	foot.add_theme_constant_override("separation", 10)
+	var home_b := UiKit.chip("Inicio", false, func() -> void:
+		_phone_screen = "home"
+		_phone_status_msg = ""
+		_fill_phone())
+	home_b.add_theme_font_size_override("font_size", 18)
+	var close_b := UiKit.chip("Cerrar", true, func() -> void: open_phone(false), Color("ef4444"))
+	close_b.add_theme_font_size_override("font_size", 18)
+	foot.add_child(home_b)
+	foot.add_child(close_b)
+	col.add_child(foot)
+
+	return shade
+
+
+func set_phone_unlocked(on: bool) -> void:
+	_has_phone = on
+	if _phone_btn:
+		_phone_btn.visible = _has_phone and _mode in ["main", "food"]
+	if not _has_phone and _phone_overlay:
+		_phone_overlay.visible = false
+
+
+func open_phone(on: bool) -> void:
+	if _phone_overlay == null:
+		return
+	if on and not _has_phone:
+		return
+	_phone_overlay.visible = on
+	if on:
+		open_stats(false)
+		open_weather(false)
+		open_gestures(false)
+		open_quests(false)
+		settings_panel.visible = false
+		_phone_screen = "home"
+		_phone_status_msg = ""
+		_refresh_phone_header()
+		_fill_phone()
+		Sfx.play("click_soft")
+
+
+func set_phone_status(msg: String) -> void:
+	_phone_status_msg = msg
+	if _phone_overlay and _phone_overlay.visible:
+		_refresh_phone_header()
+		_fill_phone()
+
+
+func set_health_data(data: Dictionary) -> void:
+	_health_data = data.duplicate(true)
+	if pc_overlay:
+		pc_overlay.set_health_data(_health_data)
+	if _phone_overlay and _phone_overlay.visible and _phone_screen == "health":
+		_refresh_phone_header()
+		_fill_phone()
+
+
+func _refresh_phone_header() -> void:
+	if _phone_clock_lbl:
+		var t: Dictionary = Time.get_time_dict_from_system()
+		_phone_clock_lbl.text = "%02d:%02d" % [int(t.get("hour", 12)), int(t.get("minute", 0))]
+	if _phone_coins_lbl:
+		_phone_coins_lbl.text = "Saldo Pulse: $%d" % _phone_coins
+
+
+func _fill_phone() -> void:
+	if _phone_body == null:
+		return
+	UiKit.clear(_phone_body)
+	if _phone_screen == "comidaya":
+		_fill_phone_comidaya()
+	elif _phone_screen == "health":
+		_fill_phone_health()
+	else:
+		_fill_phone_home()
+
+
+func _fill_phone_home() -> void:
+	var welcome := Label.new()
+	welcome.text = "Pulse OS · Inicio"
+	welcome.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	welcome.add_theme_font_size_override("font_size", 22)
+	welcome.add_theme_color_override("font_color", Color("e2e8f0"))
+	_phone_body.add_child(welcome)
+
+	var card := PanelContainer.new()
+	var csb := StyleBoxFlat.new()
+	csb.bg_color = Color("ea580c")
+	csb.border_color = Color("fed7aa")
+	csb.set_border_width_all(3)
+	csb.set_corner_radius_all(24)
+	csb.set_content_margin_all(18)
+	card.add_theme_stylebox_override("panel", csb)
+	var vb := VBoxContainer.new()
+	vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	vb.add_theme_constant_override("separation", 6)
+	var ic := TextureRect.new()
+	ic.texture = Catalog.icon("pizza")
+	ic.custom_minimum_size = Vector2(76, 76)
+	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	ic.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	vb.add_child(ic)
+	var app_lbl := Label.new()
+	app_lbl.text = "ComidaYa"
+	app_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	app_lbl.add_theme_font_size_override("font_size", 26)
+	app_lbl.add_theme_color_override("font_color", Color.WHITE)
+	vb.add_child(app_lbl)
+	var sub := Label.new()
+	sub.text = "Entrega instantánea a domicilio"
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.add_theme_font_size_override("font_size", 16)
+	sub.add_theme_color_override("font_color", Color("ffedd5"))
+	vb.add_child(sub)
+	var open_b := UiKit.chip("Abrir ComidaYa", true, func() -> void:
+		Sfx.play("click_soft")
+		_phone_screen = "comidaya"
+		_phone_status_msg = ""
+		_fill_phone(), Color("16a34a"))
+	open_b.add_theme_font_size_override("font_size", 20)
+	vb.add_child(open_b)
+	card.add_child(vb)
+	_phone_body.add_child(card)
+
+	var hcard := PanelContainer.new()
+	var hsb := StyleBoxFlat.new()
+	hsb.bg_color = Color("0f766e")
+	hsb.border_color = Color("99f6e4")
+	hsb.set_border_width_all(3)
+	hsb.set_corner_radius_all(24)
+	hsb.set_content_margin_all(18)
+	hcard.add_theme_stylebox_override("panel", hsb)
+	var hvb := VBoxContainer.new()
+	hvb.alignment = BoxContainer.ALIGNMENT_CENTER
+	hvb.add_theme_constant_override("separation", 6)
+	var hic := TextureRect.new()
+	hic.texture = Catalog.icon("stats")
+	hic.custom_minimum_size = Vector2(72, 72)
+	hic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	hic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	hic.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	hvb.add_child(hic)
+	var happ_lbl := Label.new()
+	happ_lbl.text = "Salud & Gym"
+	happ_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	happ_lbl.add_theme_font_size_override("font_size", 26)
+	happ_lbl.add_theme_color_override("font_color", Color.WHITE)
+	hvb.add_child(happ_lbl)
+	var hsub := Label.new()
+	hsub.text = "Peso, IMC, salud y reps de gym"
+	hsub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hsub.add_theme_font_size_override("font_size", 16)
+	hsub.add_theme_color_override("font_color", Color("ccfbf1"))
+	hvb.add_child(hsub)
+	var hopen_b := UiKit.chip("Abrir Salud & Gym", true, func() -> void:
+		Sfx.play("click_soft")
+		_phone_screen = "health"
+		_phone_status_msg = ""
+		_fill_phone(), Color("0284c7"))
+	hopen_b.add_theme_font_size_override("font_size", 20)
+	hvb.add_child(hopen_b)
+	hcard.add_child(hvb)
+	_phone_body.add_child(hcard)
+
+
+func _fill_phone_health() -> void:
+	var h: Dictionary = _health_data
+	var char_name: String = str(h.get("name", "Pulse"))
+	var weight_kg: float = float(h.get("weight_kg", 62.0))
+	var bw: float = float(h.get("body_weight", 0.0))
+	var bmi: float = float(h.get("bmi", 22.5))
+	var physique: String = str(h.get("physique", "Equilibrado"))
+	var health_pct: int = int(h.get("health_pct", 80))
+	var energy: float = clampf(float(h.get("energy", 0.8)), 0.0, 1.0)
+	var hunger: float = clampf(float(h.get("hunger", 0.8)), 0.0, 1.0)
+	var mood_pct: int = clampi(int(h.get("mood_pct", 70)), 0, 100)
+	var mood_txt: String = str(h.get("mood_text", "Contento"))
+	var gym_reps: int = int(h.get("gym_reps", 0))
+	var cal_in: float = float(h.get("calories_in", 0.0))
+	var cal_out: float = float(h.get("calories_burned", 0.0))
+	var meals: int = int(h.get("total_meals", 0))
+	var gym_unlocked: bool = bool(h.get("gym_unlocked", false))
+
+	var head := PanelContainer.new()
+	var hsb := StyleBoxFlat.new()
+	hsb.bg_color = Color("0f766e")
+	hsb.set_corner_radius_all(14)
+	hsb.set_content_margin_all(10)
+	head.add_theme_stylebox_override("panel", hsb)
+	var hcol := VBoxContainer.new()
+	hcol.add_theme_constant_override("separation", 2)
+	var ht := Label.new()
+	ht.text = "Salud & Gym · %s" % char_name
+	ht.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ht.add_theme_font_size_override("font_size", 22)
+	ht.add_theme_color_override("font_color", Color.WHITE)
+	hcol.add_child(ht)
+	var hs := Label.new()
+	hs.text = "%s · IMC %.1f" % [physique, bmi]
+	hs.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hs.add_theme_font_size_override("font_size", 16)
+	hs.add_theme_color_override("font_color", Color("ccfbf1"))
+	hcol.add_child(hs)
+	head.add_child(hcol)
+	_phone_body.add_child(head)
+
+	var main_box := PanelContainer.new()
+	var mbsb := StyleBoxFlat.new()
+	mbsb.bg_color = Color("1e293b")
+	mbsb.border_color = Color("38bdf8")
+	mbsb.set_border_width_all(2)
+	mbsb.set_corner_radius_all(16)
+	mbsb.set_content_margin_all(12)
+	main_box.add_theme_stylebox_override("panel", mbsb)
+	var mvb := VBoxContainer.new()
+	mvb.add_theme_constant_override("separation", 6)
+	var krow := HBoxContainer.new()
+	krow.add_theme_constant_override("separation", 10)
+	krow.add_child(_phone_kpi("PESO", "%.1f kg" % weight_kg, physique, Color("38bdf8")))
+	krow.add_child(_phone_kpi("SALUD", "%d%%" % health_pct, mood_txt, Color("4ade80") if health_pct >= 65 else Color("fbbf24")))
+	mvb.add_child(krow)
+	var bal_lbl := Label.new()
+	bal_lbl.text = "Balance corporal: %+.2f" % bw
+	bal_lbl.add_theme_font_size_override("font_size", 14)
+	bal_lbl.add_theme_color_override("font_color", Color("cbd5e1"))
+	mvb.add_child(bal_lbl)
+	mvb.add_child(_phone_bar((bw + 1.0) * 0.5, Color("38bdf8")))
+	main_box.add_child(mvb)
+	_phone_body.add_child(main_box)
+
+	var bars_box := PanelContainer.new()
+	var bbsb := StyleBoxFlat.new()
+	bbsb.bg_color = Color("1e293b")
+	bbsb.border_color = Color("334155")
+	bbsb.set_border_width_all(2)
+	bbsb.set_corner_radius_all(16)
+	bbsb.set_content_margin_all(12)
+	bars_box.add_theme_stylebox_override("panel", bbsb)
+	var bvb := VBoxContainer.new()
+	bvb.add_theme_constant_override("separation", 6)
+	bvb.add_child(_phone_bar_row("Energía", energy, "%d%%" % roundi(energy * 100.0), Color("fbbf24")))
+	bvb.add_child(_phone_bar_row("Saciedad", hunger, "%d%%" % roundi(hunger * 100.0), Color("fb923c")))
+	bvb.add_child(_phone_bar_row("Ánimo", float(mood_pct) / 100.0, "%d%%" % mood_pct, Color("a78bfa")))
+	bars_box.add_child(bvb)
+	_phone_body.add_child(bars_box)
+
+	var stats_box := PanelContainer.new()
+	stats_box.add_theme_stylebox_override("panel", bbsb.duplicate() as StyleBoxFlat)
+	var svb := VBoxContainer.new()
+	svb.add_theme_constant_override("separation", 6)
+	var s1 := Label.new()
+	s1.text = "Reps totales de Gym: %d" % gym_reps
+	s1.add_theme_font_size_override("font_size", 17)
+	s1.add_theme_color_override("font_color", Color("fed7aa"))
+	svb.add_child(s1)
+	var s2 := Label.new()
+	s2.text = "Calorías: %d in · %d quemadas" % [roundi(cal_in), roundi(cal_out)]
+	s2.add_theme_font_size_override("font_size", 16)
+	s2.add_theme_color_override("font_color", Color("fca5a5"))
+	svb.add_child(s2)
+	var s3 := Label.new()
+	s3.text = "Comidas tomadas: %d" % meals
+	s3.add_theme_font_size_override("font_size", 16)
+	s3.add_theme_color_override("font_color", Color("93c5fd"))
+	svb.add_child(s3)
+	stats_box.add_child(svb)
+	_phone_body.add_child(stats_box)
+
+	if gym_unlocked:
+		var gym_b := UiKit.chip("Ir al Gym", true, func() -> void:
+			open_phone(false)
+			enter_gym.emit(), Color("ea580c"))
+		gym_b.add_theme_font_size_override("font_size", 19)
+		_phone_body.add_child(gym_b)
+	else:
+		var lock_l := Label.new()
+		lock_l.text = "Compra el Pase Gym en la PC para entrenar"
+		lock_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lock_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lock_l.add_theme_font_size_override("font_size", 15)
+		lock_l.add_theme_color_override("font_color", Color("94a3b8"))
+		_phone_body.add_child(lock_l)
+
+
+func _phone_kpi(title_txt: String, val_txt: String, sub_txt: String, col: Color) -> VBoxContainer:
+	var vb := VBoxContainer.new()
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vb.add_theme_constant_override("separation", 1)
+	var tl := Label.new()
+	tl.text = title_txt
+	tl.add_theme_font_size_override("font_size", 13)
+	tl.add_theme_color_override("font_color", Color("94a3b8"))
+	vb.add_child(tl)
+	var vl := Label.new()
+	vl.text = val_txt
+	vl.add_theme_font_size_override("font_size", 24)
+	vl.add_theme_color_override("font_color", col)
+	vb.add_child(vl)
+	var sl := Label.new()
+	sl.text = sub_txt
+	sl.add_theme_font_size_override("font_size", 14)
+	sl.add_theme_color_override("font_color", Color("e2e8f0"))
+	vb.add_child(sl)
+	return vb
+
+
+func _phone_bar_row(label_txt: String, norm_val: float, pct_txt: String, fill_col: Color) -> VBoxContainer:
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 2)
+	var row := HBoxContainer.new()
+	var nl := Label.new()
+	nl.text = label_txt
+	nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nl.add_theme_font_size_override("font_size", 16)
+	nl.add_theme_color_override("font_color", Color.WHITE)
+	row.add_child(nl)
+	var pl := Label.new()
+	pl.text = pct_txt
+	pl.add_theme_font_size_override("font_size", 16)
+	pl.add_theme_color_override("font_color", fill_col)
+	row.add_child(pl)
+	vb.add_child(row)
+	vb.add_child(_phone_bar(norm_val, fill_col))
+	return vb
+
+
+func _phone_bar(norm_val: float, fill_col: Color) -> ProgressBar:
+	var bar := ProgressBar.new()
+	bar.min_value = 0.0
+	bar.max_value = 1.0
+	bar.value = clampf(norm_val, 0.0, 1.0)
+	bar.show_percentage = false
+	bar.custom_minimum_size.y = 11
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color("0f172a")
+	bg.set_corner_radius_all(6)
+	var fg := StyleBoxFlat.new()
+	fg.bg_color = fill_col
+	fg.set_corner_radius_all(6)
+	bar.add_theme_stylebox_override("background", bg)
+	bar.add_theme_stylebox_override("fill", fg)
+	return bar
+
+
+func _fill_phone_comidaya() -> void:
+	var head := PanelContainer.new()
+	var hsb := StyleBoxFlat.new()
+	hsb.bg_color = Color("ea580c")
+	hsb.set_corner_radius_all(14)
+	hsb.set_content_margin_all(10)
+	head.add_theme_stylebox_override("panel", hsb)
+	var ht := Label.new()
+	ht.text = "🍔  ComidaYa · Express"
+	ht.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ht.add_theme_font_size_override("font_size", 23)
+	ht.add_theme_color_override("font_color", Color.WHITE)
+	head.add_child(ht)
+	_phone_body.add_child(head)
+
+	if _phone_status_msg != "":
+		var st_box := PanelContainer.new()
+		var stsb := StyleBoxFlat.new()
+		stsb.bg_color = Color("14532d")
+		stsb.border_color = Color("4ade80")
+		stsb.set_border_width_all(2)
+		stsb.set_corner_radius_all(12)
+		stsb.set_content_margin_all(8)
+		st_box.add_theme_stylebox_override("panel", stsb)
+		var st_lbl := Label.new()
+		st_lbl.text = _phone_status_msg
+		st_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		st_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		st_lbl.add_theme_font_size_override("font_size", 17)
+		st_lbl.add_theme_color_override("font_color", Color("bbf7d0"))
+		st_box.add_child(st_lbl)
+		_phone_body.add_child(st_box)
+
+	for item: Dictionary in Catalog.COMIDAYA_ITEMS:
+		var fid: String = str(item["id"])
+		var fname: String = str(item["name"])
+		var price: int = int(item["price"])
+		var fdesc: String = str(item["desc"])
+		var can_buy: bool = _phone_coins >= price
+		var card := PanelContainer.new()
+		var csb := StyleBoxFlat.new()
+		csb.bg_color = Color("1e293b")
+		csb.border_color = Color("fb923c")
+		csb.set_border_width_all(2)
+		csb.set_corner_radius_all(16)
+		csb.set_content_margin_all(10)
+		card.add_theme_stylebox_override("panel", csb)
+		var vb := VBoxContainer.new()
+		vb.add_theme_constant_override("separation", 4)
+		var top_line := HBoxContainer.new()
+		var nl := Label.new()
+		nl.text = fname
+		nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		nl.add_theme_font_size_override("font_size", 21)
+		nl.add_theme_color_override("font_color", Color.WHITE)
+		top_line.add_child(nl)
+		var pl := Label.new()
+		pl.text = "$%d" % price
+		pl.add_theme_font_size_override("font_size", 21)
+		pl.add_theme_color_override("font_color", Color("fde047"))
+		top_line.add_child(pl)
+		vb.add_child(top_line)
+		var dl := Label.new()
+		dl.text = fdesc
+		dl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		dl.add_theme_font_size_override("font_size", 15)
+		dl.add_theme_color_override("font_color", Color("cbd5e1"))
+		vb.add_child(dl)
+		var order_b := UiKit.chip("Pedir %s · $%d" % [fname, price], can_buy, func() -> void:
+			order_food.emit(fid, price), Color("16a34a"))
+		order_b.disabled = not can_buy
+		order_b.add_theme_font_size_override("font_size", 18)
+		vb.add_child(order_b)
+		card.add_child(vb)
+		_phone_body.add_child(card)
 
 
 func set_gym_style(id: String) -> void:
@@ -1346,12 +2050,52 @@ func set_eat_meter(progress: float, ready: bool) -> void:
 		fg.bg_color = Color("ffb02e") if ready else Color("52b76b")
 
 
+func set_eat_state(remaining: int, total: int, stage: String) -> void:
+	var rem := maxi(0, remaining)
+	var tot := maxi(1, total)
+	var done := tot - rem
+	set_eat_meter(float(done) / float(tot), stage == "hold")
+	if eat_bite_button == null:
+		return
+	match stage:
+		"reach":
+			mode_hint.text = "Tomando la comida del plato…"
+			eat_bite_button.text = "Preparando…"
+			eat_bite_button.disabled = true
+		"hold":
+			mode_hint.text = "Sosteniendo la comida · %d/%d bocados restantes" % [rem, tot]
+			eat_bite_button.text = "Comer bocado (%d/%d)" % [rem, tot]
+			eat_bite_button.disabled = rem <= 0
+		"lift", "bite":
+			mode_hint.text = "¡Bocado! (%d/%d restantes)" % [rem, tot]
+			eat_bite_button.text = "Mordiendo…"
+			eat_bite_button.disabled = true
+		"chew":
+			if rem > 0:
+				mode_hint.text = "Masticando… (%d/%d restantes)" % [rem, tot]
+				eat_bite_button.text = "Comer bocado (%d/%d)" % [rem, tot]
+				eat_bite_button.disabled = false
+			else:
+				mode_hint.text = "¡Último bocado! Masticando…"
+				eat_bite_button.text = "Terminando…"
+				eat_bite_button.disabled = true
+		_:
+			mode_hint.text = "Bocados: %d/%d" % [rem, tot]
+			eat_bite_button.text = "Comer bocado (%d/%d)" % [rem, tot]
+			eat_bite_button.disabled = rem <= 0
+
+
 func set_gym_cursor(u: float, reps: int, combo: int) -> void:
 	if _gym_cursor and _gym_track and _gym_track.size.x > 16.0:
 		_gym_cursor.position.x = clampf(u, 0.0, 1.0) * (_gym_track.size.x - _gym_cursor.size.x)
 		_gym_cursor.size.y = _gym_track.size.y
-	if _gym_combo_lbl:
-		_gym_combo_lbl.text = "Reps: %d · Combo: x%d" % [reps, combo]
+	if _gym_reps_lbl:
+		_gym_reps_lbl.text = str(reps)
+	if _gym_combo_val_lbl:
+		_gym_combo_val_lbl.text = "x%d" % combo
+	if _gym_goal_lbl:
+		var next_goal: int = (int(reps / 5) + 1) * 5
+		_gym_goal_lbl.text = str(next_goal)
 
 
 # --- Barra de cuartos --------------------------------------------------------------

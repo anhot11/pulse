@@ -11,11 +11,18 @@ uniform float tile_size = 0.2;
 uniform float grout_w = 0.035;
 uniform float rough = 0.22;
 
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// Hash sin sin(): estable en Mali con argumentos grandes (p. ej. wp.x = -9.0 en el baño).
+float hash(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
 
 void fragment() {
 	vec3 wp = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	vec3 wn = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	vec3 raw_n = (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz;
+	float n_len = length(raw_n);
+	vec3 wn = n_len > 1e-5 ? raw_n / n_len : vec3(0.0, 1.0, 0.0);
 	vec3 an = abs(wn);
 	vec2 p = an.y > 0.5 ? wp.xz : (an.x > 0.5 ? wp.zy : wp.xy);
 	if (use_maps) {
@@ -33,15 +40,15 @@ void fragment() {
 		float bev = smoothstep(0.28, 0.45, r) * (1.0 - g);
 		c *= 1.0 - bev * 0.16;
 		ALBEDO = mix(c, grout * 0.86, g) * (alb * 1.04);
-		ROUGHNESS = mix(rough + (r - 0.19) * 0.5, r, g);
+		float base_r = clamp(mix(rough + (r - 0.19) * 0.5, r, g), 0.0, 1.0);
 		// Esmalte: brillante en Alto, satinado en los perfiles bajos (sin reflejos nítidos).
-		ROUGHNESS = mix(max(ROUGHNESS, 0.55), ROUGHNESS, spec_k);
+		ROUGHNESS = mix(max(base_r, 0.55), base_r, spec_k);
 		SPECULAR = 0.5 * spec_k;
 		if (use_normal) {
 			NORMAL = pbr_normal(uv, tu, tv, wn, VIEW_MATRIX);
 		}
 	} else {
-		vec2 q = p / tile_size;
+		vec2 q = p / max(tile_size, 0.01);
 		vec2 id = floor(q);
 		vec2 f = fract(q);
 		float h = hash(id);
@@ -53,7 +60,8 @@ void fragment() {
 		// Brillo cálido del esmalte hacia el centro de la pieza.
 		c *= 1.0 + smoothstep(0.15, 0.5, e) * 0.04;
 		ALBEDO = mix(c, grout * 0.86, g);
-		ROUGHNESS = mix(max(mix(rough, 0.85, g), 0.55), mix(rough, 0.85, g), spec_k);
+		float base_r = clamp(mix(rough, 0.85, g), 0.0, 1.0);
+		ROUGHNESS = mix(max(base_r, 0.55), base_r, spec_k);
 		SPECULAR = 0.5 * spec_k;
 	}
 }

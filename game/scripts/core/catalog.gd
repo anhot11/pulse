@@ -58,11 +58,49 @@ const SHOP_ITEMS := [
 	{"id": "ropa_deportiva", "name": "Sudadera urbana", "category": "ropa", "price": 30, "desc": "Cómoda y moderna para salir al patio."},
 	{"id": "tel_pulse_lite", "name": "Pulse Phone Lite", "category": "telefono", "price": 45, "desc": "Pantalla nítida y batería para todo el día."},
 	{"id": "tel_pulse_pro", "name": "Pulse Phone Pro", "category": "telefono", "price": 85, "desc": "Cámara de retrato y acabado metálico."},
+	{"id": "celular_pulse", "name": "Celular Pulse", "category": "telefono", "price": 35, "desc": "Activa tu celular en el HUD con la app ComidaYa."},
+	{"id": "gym_pass", "name": "Pase Gym Patio", "category": "mueble", "price": 40, "desc": "Desbloquea el Gym exterior en el patio."},
 	{"id": "mueble_sillon", "name": "Sillón lounge", "category": "mueble", "price": 60, "desc": "Cojín mullido para ver la tele."},
 	{"id": "mueble_estante", "name": "Estantería nórdica", "category": "mueble", "price": 40, "desc": "Madera clara con tres baldas."},
 	{"id": "deco_lampara", "name": "Lámpara cálida", "category": "deco", "price": 20, "desc": "Luz acogedora para el escritorio."},
 	{"id": "deco_cuadro", "name": "Cuadro botánico", "category": "deco", "price": 18, "desc": "Ilustración minimalista en verde."},
 ]
+
+## Menú de entrega rápida de la app ComidaYa (Celular Pulse).
+const COMIDAYA_ITEMS := [
+	{"id": "hotdog", "name": "Hot Dog", "price": 6, "hunger": 0.34, "fun": 0.05, "desc": "Salchicha a la plancha con mostaza y pan suave."},
+	{"id": "burguer", "name": "Burguer", "price": 9, "hunger": 0.48, "fun": 0.08, "desc": "Carne jugosa, queso fundido y pan brioche."},
+	{"id": "pan_arabe", "name": "Pan Árabe", "price": 8, "hunger": 0.40, "fun": 0.06, "desc": "Relleno calentito con salsa especial de la casa."},
+]
+
+## Fondos reales de escritorio Windows XP (WallpaperEngine).
+const WALLPAPERS := [
+	{"id": "bliss_xp", "name": "Bliss XP", "price": 0, "file": "res://assets/wallpapers/bliss_xp.jpg"},
+	{"id": "win11_bloom", "name": "Win11 Bloom", "price": 16, "file": "res://assets/wallpapers/win11_bloom.jpg"},
+	{"id": "win10_light", "name": "Win10 Light", "price": 14, "file": "res://assets/wallpapers/win10_light.jpg"},
+	{"id": "win11_abstract", "name": "Win11 Abstract", "price": 18, "file": "res://assets/wallpapers/win11_abstract.jpg"},
+	{"id": "aurora_orb", "name": "Aurora Orb", "price": 22, "file": "res://assets/wallpapers/aurora_orb.jpg"},
+	{"id": "iss_space", "name": "ISS Espacio", "price": 28, "file": "res://assets/wallpapers/iss_space.jpg"},
+	{"id": "sunset_coast", "name": "Costa Atardecer", "price": 15, "file": "res://assets/wallpapers/sunset_coast.png"},
+	{"id": "starry_night", "name": "Noche Estrellada", "price": 15, "file": "res://assets/wallpapers/starry_night.png"},
+	{"id": "neon_synth", "name": "Neón Synth", "price": 20, "file": "res://assets/wallpapers/neon_synth.png"},
+	{"id": "cozy_sakura", "name": "Sakura Cozy", "price": 16, "file": "res://assets/wallpapers/cozy_sakura.png"},
+	{"id": "ocean_breeze", "name": "Brisa Marina", "price": 14, "file": "res://assets/wallpapers/ocean_breeze.png"},
+]
+
+## Calorías estimadas (kcal) por ración de comida.
+const FOOD_CALORIES := {
+	"apple": 95.0,
+	"banana": 105.0,
+	"carrot": 45.0,
+	"milk": 150.0,
+	"sandwich": 380.0,
+	"cupcake": 320.0,
+	"pizza": 540.0,
+	"hotdog": 420.0,
+	"burguer": 650.0,
+	"pan_arabe": 490.0,
+}
 
 ## Tipos de plantas para las macetas del patio.
 const PLANT_TYPES := ["daisy", "tulip", "herb"]
@@ -71,6 +109,22 @@ const PLANT_NAMES := {"daisy": "Margarita", "tulip": "Tulipán", "herb": "Aromá
 const PLANT_HARVEST := {"daisy": 12, "herb": 15, "tulip": 18}
 ## Etapa a partir de la cual la planta está madura y se puede cosechar.
 const PLANT_RIPE_STAGE := 3
+## Segundos reales para avanzar una etapa tras regar la planta.
+const PLANT_STAGE_SECONDS := 35.0
+
+
+static func wallpaper(id: String) -> Dictionary:
+	for wp: Dictionary in WALLPAPERS:
+		if str(wp["id"]) == id:
+			return wp
+	return WALLPAPERS[0]
+
+
+static func comidaya_item(id: String) -> Dictionary:
+	for it: Dictionary in COMIDAYA_ITEMS:
+		if str(it["id"]) == id:
+			return it
+	return {}
 
 
 ## Misiones del día: se reinician solas al cambiar la fecha del dispositivo y la recompensa
@@ -103,6 +157,11 @@ static func food(id: String) -> Dictionary:
 		if f["id"] == id:
 			return f
 	return {}
+
+
+static func food_calories(id: String) -> float:
+	var val: Variant = FOOD_CALORIES.get(id, 220.0)
+	return float(val) if (val is float or val is int) else 220.0
 
 
 static func mood_text(mood: float, asleep: bool, lowest: String, lowest_value: float) -> String:

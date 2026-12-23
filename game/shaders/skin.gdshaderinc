@@ -52,7 +52,10 @@ float hash12(vec2 p) {
 void vertex() {
 	v_m = CUSTOM0;
 	v_p = vec3(CUSTOM1.x, CUSTOM0.z, CUSTOM1.y);
-	VERTEX += body_jiggle(v_p, CUSTOM0.w);
+	VERTEX += body_jiggle(v_p, CUSTOM0.w) + body_weight_offset(v_p, NORMAL, CUSTOM0.w);
+	if ((impact_time < 1.2 && impact_strength > 0.01) || (leg_mark_time < 1.2 && leg_mark_strength > 0.01)) {
+		VERTEX += NORMAL * impact_wave_at(v_p);
+	}
 }
 
 void fragment() {
@@ -66,6 +69,19 @@ void fragment() {
 	float smudge = smoothstep(0.7, 1.7, n) * dirt * 0.45 * (1.0 - wetness);
 	c = mix(c, c * vec3(0.82, 0.76, 0.7), smudge);
 	float rough = mix(roughness, 0.85, smudge);
+
+	// Marca/enrojecimiento persistente tras nalgada o golpe en la pierna (~12-20 s).
+	if (impact_strength > 0.01 && impact_time < 30.0) {
+		float d_imp = distance(v_p, impact_pos_local);
+		float r2 = max(impact_radius * impact_radius * 1.2345679, 0.002);
+		float blush = impact_strength * exp(-max(impact_time, 0.0) * 0.12) * exp(-(d_imp * d_imp) / r2);
+		c = mix(c, c * vec3(1.22, 0.68, 0.64), clamp(blush * 0.72, 0.0, 0.6));
+	}
+	if (leg_mark_strength > 0.01 && leg_mark_time < 30.0) {
+		float d_leg = distance(v_p, leg_mark_pos);
+		float blush_leg = leg_mark_strength * exp(-max(leg_mark_time, 0.0) * 0.12) * exp(-(d_leg * d_leg) / 0.010);
+		c = mix(c, c * vec3(1.22, 0.68, 0.64), clamp(blush_leg * 0.72, 0.0, 0.6));
+	}
 
 	// Barba y pelo rapado: grano fino en el espacio del cuerpo.
 	float grain = hash12(floor(v_p.xz * 900.0 + v_p.y * 300.0));

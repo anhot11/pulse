@@ -60,16 +60,26 @@ var identity_locked := false
 var onboarding_done := false
 var owned_items: Array[String] = []
 var plants: Array[Dictionary] = [
-	{"type": "daisy", "stage": 0, "growth": 0.0, "water": 0.0},
-	{"type": "tulip", "stage": 0, "growth": 0.0, "water": 0.0},
-	{"type": "herb", "stage": 0, "growth": 0.0, "water": 0.0},
+	{"type": "daisy", "stage": 0, "growth": 0.0, "water": 0.0, "watered": false, "next_stage_at": 0.0},
+	{"type": "tulip", "stage": 0, "growth": 0.0, "water": 0.0, "watered": false, "next_stage_at": 0.0},
+	{"type": "herb", "stage": 0, "growth": 0.0, "water": 0.0, "watered": false, "next_stage_at": 0.0},
 ]
 var _puddle_t := 0.0
 var _dance_t := 0.0
 var _dance_coin_t := 0.0
 var _gym_coin_t := 0.0
 var _prev_time_of_day := "day"
-var settings := {"pajamas": true, "led_fx": false, "vol_fx": 0.8, "vol_amb": 0.5, "mute": false}
+var settings := {
+	"pajamas": true,
+	"led_fx": false,
+	"vol_fx": 0.8,
+	"vol_amb": 0.5,
+	"mute": false,
+	"owned": [],
+	"wallpapers_owned": ["bliss_xp"],
+	"wallpaper": "bliss_xp",
+	"gym_unlocked": false,
+}
 var food: FoodModel
 var bath_step := ""
 var wr_set := "daily"
@@ -103,6 +113,8 @@ var _wr_home := {}
 var _wr_veil: ColorRect
 var _food_id := ""
 var _food_bites := 3
+var _food_bites_taken := 0
+var _health_sync_t := 0.0
 var _path: Array[Vector3] = []
 var _path_yaw := 0.0
 var _path_done: Callable
@@ -139,14 +151,32 @@ func _boot() -> void:
 	identity_locked = bool(data.get("identity_locked", not data.is_empty()))
 	owned_items.clear()
 	for oi in data.get("owned_items", []):
-		owned_items.append(str(oi))
+		var oid := str(oi)
+		if oid not in owned_items:
+			owned_items.append(oid)
 	if data.has("plants") and data["plants"] is Array:
 		var saved_p: Array = data["plants"]
 		for i in mini(saved_p.size(), plants.size()):
 			if saved_p[i] is Dictionary:
 				plants[i].merge(saved_p[i], true)
+	for i in plants.size():
+		plants[i]["watered"] = bool(plants[i].get("watered", false))
+		plants[i]["next_stage_at"] = float(plants[i].get("next_stage_at", 0.0))
 	_ball_best = int(data.get("ball_best", 0))
 	settings.merge(data.get("settings", {}), true)
+	if settings.get("owned", null) is Array:
+		for oi in (settings["owned"] as Array):
+			var oid2 := str(oi)
+			if oid2 not in owned_items:
+				owned_items.append(oid2)
+	settings["owned"] = owned_items.duplicate()
+	if not (settings.get("wallpapers_owned", null) is Array):
+		settings["wallpapers_owned"] = ["bliss_xp"]
+	elif "bliss_xp" not in (settings["wallpapers_owned"] as Array):
+		(settings["wallpapers_owned"] as Array).append("bliss_xp")
+	if str(settings.get("wallpaper", "")) == "":
+		settings["wallpaper"] = "bliss_xp"
+	_advance_plants_to_now(false)
 	_migrate_mh_default()
 	sim.from_dict(data.get("sim", {}))
 	var away := 0.0
@@ -207,10 +237,15 @@ func _boot() -> void:
 	hud.gesture_picked.connect(play_gesture)
 	hud.set_led_fx(bool(settings.get("led_fx", false)))
 	hud.shop_buy.connect(buy_shop_item)
+	hud.buy_wallpaper.connect(_on_buy_wallpaper)
+	hud.apply_wallpaper.connect(_on_apply_wallpaper)
+	hud.order_food.connect(_on_phone_order)
 	hud.pc_coins.connect(_on_pc_coins)
 	hud.pc_game.connect(_on_pc_game)
 	hud.plant_action.connect(on_plant_action)
 	hud.set_plant_states(plants)
+	_sync_gym_unlock()
+	_sync_phone_unlock()
 	hud.immersive_closed.connect(close_immersive)
 	hud.set_settings(settings)
 	_refresh_quests()
@@ -224,6 +259,7 @@ func _boot() -> void:
 
 	_spawn_human(character_id)
 	hud.update_state(sim)
+	_sync_health()
 	loading.set_progress(0.95, "¡Listo!")
 	await get_tree().process_frame
 
@@ -295,6 +331,7 @@ func _spawn_human(id: String) -> void:
 	styles[id] = human.style.duplicate(true)
 	human.position = at
 	human.set_yaw(yaw)
+	human.set_body_weight(sim.body_weight)
 	human.bite_taken.connect(_on_bite)
 	human.food_grabbed.connect(_on_food_grabbed)
 	human.eat_finished.connect(_on_eat_finished)
@@ -399,9 +436,13 @@ func _process_main(delta: float) -> void:
 	if mode == "sleep":
 		fx.show_zzz(human.head_global_position() + Vector3(0.15, 0.35, 0.0), _lie > 1.95 and sim.asleep)
 	if mode == "eat":
-		var est := human.eat_stage()
-		var pct := 1.0 if est == "bite" else (0.72 if est == "lift" else (0.35 if est == "chew" else 0.12))
-		hud.set_eat_meter(pct, est in ["lift", "bite"])
+		hud.set_eat_state(human.eat_bites_remaining(), human.eat_bites_total(), human.eat_stage())
+	if absf(human.body_weight - sim.body_weight) > 0.002:
+		human.set_body_weight(sim.body_weight)
+	_health_sync_t += delta
+	if _health_sync_t >= 1.0:
+		_health_sync_t = 0.0
+		_sync_health()
 	if mode == "play" and ball.active and not ball.waiting:
 		# Sigue la pelota con las manos cuando baja cerca.
 		var bp := ball.global_position + ball.pos
@@ -630,6 +671,9 @@ func _notification(what: int) -> void:
 			var elapsed := SaveStore.now_utc() - _paused_at
 			_paused_at = 0.0
 			_refresh_quests()
+			if _advance_plants_to_now(true):
+				house.set_plants(plants)
+				hud.set_plant_states(plants)
 			if elapsed >= 15.0:
 				var was_asleep := sim.asleep
 				var sleep_before := sim.get_need("sleep")
@@ -668,6 +712,7 @@ func _sync_wallets() -> void:
 		hud.slots_overlay.set_coins(sim.coins)
 	elif mode == "pc":
 		hud.pc_overlay.update_wallet(sim.coins, owned_items)
+		hud.pc_overlay.set_wallpapers_state(_wallpapers_owned(), _active_wallpaper())
 
 
 # --- Misiones del día --------------------------------------------------------------
@@ -907,11 +952,13 @@ func is_idle() -> bool:
 # --- Acciones ----------------------------------------------------------------------
 
 func do_action(id: String) -> void:
-	if busy and id != "done":
+	if busy and id != "done" and id != "eat_bite":
 		return
 	match id:
 		"eat":
 			_set_mode("main" if mode == "food" else "food")
+		"eat_bite":
+			take_eat_bite()
 		"play":
 			if sim.get_need("energy") < 0.12:
 				hud.say("Estoy demasiado cansado para jugar")
@@ -996,12 +1043,25 @@ func _serve_food() -> void:
 		food.queue_free()
 	food = FoodModel.create(_food_id)
 	_eat_taps = 0
+	_food_bites_taken = 0
 	add_child(food)
 	food.global_position = house.plate_global() - food.center_xz()
 	_food_bites = food.bites_total
+	hud.set_eat_state(_food_bites, _food_bites, "reach")
 	# Un momento para ver la comida servida antes de cogerla.
 	await get_tree().create_timer(1.3).timeout
-	human.start_eating(house.plate_global() + Vector3(0, 0.04, 0), _food_bites, food)
+	if mode != "eat" or food == null or not is_instance_valid(food):
+		return
+	human.start_eating(house.plate_global() + Vector3(0, 0.04, 0), _food_bites, food, true)
+
+
+func take_eat_bite() -> bool:
+	if mode != "eat" or human == null:
+		return false
+	if not human.take_next_bite():
+		return false
+	hud.set_eat_state(human.eat_bites_remaining(), human.eat_bites_total(), human.eat_stage())
+	return true
 
 
 func _on_food_grabbed() -> void:
@@ -1010,18 +1070,27 @@ func _on_food_grabbed() -> void:
 	# Agarre en la palma: el punto de bocado de cada comida apunta a la boca.
 	food.reparent(human.food_grip(), false)
 	food.transform = food.hold_transform()
+	hud.set_eat_state(human.eat_bites_remaining(), human.eat_bites_total(), human.eat_stage())
 
 
 func _on_bite(index: int) -> void:
 	if food and is_instance_valid(food):
 		food.take_bite()
+	_food_bites_taken += 1
 	Sfx.play("chew", -3.0, randf_range(0.92, 1.08))
 	var f := Catalog.food(_food_id)
-	sim.add("hunger", float(f.get("hunger", 0.2)) / _food_bites)
-	sim.add("fun", float(f.get("fun", 0.0)) / _food_bites)
+	var h_gain: float = float(f.get("hunger", 0.2)) / float(maxi(1, _food_bites))
+	var kcal_bite: float = Catalog.food_calories(_food_id) / float(maxi(1, _food_bites))
+	sim.add("hunger", h_gain)
+	sim.add("fun", float(f.get("fun", 0.0)) / float(maxi(1, _food_bites)))
+	sim.record_bite(kcal_bite, h_gain)
+	human.set_body_weight(sim.body_weight)
 	_flush = maxf(_flush, 0.2)
 	if index == 1:
 		hud.say(YUM.pick_random())
+	hud.update_state(sim)
+	_sync_health()
+	save()
 
 
 func _on_eat_finished() -> void:
@@ -1031,12 +1100,18 @@ func _on_eat_finished() -> void:
 func _finish_eating() -> void:
 	if mode != "eat":
 		return
+	if _food_bites_taken > 0:
+		sim.record_meal()
+		_food_bites_taken = 0
+		save()
 	human.stop_eating()
 	if food and is_instance_valid(food):
 		food.queue_free()
 	food = null
 	busy = false
 	_set_mode("main")
+	human.set_body_weight(sim.body_weight)
+	_sync_health()
 	human.set_pose(Human.Pose.HAPPY)
 	human.cheer()
 	get_tree().create_timer(0.8).timeout.connect(_calm_down)
@@ -1059,27 +1134,51 @@ func _update_outdoors_and_plants(delta: float) -> void:
 			_puddle_t = 0.35
 	else:
 		_puddle_t = 0.0
-	# Crecimiento de las macetas (la lluvia riega automáticamente).
+	# Crecimiento REAL por tiempo: la lluvia riega automáticamente si la maceta está seca,
+	# pero ninguna planta avanza etapa hasta cumplirse su timestamp next_stage_at.
 	var changed := false
-	for p: Dictionary in plants:
-		var stage := int(p.get("stage", 0))
-		if stage <= 0:
-			continue
-		if precip != "clear":
-			p["water"] = minf(1.0, float(p.get("water", 0.0)) + delta * 0.2)
-		var water := float(p.get("water", 0.0))
-		if stage < 3 and water > 0.0:
-			p["growth"] = float(p.get("growth", 0.0)) + delta * (0.04 + 0.08 * water)
-			p["water"] = maxf(0.0, water - delta * 0.01)
-			var next_stage := clampi(1 + int(float(p["growth"])), 1, 3)
-			if next_stage != stage:
-				p["stage"] = next_stage
+	var now: float = SaveStore.now_utc()
+	if precip != "clear":
+		for p: Dictionary in plants:
+			var st := int(p.get("stage", 0))
+			if st > 0 and st < Catalog.PLANT_RIPE_STAGE and not bool(p.get("watered", false)):
+				p["watered"] = true
+				p["water"] = 1.0
+				p["next_stage_at"] = now + Catalog.PLANT_STAGE_SECONDS
 				changed = true
-				if next_stage >= Catalog.PLANT_RIPE_STAGE and room == "patio" and mode == "main":
-					hud.say("¡%s lista para cosechar!" % Catalog.PLANT_NAMES.get(str(p.get("type", "daisy")), "Planta"), 1.4)
+	if _advance_plants_to_now(room == "patio" and mode == "main"):
+		changed = true
 	if changed:
 		house.set_plants(plants)
 		hud.set_plant_states(plants)
+
+
+## Avanza etapas de todas las plantas regadas cuyo timestamp `next_stage_at` ya se cumplió.
+func _advance_plants_to_now(notify: bool) -> bool:
+	var now: float = SaveStore.now_utc()
+	var changed := false
+	for p: Dictionary in plants:
+		var stage: int = int(p.get("stage", 0))
+		if stage <= 0 or stage >= Catalog.PLANT_RIPE_STAGE:
+			continue
+		if not bool(p.get("watered", false)):
+			continue
+		var target: float = float(p.get("next_stage_at", 0.0))
+		if target > 0.0 and now >= target:
+			var next_stage: int = mini(stage + 1, Catalog.PLANT_RIPE_STAGE)
+			p["stage"] = next_stage
+			p["growth"] = float(next_stage - 1)
+			p["watered"] = false
+			p["water"] = 0.0
+			p["next_stage_at"] = 0.0
+			changed = true
+			if notify and hud:
+				var pname: String = str(Catalog.PLANT_NAMES.get(str(p.get("type", "daisy")), "Planta"))
+				if next_stage >= Catalog.PLANT_RIPE_STAGE:
+					hud.say("¡%s lista para cosechar!" % pname, 1.5)
+				else:
+					hud.say("¡%s creció! Riégala para la siguiente etapa" % pname, 1.4)
+	return changed
 
 
 func on_plant_action(slot: int, op: String) -> void:
@@ -1097,23 +1196,28 @@ func on_plant_action(slot: int, op: String) -> void:
 		p["type"] = next_type
 		p["stage"] = 1
 		p["growth"] = 0.0
-		p["water"] = 0.4
+		p["water"] = 0.0
+		p["watered"] = false
+		p["next_stage_at"] = 0.0
 		Sfx.play("plant_water", -2.0, 0.9)
-		hud.say("Plantaste %s" % Catalog.PLANT_NAMES[next_type], 1.4)
+		hud.say("Plantaste %s · ¡riégala!" % Catalog.PLANT_NAMES[next_type], 1.4)
 		sim.add("fun", 0.03)
 	elif op == "water":
 		if int(p.get("stage", 0)) <= 0:
 			hud.say("Primero planta una semilla", 1.2)
 			return
+		var now: float = SaveStore.now_utc()
+		var target: float = float(p.get("next_stage_at", 0.0))
+		if bool(p.get("watered", false)) and target > now:
+			var left: int = maxi(1, ceili(target - now))
+			hud.say("Ya está regada · creciendo... (%ds)" % left, 1.3)
+			return
+		p["watered"] = true
 		p["water"] = 1.0
-		p["growth"] = float(p.get("growth", 0.0)) + 0.85
-		p["stage"] = clampi(1 + int(float(p["growth"])), 1, 3)
+		p["next_stage_at"] = now + Catalog.PLANT_STAGE_SECONDS
 		sim.add("fun", 0.025)
 		Sfx.play("plant_water")
-		if int(p["stage"]) >= Catalog.PLANT_RIPE_STAGE:
-			hud.say("¡Regada y madura! Tócala para cosechar", 1.4)
-		else:
-			hud.say("¡Regada! Crece rápido", 1.2)
+		hud.say("¡Regada! Crece en %ds" % int(Catalog.PLANT_STAGE_SECONDS), 1.4)
 	house.set_plants(plants)
 	hud.set_plant_states(plants)
 	save()
@@ -1121,12 +1225,12 @@ func on_plant_action(slot: int, op: String) -> void:
 	if room == "patio" and mode == "main":
 		_plant_cam_seq += 1
 		var seq := _plant_cam_seq
-		var local_px := -1.1 + slot * 1.1
+		var local_px := float(House.PLANTER_XS[clampi(slot, 0, House.PLANTER_XS.size() - 1)])
 		var world_px := House.room_x("patio") + local_px
 		var side_x := 0.85 if slot < 2 else -0.85
 		human.position = Vector3(world_px + side_x, 0.0, -0.52)
 		human.set_yaw(-0.65 if slot < 2 else 0.65)
-		cam.define_shot("plant_focus", Vector3(local_px, 0.86, 0.32), Vector3(local_px, 0.36, -1.05), 36.0)
+		cam.define_shot("plant_focus", Vector3(local_px, 0.86, 0.32), Vector3(local_px, 0.36, House.PLANTER_Z), 36.0)
 		cam.set_shot("plant_focus")
 		get_tree().create_timer(2.4).timeout.connect(func() -> void:
 			if seq == _plant_cam_seq and room == "patio" and mode == "main":
@@ -1148,6 +1252,8 @@ func _harvest_plant(slot: int) -> bool:
 	p["stage"] = 0
 	p["growth"] = 0.0
 	p["water"] = 0.0
+	p["watered"] = false
+	p["next_stage_at"] = 0.0
 	fx.burst_sparkles(house.planter_top(slot))
 	Sfx.play("coin")
 	hud.say("¡Cosechada! +$%d" % reward, 1.6)
@@ -1177,7 +1283,8 @@ func open_pc() -> void:
 		cam.define_shot("pc_sit", Vector3(1.48, 1.48, 1.65), Vector3(1.48, 1.46, -0.74), 50.0)
 		cam.set_shot("pc_sit")
 		human.set_action("type")
-	hud.pc_overlay.open(sim.coins, owned_items)
+	_sync_health()
+	hud.pc_overlay.open(sim.coins, owned_items, _wallpapers_owned(), _active_wallpaper(), build_health_data())
 
 
 func open_tv() -> void:
@@ -1248,6 +1355,10 @@ func close_immersive() -> void:
 func open_gym(style_id := "workout") -> void:
 	if busy or mode != "main":
 		return
+	if not is_gym_unlocked():
+		Sfx.play("click_soft", -3.0, 0.7)
+		hud.say("Compra el Pase Gym en la PC", 2.0)
+		return
 	if room != "patio":
 		go_to_room("patio", func() -> void: open_gym(style_id))
 		return
@@ -1306,6 +1417,9 @@ func _do_gym_pulse() -> void:
 		human.dance_t += 0.35
 		sim.add("fun", 0.04)
 		sim.add("energy", -0.008)
+		sim.record_gym_rep(24.0)
+		human.set_body_weight(sim.body_weight)
+		_sync_health()
 		fx.burst_sparkles(human.chest_global_position())
 		Sfx.play("gym_rep", -2.0, 1.0 + float(mini(_gym_combo, 6)) * 0.03)
 		if _gym_reps % 5 == 0:
@@ -1319,6 +1433,7 @@ func _do_gym_pulse() -> void:
 	else:
 		_gym_combo = 0
 		Sfx.play("click_soft", -4.0, 0.7)
+		hud.flash_gym_miss()
 		hud.say("Sigue la zona verde", 0.7)
 	hud.set_gym_cursor(u, _gym_reps, _gym_combo)
 	hud.update_state(sim)
@@ -1329,6 +1444,8 @@ func close_gym() -> void:
 		return
 	human.set_action("")
 	human.position = House.spot("patio")
+	human.set_body_weight(sim.body_weight)
+	_sync_health()
 	_set_mode("main")
 	_fit_camera()
 
@@ -1417,14 +1534,124 @@ func _update_dance(delta: float) -> void:
 		hud.say("¡Qué ritmo! +1 moneda", 1.2)
 
 
+func is_gym_unlocked() -> bool:
+	return ("gym_pass" in owned_items) or bool(settings.get("gym_unlocked", false))
+
+
+func has_phone() -> bool:
+	if "celular_pulse" in owned_items:
+		return true
+	var saved_owned: Variant = settings.get("owned", [])
+	return (saved_owned is Array) and ("celular_pulse" in (saved_owned as Array))
+
+
+func _sync_gym_unlock() -> void:
+	var unlocked: bool = is_gym_unlocked()
+	if house and house.has_method("set_gym_unlocked"):
+		house.call("set_gym_unlocked", unlocked)
+	if hud:
+		hud.set_gym_unlocked(unlocked)
+
+
+func _sync_phone_unlock() -> void:
+	if hud:
+		hud.set_phone_unlocked(has_phone())
+
+
+func _wallpapers_owned() -> Array[String]:
+	var out: Array[String] = ["bliss_xp"]
+	var raw: Variant = settings.get("wallpapers_owned", [])
+	if raw is Array:
+		for x in (raw as Array):
+			var wid := str(x)
+			if wid not in out:
+				out.append(wid)
+	return out
+
+
+func _active_wallpaper() -> String:
+	var cur: String = str(settings.get("wallpaper", "bliss_xp"))
+	return cur if cur != "" else "bliss_xp"
+
+
+func _on_buy_wallpaper(wp_id: String, price: int) -> void:
+	var owned_wp: Array[String] = _wallpapers_owned()
+	if wp_id in owned_wp or sim.coins < price:
+		return
+	sim.coins -= price
+	owned_wp.append(wp_id)
+	settings["wallpapers_owned"] = owned_wp
+	settings["wallpaper"] = wp_id
+	sim.add("fun", 0.03)
+	hud.pc_overlay.update_wallet(sim.coins, owned_items)
+	hud.pc_overlay.set_wallpapers_state(owned_wp, wp_id)
+	hud.update_state(sim)
+	hud.say("¡Wallpaper aplicado!", 1.4)
+	save()
+
+
+func _on_apply_wallpaper(wp_id: String) -> void:
+	var owned_wp: Array[String] = _wallpapers_owned()
+	if wp_id not in owned_wp:
+		return
+	settings["wallpaper"] = wp_id
+	hud.pc_overlay.set_wallpapers_state(owned_wp, wp_id)
+	save()
+
+
+func _on_phone_order(item_id: String, price: int) -> void:
+	var item: Dictionary = Catalog.comidaya_item(item_id)
+	if item.is_empty():
+		return
+	var cost: int = int(item.get("price", price))
+	var fname: String = str(item.get("name", "Pedido"))
+	if sim.coins < cost:
+		hud.set_phone_status("Saldo insuficiente (necesitas $%d)" % cost)
+		Sfx.play("click_soft", -3.0, 0.7)
+		return
+	if sim.get_need("hunger") > 0.96:
+		hud.set_phone_status("¡Ya estás lleno!")
+		hud.say("¡Estoy lleno!", 1.2)
+		return
+	sim.coins -= cost
+	var meal_hunger: float = float(item.get("hunger", 0.35))
+	var meal_kcal: float = Catalog.food_calories(item_id)
+	sim.add("hunger", meal_hunger)
+	sim.add("fun", float(item.get("fun", 0.05)))
+	sim.record_meal(meal_kcal)
+	human.set_body_weight(sim.body_weight)
+	_sync_health()
+	_flush = maxf(_flush, 0.25)
+	Sfx.play("coin", -2.0)
+	Sfx.play("chew", -3.0, randf_range(0.95, 1.08))
+	fx.burst_sparkles(human.chest_global_position())
+	human.set_pose(Human.Pose.HAPPY)
+	human.cheer()
+	get_tree().create_timer(1.1).timeout.connect(_calm_down)
+	hud.update_state(sim)
+	hud.set_phone_status("✓ ¡%s entregado! (+%d%% saciedad)" % [fname, roundi(float(item.get("hunger", 0.35)) * 100.0)])
+	hud.say("¡ComidaYa entregó tu %s!" % fname, 1.8)
+	save()
+
+
 func buy_shop_item(item_id: String, price: int) -> void:
 	if item_id in owned_items or sim.coins < price:
 		return
 	sim.coins -= price
 	owned_items.append(item_id)
+	settings["owned"] = owned_items.duplicate()
 	sim.add("fun", 0.05)
+	if item_id == "gym_pass":
+		settings["gym_unlocked"] = true
+		_sync_gym_unlock()
+		hud.say("¡Gym del patio desbloqueado!", 1.8)
+	elif item_id == "celular_pulse":
+		_sync_phone_unlock()
+		hud.say("¡Celular Pulse activo en tu HUD!", 1.8)
+	else:
+		hud.say("¡Comprado!", 1.4)
 	hud.pc_overlay.update_wallet(sim.coins, owned_items)
-	hud.say("¡Comprado!", 1.4)
+	hud.update_state(sim)
 	save()
 
 
@@ -1451,6 +1678,37 @@ func _on_pc_game(game_id: String) -> void:
 	elif game_id == "slots":
 		close_immersive()
 		open_slots()
+	elif game_id == "gym":
+		close_immersive()
+		open_gym()
+
+
+func build_health_data() -> Dictionary:
+	var g: String = human.gender if human else Catalog.gender_of(character_id)
+	var low := sim.lowest_need()
+	return {
+		"name": _name(),
+		"gender": g,
+		"body_weight": sim.body_weight,
+		"weight_kg": sim.weight_kg(g),
+		"bmi": sim.estimated_bmi(g),
+		"physique": sim.physique_label(g),
+		"health_pct": sim.health_percent(),
+		"energy": sim.get_need("energy"),
+		"hunger": sim.get_need("hunger"),
+		"mood_pct": clampi(roundi((sim.mood() * 0.5 + 0.5) * 100.0), 0, 100),
+		"mood_text": Catalog.mood_text(sim.mood(), sim.asleep, low, sim.get_need(low)),
+		"gym_reps": sim.total_gym_reps,
+		"calories_in": sim.calories_in,
+		"calories_burned": sim.calories_burned,
+		"total_meals": sim.total_meals,
+		"gym_unlocked": is_gym_unlocked(),
+	}
+
+
+func _sync_health() -> void:
+	if hud and sim:
+		hud.set_health_data(build_health_data())
 
 
 # --- Pelota en el patio ------------------------------------------------------------
@@ -2003,8 +2261,11 @@ func tap(pos: Vector2) -> void:
 		"bath":
 			scrub(pos, 0.0)
 		"eat":
-			# Comer interactivo: bocado perfecto al acercar/morder o masticar más rápido.
-			# El ritmo automático sigue igual; tocar solo lo acelera y da propina.
+			# Comer interactivo: si sostiene la comida esperando, inicia un nuevo bocado;
+			# si está mordiendo/masticando, acelera y premia toques rítmicos.
+			if human.can_take_bite():
+				take_eat_bite()
+				return
 			var res := human.boost_bite()
 			if res == "perfect":
 				_eat_combo += 1
@@ -2030,11 +2291,16 @@ func tap(pos: Vector2) -> void:
 		"gym":
 			_do_gym_pulse()
 		"wardrobe":
-			# Nalgada juguetona al tocar por detrás en el armario (reacción física glúteo + risita).
+			# Nalgada en glúteo o pierna al tocar en el armario (sin icono/toast de "correcto" ni verde).
 			var hit := body_hit(pos)
 			if not hit.is_empty():
 				var zone := String(hit["zone"])
-				if absf(_wr_yaw) > 1.7 or zone == "glute" or (zone == "leg" and absf(_wr_yaw) > 1.1):
+				if zone == "leg":
+					var side: String = String(hit.get("side", ""))
+					if side == "":
+						side = "l" if ((hit["point"] as Vector3).x - human.global_position.x) < 0.0 else "r"
+					leg_slap_wardrobe(side, hit["point"])
+				elif absf(_wr_yaw) > 1.7 or zone == "glute":
 					spank_wardrobe(hit["point"])
 		"main", "food":
 			if room == "living" and is_idle():
@@ -2083,6 +2349,17 @@ func spank_wardrobe(point_global: Vector3) -> void:
 		_:
 			Sfx.giggle(human.gender)
 			hud.say("¡Ey! Qué pena… 😳", 1.3)
+
+
+## Nalgada en la pierna/muslo: deja marca roja física en la pierna sin marcarla como "correcto".
+func leg_slap_wardrobe(side: String, point_global: Vector3) -> void:
+	human.push(point_global, Vector3(0.0, 0.25, -2.8))
+	if human.has_method("react_leg_slap"):
+		human.call("react_leg_slap", side, point_global)
+	fx.burst_impact(point_global, false, "shy")
+	_flush = maxf(_flush, 0.35)
+	Sfx.play("spank", -2.5, randf_range(1.06, 1.18))
+	hud.say("¡Ay, mi pierna!", 1.1)
 
 
 ## Rayo de la cámara contra los colisionadores por región del personaje.

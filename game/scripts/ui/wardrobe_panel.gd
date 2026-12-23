@@ -22,7 +22,8 @@ const SOFT := Color("9aa1b2")
 const WARM := Color("e6b95c")
 const ZOOM_STEP := 0.2
 
-const KIND_NAMES := {"full_body": "CONJUNTO", "top": "ARRIBA", "bottom": "ABAJO", "underwear": "INTERIOR",
+const KIND_NAMES := {"full_body": "CONJUNTO", "top": "ARRIBA", "bottom": "ABAJO",
+	"underwear": "CONJUNTO", "uw_top": "INT. ARRIBA", "uw_bottom": "INT. ABAJO",
 	"socks": "MEDIAS", "footwear": "CALZADO", "accessories": "ACCESORIO"}
 const FABRIC_NAMES := {"cotton": "ALGODÓN", "denim": "VAQUERO", "lycra": "LICRA", "satin": "SATÉN",
 	"lace": "ENCAJE", "mesh": "TUL", "knit": "PUNTO"}
@@ -34,6 +35,7 @@ const HAIR_NATURAL := Color("5a3a28")
 var _tab := "full_body"
 var _st := {}  # estado preparado por main (_wr_state)
 var _hair_sub := "hair"  # hair, hair_color o beard
+var _uw_sub := "underwear"  # underwear (conjunto), uw_top (arriba), o uw_bottom (abajo)
 var _color_id := ""  # prenda cuyo color se edita
 var _last := ""  # último accesorio tocado (lleva el borde aunque haya varios puestos)
 var _built := ""  # vista construida: si no cambia, solo se sincronizan las tarjetas
@@ -231,6 +233,8 @@ func _fill() -> void:
 	var key := "%s|%s" % [_tab, g]
 	if _tab == "hair":
 		key += "|" + _hair_sub
+	elif _tab == "underwear":
+		key += "|" + _uw_sub
 	elif _tab == "colors":
 		key += "|%s|%s" % [_color_id, ",".join(editable)]
 	var fresh := key != _built
@@ -243,6 +247,8 @@ func _fill() -> void:
 		match _tab:
 			"hair":
 				_build_hair(g)
+			"underwear":
+				_build_underwear(g)
 			"colors":
 				_build_colors(editable)
 			_:
@@ -262,22 +268,42 @@ func _editable() -> Array[String]:
 	return out
 
 
-func _build_slot(g: String) -> void:
-	var ids: Array[String] = Wardrobe.for_slot(_tab, g)
-	if _tab == "full_body":
+func _active_slot() -> String:
+	return _uw_sub if _tab == "underwear" else _tab
+
+
+func _build_slot(g: String, slot_id := "") -> void:
+	var slot := slot_id if slot_id != "" else _tab
+	var ids: Array[String] = Wardrobe.for_slot(slot, g)
+	if slot == "full_body":
 		# Los trajes MakeHuman reales van primero.
 		var mh: Array[String] = []
 		var rest: Array[String] = []
 		for id: String in ids:
 			(mh if str(Wardrobe.item(id)["kind"]) == "mh" else rest).append(id)
 		ids = mh + rest
-	if _tab != "underwear":
-		_add_card("none", "Nada", "clear_slot", _tab)
+	if slot != "underwear":
+		_add_card("none", "Nada", "clear_slot", slot)
+	if ids.is_empty():
+		var empty := _label("Sin prendas en esta sección.", 19, SOFT)
+		empty.custom_minimum_size = Vector2(360, CARD)
+		_strip.add_child(empty)
+		return
 	for id: String in ids:
 		var it := Wardrobe.item(id)
-		var c := _add_card("mh" if str(it["kind"]) == "mh" and _tab == "full_body" else "item", _name_of(id), "equip", id)
+		var c := _add_card("mh" if str(it["kind"]) == "mh" and slot == "full_body" else "item", _name_of(id), "equip", id)
 		c.shapes = Card.shapes_for(it)
 		c.real = str(it["kind"]) == "mh"
+
+
+func _build_underwear(g: String) -> void:
+	var views := [["underwear", "CONJUNTO"], ["uw_top", "ARRIBA"], ["uw_bottom", "ABAJO"]]
+	for v: Array in views:
+		var id: String = v[0]
+		_link(str(v[1]), id == _uw_sub, func() -> void:
+			_uw_sub = id
+			_fill())
+	_build_slot(g, _uw_sub)
 
 
 func _build_hair(g: String) -> void:
@@ -363,7 +389,7 @@ func _link(text: String, on: bool, cb: Callable) -> void:
 ## Lleva el estado a las tarjetas ya construidas (sin reconstruir ni perder el desplazamiento).
 func _sync() -> void:
 	var style: Dictionary = _st.get("style", {})
-	var worn: Array = _st.get("worn_slot", {}).get(_tab, [])
+	var worn: Array = _st.get("worn_slot", {}).get(_active_slot(), [])
 	var cols: Dictionary = _st.get("colors", {})
 	var tone := str(style.get("hair_color", "natural"))
 	var focus := ""
@@ -415,6 +441,8 @@ func _sync_title(focus: String) -> void:
 				title = c.caption.to_upper()
 	if _tab == "hair":
 		sub = {"hair": "", "hair_color": "TONO DE PELO", "beard": "VELLO FACIAL"}[_hair_sub]
+	elif _tab == "underwear" and focus == "":
+		sub = "SIN PRENDA" if _uw_sub == "underwear" else ("SOLO ARRIBA" if _uw_sub == "uw_top" else "SOLO ABAJO")
 	elif _tab != "colors":
 		sub = _describe(focus) if focus != "" else "SIN PRENDA"
 	_title.text = title
@@ -798,6 +826,20 @@ class Card extends Button:
 						return [_briefs(0.3, 0.76)]
 					return [_pants(0.62, 0.0)]
 				return [_bra(0.08), _briefs(0.56, 0.92)]
+			"uw_top":
+				if "undershirt" in id:
+					return [_tank(0.92)]
+				if _any(id, ["sport", "racer"]):
+					return [_tank(0.68)]
+				if _any(id, ["orange", "asym"]):
+					return [_poly([0.22, 0.24, 0.62, 0.2, 0.68, 0.04, 0.74, 0.04, 0.74, 0.24, 0.8, 0.44, 0.76, 0.56, 0.24, 0.56, 0.2, 0.42])]
+				if "black_lace" in id:
+					return [_bra(0.14), _poly([0.26, 0.42, 0.74, 0.42, 0.76, 0.76, 0.24, 0.76])]
+				return [_bra(0.26)]
+			"uw_bottom":
+				if _any(id, ["boxer", "short", "navy_satin"]):
+					return [_pants(0.66, 0.0)]
+				return [_briefs(0.24, 0.78)]
 			"socks":
 				var top := 0.28
 				if "knee" in id:

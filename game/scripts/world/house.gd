@@ -72,11 +72,28 @@ var _doors: Array[Dictionary] = []
 var _rain_fx: CPUParticles3D
 var _hail_fx: CPUParticles3D
 var _planters: Array[Node3D] = []
+## Posiciones X relativas al centro del patio y Z de las 3 macetas (despejadas de
+## personaje en x=0 y del gym a la derecha).
+const PLANTER_XS := [-1.06, -0.52, 0.48]
+const PLANTER_Z := -1.05
+var _bath_probe: ReflectionProbe
+var _mirror_mat: StandardMaterial3D
+var _gym_lock_sign: Node3D
+var _gym_unlocked := true
 var _puddles: Array[Dictionary] = []
 var _puddle_mat: StandardMaterial3D
 const MAX_PUDDLES := 18
 var _stars_root: Node3D
+enum CatState { IDLE_STAND, SIT_REST, WALK, AWAY, FLEE_RAIN }
 var _cat_pet: Node3D
+var _cat_state := CatState.IDLE_STAND
+var _cat_timer := 3.5
+var _cat_target := Vector3.ZERO
+var _cat_dir := -1.0
+var _cat_gait := 0.0
+var _cat_look_yaw := -0.44
+var _cat_look_t := 1.8
+var _cat_leaving := false
 var _fire_light: OmniLight3D
 var _patrol_car: Node3D
 var _patrol_x := 0.0
@@ -194,7 +211,14 @@ func refresh_quality() -> void:
 	var q := Graphics.q()
 	var sh := int(q["shadow"])
 	key_light.shadow_enabled = sh > 0
-	key_light.shadow_blur = [1.0, 1.6, 2.6][clampi(int(q["soft_shadow"]), 0, 2)]
+	key_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	key_light.directional_shadow_blend_splits = false
+	# En Alto (atlas 2048) el texel es la mitad de grande que en 1024: compensar
+	# shadow_normal_bias/shadow_bias y suavizar ligeramente el blur evita el acné y
+	# parpadeo bajo superficies horizontales cercanas al suelo (cama).
+	key_light.shadow_bias = 0.15 if sh >= 2048 else 0.12
+	key_light.shadow_normal_bias = 3.8 if sh >= 2048 else 2.6
+	key_light.shadow_blur = 2.0 if sh >= 2048 else [1.0, 1.6, 2.6][clampi(int(q["soft_shadow"]), 0, 2)]
 	# Sin sombras dinámicas ("blob"), la sombra de contacto hace todo el trabajo.
 	(contact_shadow.material_override as ShaderMaterial).set_shader_parameter("strength", 0.55 if sh > 0 else 0.8)
 	contact_shadow.scale = Vector3.ONE if sh > 0 else Vector3(1.15, 1.0, 1.15)
@@ -203,8 +227,17 @@ func refresh_quality() -> void:
 	env.tonemap_exposure = float(q["exposure"])
 	env.adjustment_contrast = float(q["contrast"])
 	env.glow_enabled = bool(q["glow"])
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY if bool(q["reflections"]) \
+	var refl := bool(q["reflections"])
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY if refl \
 			else Environment.REFLECTION_SOURCE_DISABLED
+	# En Ultra Bajo y Bajo se desactiva la ReflectionProbe del baño para evitar
+	# artefactos verdes/corruptos en gl_compatibility (Mali/GLES3).
+	if _bath_probe:
+		_bath_probe.visible = refl and Graphics.preset in [Graphics.MEDIUM, Graphics.HIGH]
+	if _mirror_mat:
+		_mirror_mat.albedo_color = Color("dfe9ef") if refl else Color("c9d9e3")
+		_mirror_mat.metallic = 1.0 if refl else 0.25
+		_mirror_mat.roughness = 0.04 if refl else 0.28
 	# Brillo especular de suelos y azulejos (y de la pantalla de la tele).
 	var spec := float(q["spec"])
 	for m in pbr_materials:
@@ -270,6 +303,7 @@ func _build_lights() -> void:
 	key_light.shadow_bias = 0.12
 	key_light.shadow_normal_bias = 2.6
 	key_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	key_light.directional_shadow_blend_splits = false
 	key_light.directional_shadow_max_distance = 10.0
 	key_light.rotation_degrees = Vector3(-42, 32, 0)
 	add_child(key_light)
@@ -1149,12 +1183,17 @@ func _build_bath(cx: float) -> void:
 	var tray := _pbr_mat(Color("e3e6e4"), "stone", 0.5, 0.7, 0.9)
 	_box(Vector3(1.1, 0.012, 1.0), tray, Vector3(cx, 0.006, -0.08))
 	# Reflejo estático único del baño (UPDATE_ONCE: cero coste por frame en móvil).
-	var bath_probe := ReflectionProbe.new()
-	bath_probe.position = Vector3(cx, 1.25, 0.2)
-	bath_probe.size = Vector3(3.6, 3.0, 3.2)
-	bath_probe.update_mode = ReflectionProbe.UPDATE_ONCE
-	bath_probe.intensity = 0.7
-	add_child(bath_probe)
+	# Empieza oculto; refresh_quality() solo lo activa en Medio/Alto (en Bajo/Ultra Bajo
+	# gl_compatibility en Mali puede corromper la sonda y pintar verde sobre el baño).
+	_bath_probe = ReflectionProbe.new()
+	_bath_probe.position = Vector3(cx, 1.25, 0.2)
+	_bath_probe.size = Vector3(3.6, 3.0, 3.2)
+	_bath_probe.box_projection = true
+	_bath_probe.interior = true
+	_bath_probe.update_mode = ReflectionProbe.UPDATE_ONCE
+	_bath_probe.intensity = 0.7
+	_bath_probe.visible = false
+	add_child(_bath_probe)
 	for s: float in [-1.0, 1.0]:
 		_box(Vector3(0.05, 0.05, 1.0), white, Vector3(cx + s * 0.55, 0.025, -0.08))
 	_box(Vector3(1.1, 0.05, 0.05), white, Vector3(cx, 0.025, 0.42))
@@ -1272,11 +1311,11 @@ func _build_bath(cx: float) -> void:
 	var spout := _cyl(0.01, 0.01, 0.1, chrome, Vector3(sx, 0.95, BACK_Z + 0.15))
 	spout.rotation.x = PI * 0.5
 	# Espejo redondo con aro de latón y un aplique cálido a cada lado.
-	var mirror := StandardMaterial3D.new()
-	mirror.albedo_color = Color("dfe9ef")
-	mirror.metallic = 1.0
-	mirror.roughness = 0.04
-	var disc := _cyl(0.3, 0.3, 0.012, mirror, Vector3(sx, 1.52, BACK_Z + 0.026), null, 40)
+	_mirror_mat = StandardMaterial3D.new()
+	_mirror_mat.albedo_color = Color("dfe9ef")
+	_mirror_mat.metallic = 1.0
+	_mirror_mat.roughness = 0.04
+	var disc := _cyl(0.3, 0.3, 0.012, _mirror_mat, Vector3(sx, 1.52, BACK_Z + 0.026), null, 40)
 	disc.rotation.x = PI * 0.5
 	m_ring(fittings, 0.293, 0.325, Vector3(sx, 1.52, BACK_Z + 0.026), Vector3(PI * 0.5, 0, 0), 40)
 	var opal := _glow_mat(Color("fff3dd"), Color("ffcf94"), 0.7, 1.9)
@@ -1341,12 +1380,12 @@ func _build_bedroom(cx: float) -> void:
 	add_child(bed)
 	# Somier, patas, cabecero y colchón con volumen (cantos redondeados).
 	_wood_box(Vector3(BED_LEN + 0.08, 0.16, BED_W + 0.08), wood, Vector3(0, 0.26, 0), bed)
-	# Larguero con filete oscuro arriba y abajo.
-	for e: float in [0.187, 0.333]:
+	# Larguero con filete oscuro arriba y abajo (remetidos 4 mm para evitar caras coplanares).
+	for e: float in [0.191, 0.329]:
 		_wood_box(Vector3(BED_LEN + 0.084, 0.014, BED_W + 0.092), dark, Vector3(0, e, 0), bed)
 	for sx: float in [-1.0, 1.0]:
 		for sz: float in [-1.0, 1.0]:
-			_box(Vector3(0.07, 0.2, 0.07), dark, Vector3(sx * BED_LEN * 0.48, 0.1, sz * BED_W * 0.46), bed)
+			_box(Vector3(0.07, 0.204, 0.07), dark, Vector3(sx * BED_LEN * 0.48, 0.098, sz * BED_W * 0.46), bed)
 	# Cabecero tapizado: bastidor de madera y diez canales verticales mullidos en malva
 	# empolvado (sobresalen menos de 3 cm: no tocan almohada ni cabeza).
 	_box(Vector3(0.05, 1.08, BED_W + 0.14), wood, Vector3(-BED_LEN * 0.5 - 0.065, 0.66, 0), bed)
@@ -1359,9 +1398,9 @@ func _build_bedroom(cx: float) -> void:
 	_merged(pads, _pbr_mat(Color("b98791"), "fabric", 0.88, 0.3, 0.8), bed)
 	_box(Vector3(0.08, 0.5, BED_W + 0.12), wood, Vector3(BED_LEN * 0.5 + 0.04, 0.4, 0), bed)
 	var mattress := MeshInstance3D.new()
-	mattress.mesh = _rounded_box(Vector3(BED_LEN, 0.16, BED_W), 0.05)
+	mattress.mesh = _rounded_box(Vector3(BED_LEN, 0.166, BED_W), 0.05)
 	mattress.material_override = sheet
-	mattress.position = Vector3(0, MATTRESS_TOP - 0.08, 0)
+	mattress.position = Vector3(0, MATTRESS_TOP - 0.083, 0)
 	bed.add_child(mattress)
 	var pillow := MeshInstance3D.new()
 	pillow.mesh = _pillow_mesh(Vector3(0.42, 0.13, 0.62))
@@ -1487,11 +1526,14 @@ func _build_bedroom(cx: float) -> void:
 		_merged(cloth, _pbr_mat(c, "fabric", 0.92, 0.25, 1.0), null, false)
 		m_rod(rail, Vector3(gx, 1.775, BACK_Z + 0.3), Vector3(gx, 1.9, BACK_Z + 0.3), 0.004, 6)
 	_merged(rail, closet_brass, null, false)
-	# Alfombra suave y cálida bajo los pies (dos tonos de arena).
-	var rug := _cyl(0.9, 0.9, 0.012, _pbr_mat(Color("b98f72"), "fabric", 1.0, 0.3, 1.4), Vector3(cx + 0.2, 0.006, 0.25), null, 40)
+	# Alfombra suave y cálida bajo los pies (dos tonos de arena, con separación vertical
+	# limpia y sin proyectar sombras para evitar z-fighting y parpadeo en atlas 2048).
+	var rug := _cyl(0.9, 0.9, 0.008, _pbr_mat(Color("b98f72"), "fabric", 1.0, 0.3, 1.4), Vector3(cx + 0.2, 0.005, 0.25), null, 40)
 	rug.scale = Vector3(1.3, 1, 0.75)
-	var rug_in := _cyl(0.72, 0.72, 0.004, _pbr_mat(Color("d2bba0"), "fabric", 1.0, 0.3, 1.4), Vector3(cx + 0.2, 0.0135, 0.25), null, 40)
+	rug.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var rug_in := _cyl(0.72, 0.72, 0.003, _pbr_mat(Color("d2bba0"), "fabric", 1.0, 0.3, 1.4), Vector3(cx + 0.2, 0.011, 0.25), null, 40)
 	rug_in.scale = Vector3(1.3, 1, 0.75)
+	rug_in.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	# Cuadro nocturno sobre el cabecero (a la izquierda de la ventana, sin taparla).
 	_wall_art(_art_tex("night"), Vector3(cx - 0.85, 1.95, BACK_Z), Vector2(0.3, 0.375), _mat(Color("4b3426"), 0.5))
 
@@ -2521,26 +2563,26 @@ func _build_patio(cx: float) -> void:
 	var stake_mat := _mat(Color("d9b583"), 0.85)
 	var tag_cols: Array[Color] = [Color("e0a83a"), Color("d9607a"), Color("5f9a5f")]
 	for idx in 3:
-		var px := cx - 1.1 + idx * 1.1
+		var px: float = cx + float(PLANTER_XS[idx])
 		var p_root := Node3D.new()
-		p_root.position = Vector3(px, 0.0, -1.05)
+		p_root.position = Vector3(px, 0.0, PLANTER_Z)
 		add_child(p_root)
-		_cyl(0.24, 0.18, 0.34, pot_mat, Vector3(0, 0.17, 0), p_root)
-		_cyl(0.21, 0.21, 0.03, soil_mat, Vector3(0, 0.33, 0), p_root)
+		_cyl(0.21, 0.16, 0.34, pot_mat, Vector3(0, 0.17, 0), p_root)
+		_cyl(0.185, 0.185, 0.03, soil_mat, Vector3(0, 0.33, 0), p_root)
 		# Labio de terracota, plato, terrones y estaca de madera con su color de semilla.
 		var lip := m_new()
-		m_ring(lip, 0.206, 0.262, Vector3(0, 0.333, 0), Vector3.ZERO, 28)
-		m_cyl(lip, 0.254, 0.247, 0.06, Vector3(0, 0.298, 0), Vector3.ZERO, 28)
+		m_ring(lip, 0.18, 0.228, Vector3(0, 0.333, 0), Vector3.ZERO, 28)
+		m_cyl(lip, 0.222, 0.215, 0.06, Vector3(0, 0.298, 0), Vector3.ZERO, 28)
 		_merged(lip, pot_mat, p_root)
-		_cyl(0.265, 0.225, 0.034, saucer_mat, Vector3(0, 0.017, 0), p_root, 28)
+		_cyl(0.225, 0.195, 0.034, saucer_mat, Vector3(0, 0.017, 0), p_root, 28)
 		var crumbs := m_new()
 		for j in 7:
 			var ca := TAU * float(j) / 7.0 + float(idx)
-			var cr := 0.09 + 0.085 * float((j * 5 + idx) % 4) / 3.0
-			m_sphere(crumbs, 0.013 + 0.006 * float(j % 3), Vector3(cos(ca) * cr, 0.346, sin(ca) * cr), 0.7, 6)
+			var cr := 0.075 + 0.07 * float((j * 5 + idx) % 4) / 3.0
+			m_sphere(crumbs, 0.012 + 0.005 * float(j % 3), Vector3(cos(ca) * cr, 0.346, sin(ca) * cr), 0.7, 6)
 		_merged(crumbs, crumb_mat, p_root, false)
 		var stake := Node3D.new()
-		stake.position = Vector3(0.135, 0.34, 0.1)
+		stake.position = Vector3(0.115, 0.34, 0.085)
 		stake.rotation = Vector3(-0.08, -0.25, -0.1)
 		p_root.add_child(stake)
 		var stake_st := m_new()
@@ -2558,7 +2600,7 @@ func _build_patio(cx: float) -> void:
 	_rain_fx = _build_precip_fx(cx, false)
 	_hail_fx = _build_precip_fx(cx, true)
 	# Rincón de gym exterior (barra, mancuernas y esterilla).
-	_build_patio_gym(cx + 1.48)
+	_build_patio_gym(cx + 1.56)
 	# Manta para acostarse a mirar estrellas (con cielo nocturno y eventos raros).
 	_build_patio_stargaze(cx - 0.85)
 	_build_patio_firepit(cx + 0.32)
@@ -2567,6 +2609,12 @@ func _build_patio(cx: float) -> void:
 	if _cat_pet:
 		# Quita sombras propias que provocan rayas sobre el pelaje del gato en móvil.
 		_disable_shadows(_cat_pet)
+		_cat_state = CatState.IDLE_STAND
+		_cat_timer = randf_range(2.5, 5.0)
+		_cat_target = _cat_pet.position
+		_cat_look_yaw = _cat_pet.rotation.y
+		_cat_look_t = randf_range(1.2, 2.4)
+		_cat_leaving = false
 	_place_prop("res://assets/props/cat_statue.glb", Vector3(cx - 1.72, 0.0, 0.42), 0.42, 32.0)
 	# Matas de hierba estilizadas suaves (sin el GLB negro/espinoso).
 	var tuft_m := _pbr_mat(Color("4c8f47"), "stone", 0.95, 1.8, 0.25)
@@ -2810,6 +2858,41 @@ func _build_patio_gym(gx: float) -> void:
 		_cyl(0.014, 0.014, 0.2, chrome, Vector3(gx - 0.44 + ox, 0.34, 1.04)).rotation.x = PI * 0.5
 		for ez: float in [-0.09, 0.09]:
 			_cyl(0.05, 0.05, 0.045, accent, Vector3(gx - 0.44 + ox, 0.34, 1.04 + ez)).rotation.x = PI * 0.5
+	# Letrero/cinta discreta visible cuando el gimnasio está bloqueado (set_gym_unlocked(false)).
+	_gym_lock_sign = Node3D.new()
+	_gym_lock_sign.name = "GymLockSign"
+	_gym_lock_sign.position = Vector3(gx, 1.24, 0.24)
+	add_child(_gym_lock_sign)
+	var tape_m := StandardMaterial3D.new()
+	tape_m.albedo_color = Color(0.86, 0.54, 0.22, 0.9)
+	tape_m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	tape_m.roughness = 0.6
+	var tape := _box(Vector3(1.12, 0.065, 0.014), tape_m, Vector3(0.0, 0.0, -0.02), _gym_lock_sign)
+	tape.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var plaque_m := _mat(Color("241f1c"), 0.72)
+	var plaque := _box(Vector3(0.76, 0.19, 0.024), plaque_m, Vector3(0.0, 0.0, 0.0), _gym_lock_sign)
+	plaque.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var border_m := _mat(Color("d9a441"), 0.45, 0.5)
+	var bdr := m_new()
+	m_shaker(bdr, Vector3(0.0, 0.0, 0.012), 0.78, 0.21, 0.014, 0.008)
+	_merged(bdr, border_m, _gym_lock_sign, false)
+	var lbl := Label3D.new()
+	lbl.text = "BLOQUEADO · PC"
+	lbl.font_size = 40
+	lbl.pixel_size = 0.0022
+	lbl.modulate = Color("fff6e6")
+	lbl.outline_modulate = Color("1a1410")
+	lbl.outline_size = 10
+	lbl.position = Vector3(0.0, 0.0, 0.024)
+	_gym_lock_sign.add_child(lbl)
+	_gym_lock_sign.visible = not _gym_unlocked
+
+
+## Muestra u oculta el aviso visual de gimnasio bloqueado en el patio.
+func set_gym_unlocked(on: bool) -> void:
+	_gym_unlocked = on
+	if _gym_lock_sign:
+		_gym_lock_sign.visible = not on
 
 
 func _build_patio_stargaze(bx: float) -> void:
@@ -3017,19 +3100,7 @@ func trigger_sky_event(kind: String) -> void:
 func _update_sky_events(delta: float) -> void:
 	var now := Time.get_ticks_msec() * 0.001
 	if _cat_pet:
-		# El gato camina suavemente por el patio, gira y respira (no queda estático).
-		var base_x := room_x("patio") - 0.25
-		var walk_u := sin(now * 0.42)
-		var prev_x := _cat_pet.position.x
-		var next_x := base_x + walk_u * 0.65
-		_cat_pet.position.x = next_x
-		_cat_pet.position.z = 0.86 + cos(now * 0.28) * 0.22
-		_cat_pet.position.y = absf(sin(now * 6.0)) * 0.014 if absf(cos(now * 0.42)) > 0.2 else 0.0
-		var dir_x := next_x - prev_x
-		if absf(dir_x) > 0.0002:
-			_cat_pet.rotation.y = lerpf(_cat_pet.rotation.y, 1.35 if dir_x > 0.0 else -1.35, minf(1.0, delta * 3.0))
-		var br := 1.0 + sin(now * 2.6) * 0.03
-		_cat_pet.scale = Vector3(1.0, br, 1.0)
+		_update_cat(delta, now)
 	if _fire_light:
 		var use_fl := int(Graphics.q()["shadow"]) > 0
 		_fire_light.visible = use_fl
@@ -3058,9 +3129,6 @@ func _update_sky_events(delta: float) -> void:
 			if _patrol_x > room_x("patio") + 7.0:
 				_patrol_active = false
 				_patrol_car.visible = false
-	if _cat_pet:
-		# El gato se resguarda adentro cuando llueve o graniza.
-		_cat_pet.visible = _rain < 0.15
 	var night_vis := _night > 0.35
 	if _stars_root:
 		_stars_root.visible = night_vis
@@ -3098,6 +3166,149 @@ func _update_sky_events(delta: float) -> void:
 				ev["vel"] = v
 			(ev["body"] as StandardMaterial3D).albedo_color.a = minf(1.0, k * 2.2)
 			(ev["tail"] as StandardMaterial3D).albedo_color.a = minf(0.85, k * 1.6)
+
+
+## IA natural del gato del patio: parado mirando alrededor, descansando sentado,
+## caminando a puntos aleatorios, ausente un rato (saliendo/entrando por el borde) y
+## huyendo corriendo rápido cuando llueve/tormenta/graniza antes de desaparecer.
+func _update_cat(delta: float, now: float) -> void:
+	var cx := room_x("patio")
+	var raining := _rain_goal > 0.1 or _rain > 0.08 or _weather != "clear"
+	if raining and _cat_state != CatState.AWAY and _cat_state != CatState.FLEE_RAIN:
+		_cat_state = CatState.FLEE_RAIN
+		_cat_leaving = false
+		_cat_dir = -1.0 if _cat_pet.position.x <= cx + 0.15 else 1.0
+		_cat_target = Vector3(cx + _cat_dir * 3.0, 0.0, clampf(_cat_pet.position.z, 0.15, 1.15))
+		_cat_pet.visible = true
+	match _cat_state:
+		CatState.IDLE_STAND:
+			_cat_timer -= delta
+			_cat_look_t -= delta
+			if _cat_look_t <= 0.0:
+				_cat_look_t = randf_range(1.4, 2.8)
+				_cat_look_yaw = randf_range(-1.35, 1.35)
+			_cat_pet.position.y = move_toward(_cat_pet.position.y, 0.0, delta * 0.4)
+			_cat_pet.rotation.y = lerp_angle(_cat_pet.rotation.y, _cat_look_yaw, minf(1.0, delta * 2.8))
+			var br := 1.0 + sin(now * 2.4) * 0.025
+			_cat_pet.scale = Vector3(1.0, br, 1.0)
+			if _cat_timer <= 0.0:
+				_cat_pick_next_state(cx)
+		CatState.SIT_REST:
+			_cat_timer -= delta
+			_cat_pet.position.y = move_toward(_cat_pet.position.y, 0.0, delta * 0.4)
+			_cat_pet.rotation.y = lerp_angle(_cat_pet.rotation.y, _cat_look_yaw, minf(1.0, delta * 1.8))
+			var sr := 0.78 + sin(now * 1.8) * 0.02
+			_cat_pet.scale = _cat_pet.scale.lerp(Vector3(1.06, sr, 1.06), minf(1.0, delta * 3.2))
+			if _cat_timer <= 0.0:
+				if randf() < 0.55:
+					_cat_state = CatState.WALK
+					_cat_leaving = false
+					_cat_target = _cat_random_spot(cx)
+				else:
+					_cat_state = CatState.IDLE_STAND
+					_cat_timer = randf_range(2.2, 5.2)
+		CatState.WALK:
+			var to_t := _cat_target - Vector3(_cat_pet.position.x, 0.0, _cat_pet.position.z)
+			to_t.y = 0.0
+			var dist := to_t.length()
+			if dist > 0.04:
+				var spd := 0.52 if _cat_leaving else 0.44
+				var step := minf(dist, spd * delta)
+				var move_dir := to_t / dist
+				_cat_pet.position.x += move_dir.x * step
+				_cat_pet.position.z += move_dir.z * step
+				_cat_gait += delta * 7.2
+				_cat_pet.position.y = absf(sin(_cat_gait)) * 0.015
+				var goal_yaw := atan2(move_dir.x, move_dir.z)
+				_cat_pet.rotation.y = lerp_angle(_cat_pet.rotation.y, goal_yaw, minf(1.0, delta * 4.2))
+				var br := 1.0 + sin(now * 2.6) * 0.025
+				_cat_pet.scale = _cat_pet.scale.lerp(Vector3(1.0, br, 1.0), minf(1.0, delta * 6.0))
+			if _cat_leaving and absf(_cat_pet.position.x - cx) > 2.6:
+				_cat_pet.visible = false
+				_cat_pet.position.y = 0.0
+				_cat_leaving = false
+				_cat_state = CatState.AWAY
+				_cat_timer = randf_range(7.0, 16.0)
+			elif dist <= 0.05 and not _cat_leaving:
+				_cat_pet.position.y = 0.0
+				var r := randf()
+				if r < 0.45:
+					_cat_state = CatState.IDLE_STAND
+					_cat_timer = randf_range(2.5, 6.0)
+					_cat_look_yaw = _cat_pet.rotation.y
+				elif r < 0.8:
+					_cat_state = CatState.SIT_REST
+					_cat_timer = randf_range(4.5, 9.5)
+					_cat_look_yaw = clampf(_cat_pet.rotation.y, -0.8, 0.8)
+				else:
+					_cat_target = _cat_random_spot(cx)
+		CatState.AWAY:
+			_cat_pet.visible = false
+			_cat_pet.position.y = 0.0
+			if not raining:
+				_cat_timer -= delta
+				if _cat_timer <= 0.0:
+					_cat_dir = -1.0 if randf() < 0.75 else 1.0
+					_cat_pet.position = Vector3(cx + _cat_dir * 2.75, 0.0, randf_range(-0.2, 1.05))
+					_cat_pet.rotation.y = -PI * 0.5 * _cat_dir
+					_cat_pet.scale = Vector3.ONE
+					_cat_pet.visible = true
+					_cat_leaving = false
+					_cat_target = _cat_random_spot(cx)
+					_cat_state = CatState.WALK
+		CatState.FLEE_RAIN:
+			var flee_speed := 2.2
+			var dz := _cat_target.z - _cat_pet.position.z
+			_cat_pet.position.x += _cat_dir * flee_speed * delta
+			_cat_pet.position.z += clampf(dz, -0.6 * delta, 0.6 * delta)
+			_cat_gait += delta * 15.5
+			var hop := absf(sin(_cat_gait))
+			_cat_pet.position.y = hop * 0.055
+			var goal_yaw := atan2(_cat_dir, clampf(dz, -0.35, 0.35))
+			_cat_pet.rotation.y = lerp_angle(_cat_pet.rotation.y, goal_yaw, minf(1.0, delta * 10.0))
+			_cat_pet.scale = Vector3(1.0 + 0.04 * hop, 1.0 - 0.05 * hop, 1.0 + 0.07 * (1.0 - hop))
+			# Solo se oculta cuando ya salió completamente del encuadre de cámara.
+			if absf(_cat_pet.position.x - cx) > 2.6:
+				_cat_pet.visible = false
+				_cat_pet.position.y = 0.0
+				_cat_pet.scale = Vector3.ONE
+				_cat_state = CatState.AWAY
+				_cat_timer = randf_range(5.0, 10.0)
+
+
+func _cat_pick_next_state(cx: float) -> void:
+	var r := randf()
+	if r < 0.45:
+		_cat_state = CatState.WALK
+		_cat_leaving = false
+		_cat_target = _cat_random_spot(cx)
+	elif r < 0.78:
+		_cat_state = CatState.SIT_REST
+		_cat_timer = randf_range(4.5, 9.5)
+	else:
+		# A veces se va a dar una vuelta fuera de cámara caminando con naturalidad.
+		_cat_dir = -1.0 if _cat_pet.position.x <= cx + 0.1 else 1.0
+		_cat_leaving = true
+		_cat_state = CatState.WALK
+		_cat_target = Vector3(cx + _cat_dir * 2.85, 0.0, randf_range(0.0, 1.0))
+
+
+func _cat_random_spot(cx: float) -> Vector3:
+	var spots: Array[Vector2] = [
+		Vector2(-1.42, 0.92),
+		Vector2(-0.85, 0.32),
+		Vector2(-0.22, 0.88),
+		Vector2(0.14, -0.35),
+		Vector2(-1.12, -0.35),
+		Vector2(0.68, 0.35),
+		Vector2(-0.45, 1.24),
+	]
+	for _i in 6:
+		var pick: Vector2 = spots[randi() % spots.size()]
+		var candidate := Vector3(cx + pick.x + randf_range(-0.14, 0.14), 0.0, pick.y + randf_range(-0.1, 0.1))
+		if candidate.distance_to(_cat_pet.position) > 0.35:
+			return candidate
+	return Vector3(cx - 0.55, 0.0, 0.65)
 
 
 func _build_precip_fx(cx: float, is_hail: bool) -> CPUParticles3D:
@@ -3160,24 +3371,28 @@ func living_hit(origin: Vector3, dir: Vector3) -> String:
 ## Raycast rápido en el Patio para detectar si el usuario tocó una maceta (0..2).
 func planter_hit(origin: Vector3, dir: Vector3) -> int:
 	var cx := room_x("patio")
-	var plane := Plane(Vector3.BACK, -1.05)
+	var plane := Plane(Vector3.BACK, PLANTER_Z)
 	var hit: Variant = plane.intersects_ray(origin, dir)
 	if hit == null:
 		return -1
 	var p: Vector3 = hit
 	if p.y < 0.0 or p.y > 0.85:
 		return -1
-	for idx in 3:
-		var px := cx - 1.1 + idx * 1.1
-		if absf(p.x - px) < 0.38:
-			return idx
-	return -1
+	var best := -1
+	var best_d := 0.30
+	for idx in PLANTER_XS.size():
+		var px: float = cx + float(PLANTER_XS[idx])
+		var d := absf(p.x - px)
+		if d < best_d:
+			best_d = d
+			best = idx
+	return best
 
 
 ## Punto global sobre la planta de la maceta `slot` (destellos de la cosecha).
 func planter_top(slot: int) -> Vector3:
 	if slot < 0 or slot >= _planters.size():
-		return Vector3(room_x("patio"), 0.6, -1.05)
+		return Vector3(room_x("patio"), 0.6, PLANTER_Z)
 	return _planters[slot].global_position + Vector3(0.0, 0.3, 0.0)
 
 

@@ -17,13 +17,29 @@ signal arrived
 const SKIN_SHADER := preload("res://shaders/skin.gdshader")
 const SKIN_LITE_SHADER := preload("res://shaders/skin_lite.gdshader")
 ## Muelles de la física secundaria: rigidez k, amortiguamiento zeta, ganancia de la inercia
-## y desplazamiento máximo (m). Pecho y glúteos, sutiles; falda y pelo, más sueltos.
+## y desplazamiento máximo (m). Falda y pelo usan muelles simples; pecho y glúteos usan
+## los 4 osciladores viscoelásticos anisotrópicos de JIGGLE_OSC.
 const JIGGLE := {
 	"chest": {"k": 260.0, "zeta": 0.26, "gain": 0.0008, "max": 0.008},
 	"glute": {"k": 300.0, "zeta": 0.3, "gain": 0.0007, "max": 0.006},
 	"drape": {"k": 40.0, "zeta": 0.3, "gain": 0.006, "max": 0.05},
 	"hair": {"k": 30.0, "zeta": 0.28, "gain": 0.005, "max": 0.04},
 }
+## Osciladores viscoelásticos anisotrópicos independientes (pecho L/R y glúteo L/R):
+## frecuencia angular omega (rad/s), amortiguamiento zeta, desplazamiento máx. tanh (m),
+## signo hacia dentro (compresión en Z multiplica k.z *= 2.2) y ganancia de inercia.
+const JIGGLE_OSC := {
+	"chest_l": {"omega": Vector3(13.0, 11.0, 16.0), "damping": Vector3(0.28, 0.26, 0.35),
+		"max_disp": Vector3(0.016, 0.024, 0.014), "inward_z": -1.0, "gain": 0.45, "pair": "chest_r"},
+	"chest_r": {"omega": Vector3(13.0, 11.0, 16.0), "damping": Vector3(0.28, 0.26, 0.35),
+		"max_disp": Vector3(0.016, 0.024, 0.014), "inward_z": -1.0, "gain": 0.45, "pair": "chest_l"},
+	"glute_l": {"omega": Vector3(19.0, 17.0, 22.0), "damping": Vector3(0.36, 0.34, 0.42),
+		"max_disp": Vector3(0.012, 0.014, 0.016), "inward_z": 1.0, "gain": 0.55, "pair": "glute_r"},
+	"glute_r": {"omega": Vector3(19.0, 17.0, 22.0), "damping": Vector3(0.36, 0.34, 0.42),
+		"max_disp": Vector3(0.012, 0.014, 0.016), "inward_z": 1.0, "gain": 0.55, "pair": "glute_l"},
+}
+const JIGGLE_CROSS_COUPLE := 0.20
+const SPANK_CROSS_IMPULSE := 0.22
 const HAIR_SHADER := preload("res://shaders/hair.gdshader")
 const BROW_SHADER := preload("res://shaders/brow.gdshader")
 const EYE_SHADER := preload("res://shaders/eye.gdshader")
@@ -55,6 +71,7 @@ var sit := 0.0
 var sit_seat := 0.6
 
 var mood := 0.5
+var body_weight := 0.0
 var look_target := Vector3.ZERO
 var has_look_target := false
 var wetness := 0.0
@@ -130,13 +147,29 @@ var _spr_w := {}
 var _spr_acc := 0.0
 var _last_vel := Vector3.ZERO
 ## Física secundaria (desplazamientos en el espacio de la malla, ver jiggle.gdshaderinc):
-## posición y velocidad de los muelles de pecho, glúteo, vuelo de falda y pelo.
+## posición y velocidad de los 4 osciladores viscoelásticos (pecho L/R, glúteo L/R), falda y pelo.
 var jiggle := {"chest": Vector3.ZERO, "glute": Vector3.ZERO, "drape": Vector3.ZERO, "hair": Vector3.ZERO}
 var _jig_v := {"chest": Vector3.ZERO, "glute": Vector3.ZERO, "drape": Vector3.ZERO, "hair": Vector3.ZERO}
+var _osc_pos := {"chest_l": Vector3.ZERO, "chest_r": Vector3.ZERO, "glute_l": Vector3.ZERO, "glute_r": Vector3.ZERO}
+var _osc_vel := {"chest_l": Vector3.ZERO, "chest_r": Vector3.ZERO, "glute_l": Vector3.ZERO, "glute_r": Vector3.ZERO}
+var _osc_clamped := {"chest_l": Vector3.ZERO, "chest_r": Vector3.ZERO, "glute_l": Vector3.ZERO, "glute_r": Vector3.ZERO}
+var _osc_scale := {"chest_l": Vector2.ONE, "chest_r": Vector2.ONE, "glute_l": Vector2.ONE, "glute_r": Vector2.ONE}
 var _jig_last := {}
 var _jig_vel := {}
 var _jig_acc := 0.0
+var _jig_skip_frame := false
+var _jig_pending_dt := 0.0
 var _jig_sent := {}
+## Onda superficial de impacto y marca roja persistente en espacio normalizado v_p.
+var _impact_pos_local := Vector3.ZERO
+var _impact_time := 10.0
+var _impact_strength := 0.0
+var _impact_radius := 0.09
+var _leg_mark_pos := Vector3.ZERO
+var _leg_mark_time := 10.0
+var _leg_mark_strength := 0.0
+var _impact_dirty := true
+var _leg_slapped := false
 ## Mayor desplazamiento alcanzado por cada muelle (lo comprueba el autotest).
 var jiggle_peak := {"chest": 0.0, "glute": 0.0, "drape": 0.0, "hair": 0.0}
 var _last_pos := Vector3.ZERO
@@ -158,6 +191,9 @@ var _walk_stage := 0  # 0 parado, 1 girando, 2 andando, 3 girando de vuelta
 var _eat_t := -1.0
 var _eat_bites := 3
 var _eat_bite := 0
+var _eat_manual := false
+var _eat_phase := ""  # "", "reach", "hold", "lift", "bite", "chew"
+var _eat_sub_t := 0.0
 var _plate := Vector3.ZERO
 var _food_attach: BoneAttachment3D
 var _food_grip: Node3D
@@ -367,7 +403,7 @@ func _make_skin_material(src: StandardMaterial3D) -> void:
 	skin_material.shader = SKIN_LITE_SHADER if _lite else SKIN_SHADER
 	if old:
 		for p in ["albedo_tex", "tint", "normal_tex", "has_normal", "skin_tone", "flush", "dirt", "pale",
-				"wetness", "beard", "beard_color", "scalp", "hair_color"]:
+				"wetness", "beard", "beard_color", "scalp", "hair_color", "body_weight"]:
 			var v: Variant = old.get_shader_parameter(p)
 			if v != null:
 				skin_material.set_shader_parameter(p, v)
@@ -392,6 +428,9 @@ func _make_skin_material(src: StandardMaterial3D) -> void:
 	skin_material.set_shader_parameter("wet_spec", float(Graphics.q()["wet_spec"]))
 	skin_material.set_shader_parameter("foam_tex", foam_texture)
 	body.material_override = skin_material
+	skin_material.set_shader_parameter("body_weight", body_weight)
+	_impact_dirty = true
+	_send_impact(true)
 
 
 ## Cambia los shaders al perfil gráfico activo (piel completa o ligera).
@@ -516,6 +555,7 @@ func _dress() -> void:
 	outfit.apply(Wardrobe.resolve(st), st.get("colors", {}))
 	reset_secondary_materials()
 	outfit.set_wet(wetness)
+	set_body_weight(body_weight)
 	# El gorro aplasta el pelo: se oculta la melena y queda el color en el cuero cabelludo.
 	set_hair(str(style.get("hair", "")), str(style.get("hair_color", "natural")))
 
@@ -581,6 +621,13 @@ func set_skin_state(flush: float, dirt: float, pale: float) -> void:
 		skin_material.set_shader_parameter("flush", flush)
 		skin_material.set_shader_parameter("dirt", dirt)
 		skin_material.set_shader_parameter("pale", pale)
+
+
+## Ajusta el peso corporal visual en piel y ropa (-1.0 .. +1.0).
+func set_body_weight(w: float) -> void:
+	body_weight = clampf(w, -1.0, 1.0)
+	for m: ShaderMaterial in _secondary_materials():
+		m.set_shader_parameter("body_weight", body_weight)
 
 
 # --- Agua y espuma ---------------------------------------------------------------------
@@ -776,21 +823,81 @@ func react(zone: String, side: String, point_global: Vector3, duration := 1.3, b
 		_react_dur = duration + (0.09 if active else 0.0)
 	if skeleton:
 		_react_point = skeleton.global_transform.affine_inverse() * point_global
-	if zone in ["belly", "side", "arm", "leg"]:
+	if zone in ["belly", "side", "arm", "leg"] and not (zone == "leg" and _leg_slapped):
 		_happy = maxf(_happy, 0.8)
 
 
-## Reacción cómica a la nalgada: respingo, giro para mirar al jugador por encima del hombro
-## y actitud según el humor ("shy", "happy"/"playful", "angry" o "tired").
+## Convierte un punto global de impacto al espacio normalizado v_p del cuerpo en reposo
+## (misma coordenada que CUSTOM0/CUSTOM1 en skin.gdshaderinc y cloth.gdshaderinc),
+## deshaciendo la rotación del hueso más cercano para que la marca quede fija en la piel.
+func _point_to_body_vp(point_global: Vector3, candidate_bones: PackedStringArray) -> Vector3:
+	if map == null or not map.ok or body == null:
+		return Vector3.ZERO
+	if skeleton == null:
+		return map.norm_point(body.global_transform.affine_inverse() * point_global)
+	var skel_p := skeleton.global_transform.affine_inverse() * point_global
+	var best_idx := -1
+	var best_d := 1e9
+	for bname: String in candidate_bones:
+		if not _has(bname):
+			continue
+		var bi: int = _bones[bname]
+		var d := skel_p.distance_to(_P[bi])
+		if d < best_d:
+			best_d = d
+			best_idx = bi
+	if best_idx >= 0:
+		var rest_p: Vector3 = _rest_o[best_idx] + _T[best_idx].inverse() * (skel_p - _P[best_idx])
+		return map.norm_point(map.skel_to_mesh * rest_p)
+	return map.norm_point(map.skel_to_mesh * skel_p)
+
+
+## Reacción cómica a la nalgada: respingo, giro para mirar al jugador por encima del hombro,
+## impulso viscoelástico con 22% de acoplamiento al glúteo opuesto, onda dérmica y marca roja.
 func react_spank(side: String, point_global: Vector3, mood_kind: String) -> void:
+	var s := "l" if side == "l" else "r"
 	_spank_mood = mood_kind
-	react("spank", side, point_global, 1.35 if mood_kind != "tired" else 1.7, false)
+	_leg_slapped = false
+	react("spank", s, point_global, 1.35 if mood_kind != "tired" else 1.7, false)
 	_spank_el = 0.0
-	_spank_turn = _turn_to_viewer(1.0 if side == "l" else -1.0)
+	_spank_turn = _turn_to_viewer(1.0 if s == "l" else -1.0)
+	var hit_key := "glute_l" if s == "l" else "glute_r"
+	var opp_key := "glute_r" if s == "l" else "glute_l"
+	var lat_s := 1.0 if s == "l" else -1.0
+	# Impulso direccional en espacio de la malla: +Z empuja hacia dentro del glúteo
+	# (donde k.z *= 2.2), +Y eleva ligeramente y X desplaza según el lado golpeado.
+	var imp := Vector3(lat_s * 0.22, 0.30, 0.85)
+	_osc_vel[hit_key] = (_osc_vel[hit_key] as Vector3) + imp
+	_osc_vel[opp_key] = (_osc_vel[opp_key] as Vector3) + imp * SPANK_CROSS_IMPULSE
 	if _jig_v.has("glute"):
-		_jig_v["glute"] = (_jig_v["glute"] as Vector3) + Vector3(0.0, 0.18, -0.85)
+		_jig_v["glute"] = (_jig_v["glute"] as Vector3) + imp
+	_impact_pos_local = _point_to_body_vp(point_global, PackedStringArray(["pelvis", "thigh_" + s]))
+	_impact_time = 0.0
+	_impact_strength = 1.0
+	_impact_radius = 0.09
+	_impact_dirty = true
+	_send_impact(true)
 	if mood_kind in ["happy", "playful"]:
 		_happy = maxf(_happy, 0.95)
+
+
+## Reacción a un golpe en la pierna/muslo: onda superficial, marca roja persistente en la
+## zona exacta golpeada, pequeño respingo, mirada hacia abajo y ligero acoplamiento en cadera.
+func react_leg_slap(side: String, point_global: Vector3) -> void:
+	var s := "l" if side == "l" else "r"
+	_leg_slapped = true
+	react("leg", s, point_global, 1.15, false)
+	var hit_key := "glute_l" if s == "l" else "glute_r"
+	var opp_key := "glute_r" if s == "l" else "glute_l"
+	var lat_s := 1.0 if s == "l" else -1.0
+	var imp := Vector3(lat_s * 0.08, 0.14, 0.32)
+	_osc_vel[hit_key] = (_osc_vel[hit_key] as Vector3) + imp * 0.28
+	_osc_vel[opp_key] = (_osc_vel[opp_key] as Vector3) + imp * 0.08
+	_leg_mark_pos = _point_to_body_vp(point_global, PackedStringArray(["thigh_" + s, "calf_" + s, "pelvis"]))
+	_leg_mark_time = 0.0
+	_leg_mark_strength = 1.0
+	_impact_dirty = true
+	_send_impact(true)
 
 
 ## Giro (rad, > 0 hacia la izquierda) para mirar a la cámara. Si queda justo detrás, gira por
@@ -991,23 +1098,57 @@ func is_walking() -> bool:
 
 ## Comer: la mano va del plato a la boca varias veces (con señales para el bocado). Con
 ## la comida (FoodModel) su punto de bocado, no la mano, es lo que llega a la boca.
-func start_eating(plate_global: Vector3, bites: int, food: FoodModel = null) -> void:
+## Si `manual` es true, coge la comida del plato y espera sosteniéndola hasta cada llamada
+## a `take_next_bite()`.
+func start_eating(plate_global: Vector3, bites: int, food: FoodModel = null, manual := true) -> void:
 	_plate = skeleton.global_transform.affine_inverse() * plate_global if skeleton else plate_global
-	_eat_bites = bites
+	_eat_bites = maxi(1, bites)
 	_eat_bite = 0
 	_eat_t = 0.0
+	_eat_manual = manual
+	_eat_phase = "reach"
+	_eat_sub_t = 0.0
 	_food_model = food
 	pose = Pose.EAT
 
 
 func stop_eating() -> void:
 	_eat_t = -1.0
+	_eat_manual = false
+	_eat_phase = ""
+	_eat_sub_t = 0.0
 	_food_model = null
 	if pose == Pose.EAT:
 		pose = Pose.IDLE
 
 
-## Fase de la comida ("reach", "lift", "bite", "chew" o ""), para el autotest.
+## True cuando el personaje sostiene la comida esperando el siguiente toque de bocado.
+func can_take_bite() -> bool:
+	if _eat_t < 0.0 or _eat_bite >= _eat_bites:
+		return false
+	if not _eat_manual:
+		return false
+	return _eat_phase == "hold" or (_eat_phase == "chew" and _eat_sub_t >= EAT_CHEW * 0.55)
+
+
+func eat_bites_remaining() -> int:
+	return maxi(0, _eat_bites - _eat_bite)
+
+
+func eat_bites_total() -> int:
+	return _eat_bites
+
+
+## Inicia un único bocado (lift -> bite -> chew -> hold o eat_finished).
+func take_next_bite() -> bool:
+	if not can_take_bite():
+		return false
+	_eat_phase = "lift"
+	_eat_sub_t = 0.0
+	return true
+
+
+## Fase de la comida ("reach", "hold", "lift", "bite", "chew" o ""), para el autotest y el HUD.
 func eat_stage() -> String:
 	return _eat_stage()
 
@@ -1375,6 +1516,15 @@ func _update_face(delta: float) -> void:
 						target["smile"] = lerpf(target["smile"], 0.5 * (1.0 - ouch), re)
 						target["pucker"] = 0.3 * ouch
 						mouth = maxf(mouth, 0.42 * ouch + 0.08 * re)
+			"leg":
+				if _leg_slapped:
+					target["brows_up"] = maxf(target["brows_up"], 0.72 * re)
+					target["frown"] = maxf(target["frown"], 0.35 * re)
+					target["smile"] = lerpf(target["smile"], 0.0, re)
+					mouth = maxf(mouth, 0.28 * re)
+				else:
+					target["smile"] = lerpf(target["smile"], 0.7, re)
+					mouth = maxf(mouth, (0.15 + sin(_t * 16.0) * 0.08) * re)
 			_:
 				target["smile"] = lerpf(target["smile"], 0.7, re)
 				mouth = maxf(mouth, (0.15 + sin(_t * 16.0) * 0.08) * re)
@@ -2093,10 +2243,26 @@ func _physics(delta: float) -> void:
 
 # --- Física secundaria: pecho, glúteos, falda y pelo -----------------------------------
 
-## Punto de referencia (global) de cada muelle: se sigue su aceleración.
+static func _tanh_safe(x: float) -> float:
+	var c := clampf(x, -10.0, 10.0)
+	var e2 := exp(2.0 * c)
+	return (e2 - 1.0) / (e2 + 1.0)
+
+
+static func _tanh_vec(v: Vector3, mx: Vector3) -> Vector3:
+	return Vector3(
+		mx.x * _tanh_safe(v.x / maxf(mx.x, 1e-5)),
+		mx.y * _tanh_safe(v.y / maxf(mx.y, 1e-5)),
+		mx.z * _tanh_safe(v.z / maxf(mx.z, 1e-5))
+	)
+
+
+## Punto de referencia (global) de cada zona: se sigue la aceleración real del hueso padre.
 func _jig_anchor(n: String) -> Vector3:
 	match n:
 		"chest":
+			if _has("spine_03"):
+				return skeleton.global_transform * _P[_bones["spine_03"]]
 			return chest_global_position()
 		"hair":
 			return head_global_position()
@@ -2105,23 +2271,51 @@ func _jig_anchor(n: String) -> Vector3:
 	return global_position
 
 
-## Muelle-amortiguador por zona, movido por la aceleración del punto que lo lleva
-## (al andar, frenar, sentarse o tumbarse). Integra en el espacio de la malla del cuerpo y
-## lo manda a los shaders. En Ultra Low: 30 Hz y solo pecho y glúteos (sin pelo ni falda).
+## Cuatro osciladores viscoelásticos anisotrópicos (pecho L/R, glúteo L/R) con rigidez
+## asimétrica en compresión, acoplamiento cruzado, límite suave tanh() y conservación de
+## volumen (squash & stretch), más muelles de falda y pelo. En Ultra Low: 1 frame sí / 1 no.
 func _update_secondary(delta: float) -> void:
 	if body == null or map == null or not map.ok:
 		return
+	# Los temporizadores de onda y enrojecimiento avanzan en tiempo real en todos los perfiles.
+	var prev_imp := _impact_time
+	var prev_leg := _leg_mark_time
+	if _impact_strength > 0.01 and _impact_time < 35.0:
+		_impact_time += delta
+		_impact_dirty = true
+	elif _impact_strength > 0.01 and _impact_time >= 35.0:
+		_impact_strength = 0.0
+		_impact_dirty = true
+	if _leg_mark_strength > 0.01 and _leg_mark_time < 35.0:
+		_leg_mark_time += delta
+		_impact_dirty = true
+	elif _leg_mark_strength > 0.01 and _leg_mark_time >= 35.0:
+		_leg_mark_strength = 0.0
+		_impact_dirty = true
+	if prev_imp != _impact_time or prev_leg != _leg_mark_time:
+		_send_impact(false)
+
+	var is_ultra_low := Graphics.preset == Graphics.ULTRA_LOW
+	if is_ultra_low:
+		_jig_pending_dt += delta
+		_jig_skip_frame = not _jig_skip_frame
+		if _jig_skip_frame:
+			return
+		delta = _jig_pending_dt
+		_jig_pending_dt = 0.0
+	else:
+		_jig_pending_dt = 0.0
+
 	var full := bool(Graphics.q()["physics_full"])
-	var hz := float(Graphics.q()["physics_hz"])
-	var step := 1.0 / hz
-	# Ejes de la malla sin escala: los muelles trabajan en metros.
+	var dt := minf(delta, 0.033)
+	# Ejes de la malla sin escala: los osciladores trabajan en metros.
 	var to_mesh := body.global_transform.basis.orthonormalized().inverse()
 	var accs := {}
-	for n: String in JIGGLE:
+	for n: String in ["chest", "glute", "drape", "hair"]:
 		var gp := _jig_anchor(n)
 		var v := Vector3.ZERO
 		if _jig_last.has(n):
-			v = (gp - _jig_last[n]) / maxf(delta, 1e-4)
+			v = (gp - (_jig_last[n] as Vector3)) / maxf(delta, 1e-4)
 		var prev: Vector3 = _jig_vel.get(n, v)
 		var a := (v - prev) / maxf(delta, 1e-4)
 		var jumped := _jig_last.has(n) and v.length() > 8.0
@@ -2129,38 +2323,121 @@ func _update_secondary(delta: float) -> void:
 		_jig_vel[n] = Vector3.ZERO if jumped else v
 		# Sin teletransportes: un salto de posición (cambio de escena) no cuenta.
 		accs[n] = Vector3.ZERO if jumped else (to_mesh * a).limit_length(40.0)
+
+	# Foto del estado previo para acoplamiento cruzado simétrico entre lados L/R.
+	var prev_osc := {}
+	for k: String in JIGGLE_OSC:
+		prev_osc[k] = _osc_pos[k]
+
+	# Integración Euler semi-implícito de los 4 osciladores viscoelásticos anisotrópicos.
+	for k: String in JIGGLE_OSC:
+		var cfg: Dictionary = JIGGLE_OSC[k]
+		var omega: Vector3 = cfg["omega"]
+		var damp: Vector3 = cfg["damping"]
+		var max_disp: Vector3 = cfg["max_disp"]
+		var inward_z: float = cfg["inward_z"]
+		var gain: float = cfg["gain"]
+		var pair_key: String = cfg["pair"]
+		var src_acc: Vector3 = accs["chest"] if k.begins_with("chest") else accs["glute"]
+		var pos: Vector3 = _osc_pos[k]
+		var vel: Vector3 = _osc_vel[k]
+		var opp_pos: Vector3 = prev_osc[pair_key]
+		var st := Vector3(omega.x * omega.x, omega.y * omega.y, omega.z * omega.z)
+		# Rigidez asimétrica: comprimir hacia dentro multiplica k.z por 2.2.
+		if pos.z * inward_z > 0.0:
+			st.z *= 2.2
+		var c := Vector3(2.0 * omega.x * damp.x, 2.0 * omega.y * damp.y, 2.0 * omega.z * damp.z)
+		var acc_x := -st.x * pos.x - c.x * vel.x + st.x * opp_pos.x * JIGGLE_CROSS_COUPLE - src_acc.x * gain
+		var acc_y := -st.y * pos.y - c.y * vel.y + st.y * opp_pos.y * JIGGLE_CROSS_COUPLE - src_acc.y * gain
+		var acc_z := -st.z * pos.z - c.z * vel.z + st.z * opp_pos.z * JIGGLE_CROSS_COUPLE - src_acc.z * gain
+		vel += Vector3(acc_x, acc_y, acc_z) * dt
+		pos += vel * dt
+		# Cota suave de seguridad ante golpes repetidos rápidos (no afecta el rango normal).
+		var cap := max_disp * 2.5
+		if absf(pos.x) > cap.x:
+			pos.x = clampf(pos.x, -cap.x, cap.x)
+			vel.x *= 0.5
+		if absf(pos.y) > cap.y:
+			pos.y = clampf(pos.y, -cap.y, cap.y)
+			vel.y *= 0.5
+		if absf(pos.z) > cap.z:
+			pos.z = clampf(pos.z, -cap.z, cap.z)
+			vel.z *= 0.5
+		var clamped := _tanh_vec(pos, max_disp)
+		# Conservación de volumen (squash & stretch).
+		var sz := clampf(1.0 - inward_z * clamped.z * 4.5, 0.84, 1.14)
+		var sxy := 1.0 / sqrt(maxf(sz, 0.01))
+		_osc_pos[k] = pos
+		_osc_vel[k] = vel
+		_osc_clamped[k] = clamped
+		_osc_scale[k] = Vector2(sxy, sz)
+
+	# Sincroniza los valores agregados para compatibilidad y autotest.
+	var cl: Vector3 = _osc_clamped["chest_l"]
+	var cr: Vector3 = _osc_clamped["chest_r"]
+	var gl: Vector3 = _osc_clamped["glute_l"]
+	var gr: Vector3 = _osc_clamped["glute_r"]
+	jiggle["chest"] = cl if cl.length_squared() >= cr.length_squared() else cr
+	jiggle["glute"] = gl if gl.length_squared() >= gr.length_squared() else gr
+	jiggle_peak["chest"] = maxf(jiggle_peak["chest"], (jiggle["chest"] as Vector3).length())
+	jiggle_peak["glute"] = maxf(jiggle_peak["glute"], (jiggle["glute"] as Vector3).length())
+
+	# Falda y pelo (se mantienen íntegros en perfiles con physics_full).
+	var step := 1.0 / float(Graphics.q()["physics_hz"])
 	_jig_acc = minf(_jig_acc + delta, step * 4.0)
 	while _jig_acc >= step:
 		_jig_acc -= step
-		for n: String in JIGGLE:
-			if not full and (n == "drape" or n == "hair"):
+		for n: String in ["drape", "hair"]:
+			if not full:
 				jiggle[n] = Vector3.ZERO
 				_jig_v[n] = Vector3.ZERO
 				continue
-			var cfg: Dictionary = JIGGLE[n]
-			var k: float = cfg["k"]
-			var c := 2.0 * sqrt(k) * float(cfg["zeta"])
-			var x: Vector3 = jiggle[n]
-			var vv: Vector3 = _jig_v[n]
-			# La masa se queda atrás: fuerza opuesta a la aceleración del cuerpo.
-			vv += (-x * k - vv * c - accs[n] * float(cfg["gain"]) * k) * step
-			x += vv * step
-			var mx: float = cfg["max"]
-			if x.length() > mx:
-				x = x.limit_length(mx)
-				vv *= 0.5
-			jiggle[n] = x
-			_jig_v[n] = vv
-			jiggle_peak[n] = maxf(jiggle_peak[n], x.length())
+			var dcfg: Dictionary = JIGGLE[n]
+			var dk: float = dcfg["k"]
+			var dc := 2.0 * sqrt(dk) * float(dcfg["zeta"])
+			var dx: Vector3 = jiggle[n]
+			var dv: Vector3 = _jig_v[n]
+			var da: Vector3 = accs[n]
+			dv += (-dx * dk - dv * dc - da * float(dcfg["gain"]) * dk) * step
+			dx += dv * step
+			var mx: float = dcfg["max"]
+			if dx.length() > mx:
+				dx = dx.limit_length(mx)
+				dv *= 0.5
+			jiggle[n] = dx
+			_jig_v[n] = dv
+			jiggle_peak[n] = maxf(jiggle_peak[n], dx.length())
 	_send_secondary()
 
 
-func _send_secondary() -> void:
+func _secondary_materials() -> Array[ShaderMaterial]:
 	var mats: Array[ShaderMaterial] = []
 	if skin_material:
 		mats.append(skin_material)
 	if outfit:
 		mats.append_array(outfit.materials())
+	return mats
+
+
+func _send_impact(force: bool) -> void:
+	if not force and not _impact_dirty:
+		return
+	var mats := _secondary_materials()
+	if mats.is_empty():
+		return
+	_impact_dirty = false
+	for m in mats:
+		m.set_shader_parameter("impact_pos_local", _impact_pos_local)
+		m.set_shader_parameter("impact_time", _impact_time)
+		m.set_shader_parameter("impact_strength", _impact_strength)
+		m.set_shader_parameter("impact_radius", _impact_radius)
+		m.set_shader_parameter("leg_mark_pos", _leg_mark_pos)
+		m.set_shader_parameter("leg_mark_time", _leg_mark_time)
+		m.set_shader_parameter("leg_mark_strength", _leg_mark_strength)
+
+
+func _send_secondary() -> void:
+	var mats := _secondary_materials()
 	if not _jig_sent.has("map"):
 		_jig_sent["map"] = true
 		var b := map.bust
@@ -2168,18 +2445,41 @@ func _send_secondary() -> void:
 		for m in mats:
 			m.set_shader_parameter("jig_bust", Vector4(b.x, b.y, b.z, 0.14 if map.female else 0.11))
 			m.set_shader_parameter("jig_seat", Vector4(st.x, st.y, st.z, 0.17))
+		_send_impact(true)
+	var cl: Vector3 = _osc_clamped["chest_l"]
+	var cr: Vector3 = _osc_clamped["chest_r"]
+	var gl: Vector3 = _osc_clamped["glute_l"]
+	var gr: Vector3 = _osc_clamped["glute_r"]
+	var csl: Vector2 = _osc_scale["chest_l"]
+	var csr: Vector2 = _osc_scale["chest_r"]
+	var gsl: Vector2 = _osc_scale["glute_l"]
+	var gsr: Vector2 = _osc_scale["glute_r"]
 	# Solo se reenvía al cambiar de forma apreciable (ahorra llamadas en reposo).
-	var key := Vector4(jiggle["chest"].length(), jiggle["glute"].length(), jiggle["drape"].length(), jiggle["hair"].length())
+	var key := Vector4(
+		cl.length() + cr.length(),
+		gl.length() + gr.length(),
+		(jiggle["drape"] as Vector3).length(),
+		(jiggle["hair"] as Vector3).length()
+	)
 	var last: Vector4 = _jig_sent.get("key", Vector4(-1, -1, -1, -1))
-	if (key - last).length() < 0.0002 and _jig_sent.get("n", 0) == mats.size():
+	if (key - last).length() < 0.00015 and _jig_sent.get("n", 0) == mats.size():
 		return
 	_jig_sent["key"] = key
 	_jig_sent["n"] = mats.size()
 	var inv_s := 1.0 / maxf(body.global_transform.basis.get_scale().x, 1e-4)
+	var c_scale := Vector4(csl.x, csl.y, csr.x, csr.y)
+	var g_scale := Vector4(gsl.x, gsl.y, gsr.x, gsr.y)
 	for m in mats:
-		m.set_shader_parameter("jig_chest", jiggle["chest"] * inv_s)
-		m.set_shader_parameter("jig_glute", jiggle["glute"] * inv_s)
-		m.set_shader_parameter("jig_drape", jiggle["drape"] * inv_s)
+		m.set_shader_parameter("jig_chest_l", cl * inv_s)
+		m.set_shader_parameter("jig_chest_r", cr * inv_s)
+		m.set_shader_parameter("jig_glute_l", gl * inv_s)
+		m.set_shader_parameter("jig_glute_r", gr * inv_s)
+		m.set_shader_parameter("jig_chest_scale", c_scale)
+		m.set_shader_parameter("jig_glute_scale", g_scale)
+		m.set_shader_parameter("jig_body_scale", map.scale * inv_s)
+		m.set_shader_parameter("jig_chest", (jiggle["chest"] as Vector3) * inv_s)
+		m.set_shader_parameter("jig_glute", (jiggle["glute"] as Vector3) * inv_s)
+		m.set_shader_parameter("jig_drape", (jiggle["drape"] as Vector3) * inv_s)
 	for k: String in _hair:
 		var mi: MeshInstance3D = _hair[k]
 		var hm: ShaderMaterial = _hair_mats.get(k)
@@ -2188,7 +2488,7 @@ func _send_secondary() -> void:
 		var inv := mi.global_transform.affine_inverse()
 		var hb := body.global_transform.basis.orthonormalized()
 		var up_w := (skeleton.global_transform.basis * _up).normalized()
-		hm.set_shader_parameter("hair_off", inv.basis * (hb * jiggle["hair"]))
+		hm.set_shader_parameter("hair_off", inv.basis * (hb * (jiggle["hair"] as Vector3)))
 		hm.set_shader_parameter("hair_pivot", inv * head_global_position())
 		hm.set_shader_parameter("hair_up", (inv.basis * up_w).normalized())
 		hm.set_shader_parameter("hair_len", (inv.basis * up_w * (0.32 * height() / 1.7)).length())
@@ -2197,6 +2497,8 @@ func _send_secondary() -> void:
 ## Al cambiar de ropa hay materiales nuevos: se les vuelven a mandar las máscaras.
 func reset_secondary_materials() -> void:
 	_jig_sent.clear()
+	_impact_dirty = true
+	set_body_weight(body_weight)
 
 
 # --- Brazos ------------------------------------------------------------------------------
@@ -2314,6 +2616,7 @@ func _update_arms(own: Dictionary, delta: float) -> void:
 	if _react_t <= 0.0:
 		react_zone = ""
 		react_bath = false
+		_leg_slapped = false
 	_fk(own, _pelvis_off)
 	var full := bool(Graphics.q()["physics_full"])
 	arm_clip = 0.0
@@ -2528,6 +2831,8 @@ const WRIST_MAX := 1.4
 func _eat_stage() -> String:
 	if _eat_t < 0.0:
 		return ""
+	if _eat_manual:
+		return _eat_phase
 	if _eat_t < EAT_REACH:
 		return "reach"
 	var t := _eat_t - EAT_REACH
@@ -2542,6 +2847,44 @@ func _eat_stage() -> String:
 
 func _update_eat(delta: float) -> void:
 	if _eat_t < 0.0:
+		return
+	if _eat_manual:
+		_eat_t += delta
+		match _eat_phase:
+			"reach":
+				_eat_sub_t += delta
+				if _eat_sub_t >= EAT_REACH:
+					_eat_sub_t = 0.0
+					_eat_phase = "hold"
+					food_grabbed.emit()
+			"hold":
+				# Espera con la comida en la mano hasta que el jugador toque "Comer bocado".
+				pass
+			"lift":
+				_eat_sub_t += delta
+				if _eat_sub_t >= EAT_LIFT:
+					_eat_sub_t = 0.0
+					_eat_phase = "bite"
+					_eat_bite += 1
+					bite_taken.emit(_eat_bite)
+					_chew = EAT_CHEW + 0.5
+			"bite":
+				_eat_sub_t += delta
+				if _eat_sub_t >= EAT_BITE:
+					_eat_sub_t = 0.0
+					_eat_phase = "chew"
+			"chew":
+				_eat_sub_t += delta
+				if _eat_sub_t >= EAT_CHEW:
+					_eat_sub_t = 0.0
+					if _eat_bite >= _eat_bites:
+						_eat_t = -1.0
+						_eat_manual = false
+						_eat_phase = ""
+						pose = Pose.IDLE
+						eat_finished.emit()
+					else:
+						_eat_phase = "hold"
 		return
 	var before := _eat_stage()
 	var before_t := _eat_t
@@ -2560,11 +2903,20 @@ func _update_eat(delta: float) -> void:
 		eat_finished.emit()
 
 
-## Participación activa al comer: si el jugador toca al acercar o morder, da un bocado
-## perfecto; si está masticando, acelera el ritmo.
+## Participación activa al comer: en modo manual inicia el siguiente bocado si está
+## esperando; si está masticando, acelera el ritmo.
 func boost_bite() -> String:
 	if _eat_t < 0.0:
 		return ""
+	if _eat_manual:
+		if _eat_phase == "hold":
+			return "bite_start" if take_next_bite() else "wait"
+		if _eat_phase == "chew":
+			_eat_sub_t += 0.45
+			return "chew"
+		if _eat_phase == "lift" or _eat_phase == "bite":
+			return "perfect"
+		return "wait"
 	var st := _eat_stage()
 	if st == "lift" or st == "bite":
 		var cycle := EAT_LIFT + EAT_BITE + EAT_CHEW
@@ -2603,7 +2955,7 @@ func _eat_wrist() -> Vector3:
 		"lift", "bite":
 			var t_k := 1.0
 			if _eat_stage() == "lift":
-				var t := fmod(_eat_t - EAT_REACH, EAT_LIFT + EAT_BITE + EAT_CHEW)
+				var t: float = _eat_sub_t if _eat_manual else fmod(_eat_t - EAT_REACH, EAT_LIFT + EAT_BITE + EAT_CHEW)
 				t_k = smoothstep(0.0, EAT_LIFT * 0.85, t)
 			var mt := mouth_target()
 			var mid := front.lerp(mt, 0.5) + (_fwd * 0.07 - _up * 0.03) * k
@@ -2612,6 +2964,10 @@ func _eat_wrist() -> Vector3:
 			# Lo que va hacia la boca pasa del agarre al punto de bocado de la comida.
 			var off := grip.lerp(hq * _bite_off(), t_k)
 			return a.lerp(b, t_k) - off
+		"hold":
+			# Sosteniendo la comida frente al pecho esperando el toque del jugador.
+			var bob := sin(_t * 2.6) * 0.006 * k
+			return front + _up * (0.025 * k + bob) - grip
 		_:
 			# Masticando: la mano baja delante del pecho, con la comida a la vista.
 			return front + _up * 0.02 * k - grip
@@ -2639,7 +2995,7 @@ func _hand_target(stage: String) -> Quaternion:
 		"reach":
 			fingers = _fwd * 0.9 - _up * 0.3
 			palm = -_up * 0.85 + _left * 0.35
-		"chew":
+		"hold", "chew":
 			fingers = _up * 0.5 + _fwd * 0.7 + _left * 0.2
 			palm = -_fwd * 0.6 + _left * 0.45 + _up * 0.55
 	return (_hand_basis(fingers, palm) * _hand_rest.transposed()).get_rotation_quaternion()
